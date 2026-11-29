@@ -1,3 +1,4 @@
+import { CustomerAppSwitcher } from '../../features/navigation/CustomerAppSwitcher'
 import { Link } from '@tanstack/react-router'
 import {
   ArrowLeft,
@@ -69,6 +70,7 @@ export default function Sidebar({
           collapsed ? 'justify-center px-1.5' : 'justify-between gap-2 px-3',
         ].join(' ')}
       >
+        <CustomerAppSwitcher collapsed={collapsed} fallback={
         <Link to="/" aria-label={siteName} className="flex min-w-0 items-center gap-2">
           <SiteLogo size={20} className="shrink-0">
             <Hexagon size={20} weight="bold" className="text-kumo-brand shrink-0" />
@@ -79,6 +81,7 @@ export default function Sidebar({
             </span>
           )}
         </Link>
+        } />
         {!collapsed && (
           <div className="flex items-center gap-0.5">
             <button

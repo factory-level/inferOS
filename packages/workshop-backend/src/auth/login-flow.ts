@@ -151,10 +151,36 @@ export class PendingLogin extends DurableObject<Cloudflare.Env> {
    * use: the result is removed with the read, so a repeat gets no second try.
    */
   async receive(): Promise<string | null> {
-    const result = await this.#result();
-    if ("pending" in result || !result.confirmed) return null;
-    await this.#clear();
-    return result.token;
+    const outcome = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        const result = await this.#result();
+        if ("pending" in result || !result.confirmed) return { token: null };
+        await this.#clear();
+        return { token: result.token };
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : EXPIRED_MESSAGE };
+      }
+    });
+    if ("error" in outcome) throw new Error(outcome.error);
+    return outcome.token;
+  }
+
+  /** Redeems a top-level redirect's matching ticket once, atomically with popup reception. */
+  async redeemRedirect(ticket: string): Promise<string> {
+    const hash = await hashPresentedSecret(ticket);
+    if (hash === undefined) throw new Error(EXPIRED_MESSAGE);
+    const outcome = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        const result = await this.#result();
+        if ("pending" in result || hash !== result.ticketHash) return { error: EXPIRED_MESSAGE };
+        await this.#clear();
+        return { token: result.token };
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : EXPIRED_MESSAGE };
+      }
+    });
+    if ("error" in outcome) throw new Error(outcome.error);
+    return outcome.token;
   }
 
   // The live result, or a throw for an attempt that cannot complete: none (never begun, wiped, or

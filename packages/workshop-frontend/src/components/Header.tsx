@@ -1,3 +1,4 @@
+import { CustomerAppSwitcher } from '../features/navigation/CustomerAppSwitcher'
 import { Link } from '@tanstack/react-router'
 import { Hexagon, List, X } from '@phosphor-icons/react'
 import { useOptionalAuthenticatedApi } from '../AuthContext'
@@ -45,14 +46,14 @@ export default function Header() {
         <TopBarNotice />
         {/* Logo */}
         <div className="flex items-center gap-6">
-          <Link to="/" className="flex items-center gap-2">
+          <CustomerAppSwitcher collapsed fallback={<Link to="/" className="flex items-center gap-2">
             <SiteLogo size={22} className="shrink-0">
               <Hexagon size={22} className="text-kumo-brand" weight="bold" />
             </SiteLogo>
             <span className="text-base font-semibold tracking-tight text-kumo-default">
               {siteName}
             </span>
-          </Link>
+          </Link>} />
 
           {/* Desktop nav links */}
           <nav className="hidden sm:flex items-center gap-1">

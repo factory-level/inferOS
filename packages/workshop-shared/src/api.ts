@@ -89,10 +89,12 @@ export interface PublicApi extends RpcTarget {
    * to reuse a sign-in the browser already holds without showing a page (see
    * `GatekeeperConnectOptions.chooseAccount`). Other vendors ignore it.
    *
+   * `options.silentOnly` forbids interactive fallback for automatic InferLab sign-in.
+   *
    * Dispose `attempt` to abandon the sign-in (e.g. the user closed the popup). Nothing is cancelled
    * server-side: the browser just stops polling, and an unreceived token expires on its own.
    */
-  startGatekeeperLogin(vendorId: string, options?: { chooseAccount?: boolean })
+  startGatekeeperLogin(vendorId: string, options?: { chooseAccount?: boolean; silentOnly?: boolean })
     : Promise<{ url: string; nonce: string; attempt: RpcStub<LoginAttempt> }>;
 
   /**
@@ -105,6 +107,13 @@ export interface PublicApi extends RpcTarget {
    * attempt's.
    */
   confirmLogin(ticket: string, nonce: string): Promise<void>;
+
+  /**
+   * Completes a top-level sign-in redirect using its one-use ticket and browser-held nonce.
+   * Atomically consumes the same result as LoginAttempt.receive; neither path can replay it.
+   */
+  completeRedirectLogin(ticket: string, nonce: string): Promise<string>;
+
 
   /**
    * Authenticates the user using an auth token (typically stored in localStorage). Refuses, with
@@ -2291,11 +2300,30 @@ export type AuthVendorInfo = {
   chooseAccountLabel?: string;
 };
 
+/** Customer-scoped app destinations. Navigation never grants access. */
+export type CustomerApps = {
+  /** Customer display name. */
+  name: string;
+  /** Explicit deployment links, independent from authentication registrations. */
+  pod: {
+    /** Return to the inferlab app. */
+    inferlab: string;
+    /** This customer's OS. */
+    inferos: string;
+    /** Optional Work application. */
+    work?: string;
+    /** Optional CRM application. */
+    crm?: string;
+  };
+};
+
 /**
  * Deployment-level configuration that the client needs at boot to decide what UI to render.
  * Returned by `PublicApi.getServerConfig()`. Contains no secrets.
  */
 export type ServerConfig = {
+  /** Optional native customer app switcher, configured by the deployment. */
+  customerApps?: CustomerApps;
   /**
    * Auth-capable, allowlisted gatekeeper vendors offered as sign-in methods. Empty when none are
    * configured (password-only).

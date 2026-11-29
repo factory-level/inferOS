@@ -1,3 +1,4 @@
+import { CustomerAppSwitcher } from './features/navigation/CustomerAppSwitcher'
 import { useState, useEffect, useCallback, useMemo, useRef, type ComponentProps, type PointerEvent as ReactPointerEvent } from 'react'
 import { useParams, useNavigate, useSearch, Link } from '@tanstack/react-router'
 import { DropdownMenu, useKumoToastManager } from '@cloudflare/kumo'
@@ -1691,7 +1692,7 @@ export default function GadgetEditor() {
         <TopBarNotice />
         {/* Left: logo / title */}
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <Link
+          <CustomerAppSwitcher collapsed fallback={<Link
             to="/"
             aria-label="Home"
             className="flex-shrink-0 hover:opacity-80 transition-opacity"
@@ -1699,7 +1700,7 @@ export default function GadgetEditor() {
             <SiteLogo size={22}>
               <Hexagon size={22} className="text-kumo-brand" weight="bold" />
             </SiteLogo>
-          </Link>
+          </Link>} />
 
           <span className="text-kumo-inactive flex-shrink-0">/</span>
 

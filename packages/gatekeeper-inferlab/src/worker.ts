@@ -86,7 +86,7 @@ type OAuthExtra = { codeVerifier: string; redirectUri: string; silent?: boolean 
  * InferLab session to back the Workshop session (`keepSignIn`), and `silent` first asks InferLab to
  * reuse a sign-in the browser holds (`prompt=none`), for a kept sign-in only.
  */
-export type SignInPurpose = { keep: boolean; silent: boolean };
+export type SignInPurpose = { keep: boolean; silent: boolean; silentOnly?: boolean };
 
 /** A sign-in that keeps nothing and always shows the account chooser. */
 const TRANSIENT: SignInPurpose = { keep: false, silent: false };
@@ -166,6 +166,7 @@ export class SignInAttempt extends DurableObject<Cloudflare.Env> {
   async resume(oauthNonce: string, redirectUri: string): Promise<AuthorizeLeg | null> {
     const kv = this.ctx.storage.kv;
     if (kv.get<StoredNonce<OAuthExtra>>(NONCE_KEY)?.silent !== true) return null;
+    if (kv.get<SignInPurpose>(PURPOSE_KEY)?.silentOnly) return null;
     const now = Date.now();
     if (claimOAuth<OAuthExtra>(kv, oauthNonce, now) === null) return null;
     // The kit's handshake moves to OAuth from an initiation only; this one never leaves the object.
@@ -179,10 +180,11 @@ export class SignInAttempt extends DurableObject<Cloudflare.Env> {
   }
 
   /** Ends the attempt after InferLab reported an error; false when the state was already spent. */
-  async abandon(oauthNonce: string): Promise<boolean> {
+  async abandon(oauthNonce: string): Promise<boolean | "silent"> {
     if (claimOAuth(this.ctx.storage.kv, oauthNonce, Date.now()) === null) return false;
+    const silentOnly = this.ctx.storage.kv.get<SignInPurpose>(PURPOSE_KEY)?.silentOnly === true;
     await this.#forget();
-    return true;
+    return silentOnly ? "silent" : true;
   }
 
   /**
@@ -450,7 +452,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Cloudflare.Env> implement
     if (options?.scopes !== "auth") throw new Error("InferLab connects only to sign you in.");
     const config = configOrThrow(this.env);
     const keep = options.keepSignIn === true;
-    const purpose: SignInPurpose = { keep, silent: keep && options.chooseAccount === false };
+    const purpose: SignInPurpose = { keep, silent: keep && (options.chooseAccount === false || options.silentOnly === true), ...(options.silentOnly ? { silentOnly: true } : {}) };
     const id = this.ctx.exports.SignInAttempt.newUniqueId();
     const nonce = generateNonce();
     await this.ctx.exports.SignInAttempt.get(id).start(callback, nonce, purpose);
@@ -561,7 +563,13 @@ export default {
           const resumed = await stub.resume(oauthNonce, redirectUri);
           if (resumed) return authorizeRedirect(config, parsed.attemptId, redirectUri, resumed);
         }
-        if (!await stub.abandon(oauthNonce)) return invalidLink();
+        const abandoned = await stub.abandon(oauthNonce);
+        if (!abandoned) return invalidLink();
+        if (abandoned === "silent") {
+          const target = new URL("/", config.baseUrl);
+          target.searchParams.set("inferlabSignIn", "manual");
+          return Response.redirect(target.href, 303);
+        }
         return htmlResponse(errorPageHtml("Sign-in was not completed",
           "InferLab did not complete the sign-in. Close this window and try again."), 400);
       }

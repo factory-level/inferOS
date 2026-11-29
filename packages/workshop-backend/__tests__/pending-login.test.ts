@@ -78,6 +78,62 @@ const age = (stub: DurableObjectStub<PendingLogin>) =>
   });
 
 describe("PendingLogin", () => {
+  it("redeems a redirect only with its ticket and never releases the result twice", async () => {
+    const { stub } = await forNonce();
+    const { secret, hash } = await newSecretToken();
+    await stub.begin();
+    await stub.deliver("alice@example.com:redirect", hash);
+    const redeem = async (ticket: string) => {
+      try { return await stub.redeemRedirect(ticket); }
+      catch { return "refused"; }
+    };
+    expect(await redeem("not-a-ticket")).toBe("refused");
+    expect(await redeem((await newSecretToken()).secret.toHex())).toBe("refused");
+    expect(await receive(stub)).toBe("null");
+    expect(await Promise.all([redeem(secret.toHex()), redeem(secret.toHex())])).toEqual([
+      "alice@example.com:redirect", "refused",
+    ]);
+    expect(await receive(stub)).toBe(EXPIRED);
+  });
+
+  it("allows only one consumer when popup receipt races redirect redemption", async () => {
+    const stub = fresh();
+    const { secret, hash } = await newSecretToken();
+    await stub.deliver("alice@example.com:race", hash);
+    expect(await confirm(stub, secret.toHex())).toBe("ok");
+    const results = await Promise.all([
+      receive(stub),
+      stub.redeemRedirect(secret.toHex()).then(token => `token:${token}`, () => EXPIRED),
+    ]);
+    expect(results.filter(value => value === "token:alice@example.com:race")).toHaveLength(1);
+    expect(results.filter(value => value === EXPIRED)).toHaveLength(1);
+  });
+
+  it("does not resurrect a token when confirmation races both redemption paths", async () => {
+    const stub = fresh();
+    const { secret, hash } = await newSecretToken();
+    await stub.deliver("alice@example.com:concurrent", hash);
+    const results = await Promise.all([
+      confirm(stub, secret.toHex()),
+      receive(stub),
+      stub.redeemRedirect(secret.toHex()).then(token => `token:${token}`, () => EXPIRED),
+    ]);
+    expect(results.filter(value => value === "token:alice@example.com:concurrent")).toHaveLength(1);
+    expect(await receive(stub)).toBe(EXPIRED);
+    expect(await confirm(stub, secret.toHex())).toBe(EXPIRED);
+  });
+
+  it("refuses redirect redemption after expiry or with another flow's nonce", async () => {
+    const { stub } = await forNonce();
+    const { stub: other } = await forNonce();
+    const { secret, hash } = await newSecretToken();
+    await stub.deliver("alice@example.com:expired", hash);
+    expect(await other.redeemRedirect(secret.toHex()).then(() => "ok", () => "refused")).toBe("refused");
+    await age(stub);
+    expect(await stub.redeemRedirect(secret.toHex()).then(() => "ok", () => "refused")).toBe("refused");
+    expect(await receive(stub)).toBe(EXPIRED);
+  });
+
   it("releases the token once, and only after the popup confirms the matching ticket", async () => {
     const { stub } = await forNonce();
     await stub.begin();

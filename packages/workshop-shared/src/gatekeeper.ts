@@ -661,6 +661,8 @@ export type GatekeeperConnectOptions = {
    * vendor's default.
    */
   chooseAccount?: boolean;
+  /** Automatic sign-in must fail rather than fall back to interactive provider authentication. */
+  silentOnly?: boolean;
   /**
    * Only for a sign-in (`scopes: "auth"`) through a vendor that declares
    * `VendorDescription.keepsSignIn`: the provider sign-in is kept, and the account the sign-in hands

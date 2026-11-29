@@ -895,7 +895,7 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
     return getServerConfig(this.env);
   }
 
-  async startGatekeeperLogin(vendorId: string, options?: { chooseAccount?: boolean })
+  async startGatekeeperLogin(vendorId: string, options?: { chooseAccount?: boolean; silentOnly?: boolean })
       : Promise<{ url: string; nonce: string; attempt: RpcStub<LoginAttempt> }> {
     if (!getAuthGatekeeperAllowlist(this.env).includes(vendorId)) {
       throw new Error(`Sign-in via "${vendorId}" is not enabled on this deployment.`);
@@ -926,6 +926,7 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
     // not asked keeps nothing, so neither side of a deploy skew leaves a provider session no
     // Workshop session holds.
     const keeps = desc.providesSubject === true && desc.keepsSignIn === true;
+    if (options?.silentOnly && vendorId !== "inferlab") throw new Error("Automatic sign-in is unavailable for this provider.");
     const callback = this.ctx.exports.LoginConnectCallbackImpl({ props: {
       pendingId: pendingId.toString(), vendorId, subject: desc.providesSubject === true,
       ...(keeps ? { keeps: true } : {}),
@@ -938,7 +939,7 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
       ? { chooseAccount: options.chooseAccount } : {};
     const connectOptions = vendorId === CLOUDFLARE_VENDOR_ID
       ? { scopes: "full" as const, resourceUrlPatterns: [] }
-      : { scopes: "auth" as const, ...(keeps ? { keepSignIn: true } : {}), ...chooseAccount };
+      : { scopes: "auth" as const, ...(keeps ? { keepSignIn: true } : {}), ...chooseAccount, ...(options?.silentOnly ? { silentOnly: true } : {}) };
     const { url } = await vendor.connectAccount(callback, connectOptions);
     // @ts-expect-error Cap'n Web RPC stubs and native RPC targets are compatible but the type
     //     system doesn't know this.
@@ -952,6 +953,13 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
     if (nonceHash === undefined) throw new Error(EXPIRED_MESSAGE);
     const id = this.ctx.exports.PendingLogin.idFromName(nonceHash);
     await this.ctx.exports.PendingLogin.get(id).confirm(ticket);
+  }
+
+  async completeRedirectLogin(ticket: string, nonce: string): Promise<string> {
+    const nonceHash = await hashPresentedSecret(nonce);
+    if (nonceHash === undefined) throw new Error(EXPIRED_MESSAGE);
+    const id = this.ctx.exports.PendingLogin.idFromName(nonceHash);
+    return this.ctx.exports.PendingLogin.get(id).redeemRedirect(ticket);
   }
 
   async authenticate(token: string): Promise<AuthenticatedApi> {

@@ -113,6 +113,9 @@ declare global {
       // e.g. "https://work.inferops.io". A link InferLab offers on any other origin is refused.
       INFERWORK_ORIGINS?: string;
 
+      /** Public customer app navigation JSON; not an authentication allowlist. */
+      INFERLAB_APPS?: string;
+
       // What the service that installed this deployment wrote on its last upload of this Worker: a
       // JSON binding of the release, its version tag and its update links. Typed `unknown` because
       // deployServiceInstall() (deployment-updates.ts) is its only reader, and shape-checks it.

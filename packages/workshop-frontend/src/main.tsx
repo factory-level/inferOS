@@ -1,3 +1,4 @@
+import { CustomerSessionBoundary } from './features/auth/CustomerSessionBoundary'
 import { StrictMode, useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from '@tanstack/react-router'
@@ -264,7 +265,7 @@ function AppWithConnection() {
             <div className="app-viewport flex min-w-0 flex-col overflow-hidden">
               <AnnouncementBanner />
               <div className="h-full min-h-0 flex-1">
-                <RouterProvider router={router} />
+                <CustomerSessionBoundary><RouterProvider router={router} /></CustomerSessionBoundary>
               </div>
             </div>
           </ServerConfigContext.Provider>

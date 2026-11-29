@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="im-mark im-mark--animated" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><style>  .im-mark {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    border-radius: 22%;
+    background: #030208;
+  }
+
+  .im-mark > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .im-mark path {
+    fill: none;
+    stroke-linecap: round;
+  }
+
+
+  .im-mark .im-wash {
+    stroke-width: 3.5;
+    opacity: 0.22;
+  }
+
+  .im-mark .im-glow {
+    stroke-width: 8;
+    opacity: 0.26;
+    filter: blur(3.5px);
+  }
+
+  .im-mark .im-head {
+    stroke-width: 1.8;
+  }
+
+
+  @keyframes im-head-draw {
+    from {
+      stroke-dasharray: 0 600;
+      stroke-dashoffset: 0;
+    }
+    to {
+      stroke-dasharray: 50 550;
+      stroke-dashoffset: -600;
+    }
+  }
+
+  .im-mark--animated .im-head,
+  .im-mark--animated .im-glow {
+    animation-name: im-head-draw;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+
+
+  .im-mark--static path {
+    stroke-width: 2.4;
+  }
+
+
+  @media (prefers-reduced-motion: reduce) {
+    .im-mark--animated .im-head,
+    .im-mark--animated .im-glow {
+      animation: none;
+    }
+    .im-mark--animated .im-glow,
+    .im-mark--animated .im-wash {
+      display: none;
+    }
+    .im-mark--animated .im-head {
+      stroke-width: 2.4;
+    }
+  }
+
+</style><g><path class="im-wash" d="M -90.78 -15.44 Q 7.71 1.93 50.00 50.00 Q 92.29 98.07 190.78 115.44" stroke="#60a5fa"></path><path class="im-wash" d="M -93.21 -1.65 Q 5.27 15.71 50.00 50.00 Q 94.73 84.29 193.21 101.65" stroke="#e879f9"></path><path class="im-wash" d="M -95.64 12.14 Q 2.84 29.50 50.00 50.00 Q 97.16 70.50 195.64 87.86" stroke="#a78bfa"></path><path class="im-wash" d="M -97.72 23.95 L 197.72 76.05" stroke="#22d3ee"></path><path class="im-wash" d="M -99.80 35.77 Q -1.32 53.14 50.00 50.00 Q 101.32 46.86 199.80 64.23" stroke="#f472b6"></path><path class="im-wash" d="M -102.24 49.56 Q -3.76 66.92 50.00 50.00 Q 103.76 33.08 202.24 50.44" stroke="#3b82f6"></path><path class="im-wash" d="M -104.67 63.35 Q -6.19 80.71 50.00 50.00 Q 106.19 19.29 204.67 36.65" stroke="#93c5fd"></path></g><g><path class="im-glow" d="M -90.78 -15.44 Q 7.71 1.93 50.00 50.00 Q 92.29 98.07 190.78 115.44" stroke="#60a5fa" style="animation-duration:6s;animation-delay:0s"></path><path class="im-head" d="M -90.78 -15.44 Q 7.71 1.93 50.00 50.00 Q 92.29 98.07 190.78 115.44" stroke="#60a5fa" style="animation-duration:6s;animation-delay:0s"></path></g><g><path class="im-glow" d="M -93.21 -1.65 Q 5.27 15.71 50.00 50.00 Q 94.73 84.29 193.21 101.65" stroke="#e879f9" style="animation-duration:7.3s;animation-delay:-1.3s"></path><path class="im-head" d="M -93.21 -1.65 Q 5.27 15.71 50.00 50.00 Q 94.73 84.29 193.21 101.65" stroke="#e879f9" style="animation-duration:7.3s;animation-delay:-1.3s"></path></g><g><path class="im-glow" d="M -95.64 12.14 Q 2.84 29.50 50.00 50.00 Q 97.16 70.50 195.64 87.86" stroke="#a78bfa" style="animation-duration:5.2s;animation-delay:-2.7s"></path><path class="im-head" d="M -95.64 12.14 Q 2.84 29.50 50.00 50.00 Q 97.16 70.50 195.64 87.86" stroke="#a78bfa" style="animation-duration:5.2s;animation-delay:-2.7s"></path></g><g><path class="im-glow" d="M -97.72 23.95 L 197.72 76.05" stroke="#22d3ee" style="animation-duration:8.1s;animation-delay:-0.8s"></path><path class="im-head" d="M -97.72 23.95 L 197.72 76.05" stroke="#22d3ee" style="animation-duration:8.1s;animation-delay:-0.8s"></path></g><g><path class="im-glow" d="M -99.80 35.77 Q -1.32 53.14 50.00 50.00 Q 101.32 46.86 199.80 64.23" stroke="#f472b6" style="animation-duration:6.7s;animation-delay:-3.2s"></path><path class="im-head" d="M -99.80 35.77 Q -1.32 53.14 50.00 50.00 Q 101.32 46.86 199.80 64.23" stroke="#f472b6" style="animation-duration:6.7s;animation-delay:-3.2s"></path></g><g><path class="im-glow" d="M -102.24 49.56 Q -3.76 66.92 50.00 50.00 Q 103.76 33.08 202.24 50.44" stroke="#3b82f6" style="animation-duration:9.4s;animation-delay:-1.9s"></path><path class="im-head" d="M -102.24 49.56 Q -3.76 66.92 50.00 50.00 Q 103.76 33.08 202.24 50.44" stroke="#3b82f6" style="animation-duration:9.4s;animation-delay:-1.9s"></path></g><g><path class="im-glow" d="M -104.67 63.35 Q -6.19 80.71 50.00 50.00 Q 106.19 19.29 204.67 36.65" stroke="#93c5fd" style="animation-duration:4.8s;animation-delay:-4.1s"></path><path class="im-head" d="M -104.67 63.35 Q -6.19 80.71 50.00 50.00 Q 106.19 19.29 204.67 36.65" stroke="#93c5fd" style="animation-duration:4.8s;animation-delay:-4.1s"></path></g></svg>

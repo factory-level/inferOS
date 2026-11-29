@@ -1,3 +1,4 @@
+import { CustomerAppSwitcher } from './features/navigation/CustomerAppSwitcher'
 import { Link } from '@tanstack/react-router'
 import { Hexagon } from '@phosphor-icons/react'
 import { FormatGlyph } from './components/format/FormatVisuals'
@@ -72,11 +73,11 @@ export default function GadgetUseView({
         <TopBarNotice />
         {/* Left: logo / title */}
         <div className="flex items-center gap-2 min-w-0">
-          <Link to="/" aria-label="Home" className="flex-shrink-0 hover:opacity-80 transition-opacity">
+          <CustomerAppSwitcher collapsed fallback={<Link to="/" aria-label="Home" className="flex-shrink-0 hover:opacity-80 transition-opacity">
             <SiteLogo size={22}>
               <Hexagon size={22} className="text-kumo-brand" weight="bold" />
             </SiteLogo>
-          </Link>
+          </Link>} />
 
           <span className="text-kumo-inactive flex-shrink-0">/</span>
 
