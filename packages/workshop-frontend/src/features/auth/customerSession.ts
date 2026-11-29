@@ -61,8 +61,9 @@ export const prepareCustomerSession = async (api: RpcStub<PublicApi>, config: Se
   const search = new URLSearchParams(location.search)
   if (search.get('inferlabSignIn') === 'manual') {
     search.delete('inferlabSignIn')
-    history.replaceState(history.state, '', location.pathname + (search.size ? `?${search}` : '') + location.hash)
-    sessionStorage.removeItem(FLOW_KEY)
+    const flow = readOnce(FLOW_KEY)
+    const returnTo = flow ? safePath(flow.returnTo) : location.pathname + (search.size ? `?${search}` : '') + location.hash
+    history.replaceState(history.state, '', returnTo)
     return true
   }
   if (!config.authVendors.some(vendor => vendor.vendorId === 'inferlab')) {
