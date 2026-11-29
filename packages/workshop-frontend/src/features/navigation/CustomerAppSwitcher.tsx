@@ -1,0 +1,47 @@
+import { Button, Dialog } from '@cloudflare/kumo'
+import { X } from '@phosphor-icons/react'
+import type { ReactNode } from 'react'
+import { useServerConfig } from '../../ServerConfigContext'
+
+export const CustomerAppSwitcher = ({ collapsed = false, fallback = null }: {
+  collapsed?: boolean
+  fallback?: ReactNode
+}) => {
+  const apps = useServerConfig()?.customerApps
+  if (!apps) return fallback
+  const destinations = [
+    { name: 'inferlab', description: 'Knowledge and operations', href: apps.pod.inferlab },
+    { name: 'Work', description: 'Projects and field work', href: apps.pod.work },
+    { name: 'CRM', description: 'Customers and relationships', href: apps.pod.crm },
+  ].filter(app => app.href)
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger render={props => (
+        <Button {...props} variant="ghost" aria-label="inferlab — switch apps">
+          <img src="/inferlab-animated.svg" width={28} height={28} alt="" />
+          {!collapsed && <span>inferlab</span>}
+        </Button>
+      )} />
+      <Dialog size="base" className="p-6">
+        <div className="mb-6 flex items-start justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <img src="/inferlab-animated.svg" width={36} height={36} alt="" />
+            <div>
+              <Dialog.Title className="text-lg font-medium text-kumo-default">Apps</Dialog.Title>
+              <Dialog.Description className="text-sm text-kumo-subtle">{apps.name}</Dialog.Description>
+            </div>
+          </div>
+          <Dialog.Close render={props => <Button {...props} variant="ghost" aria-label="Close"><X size={18} /></Button>} />
+        </div>
+        <nav aria-label="Customer apps" className="grid gap-2">
+          {destinations.map(app => (
+            <a key={app.name} href={app.href} className="flex items-center gap-3 rounded-md p-3 text-kumo-default hover:bg-kumo-tint focus-visible:outline focus-visible:outline-2 focus-visible:outline-kumo-ring">
+              <img src="/inferlab-animated.svg" width={28} height={28} alt="" />
+              <span className="grid gap-1"><span className="font-medium">{app.name}</span><span className="text-sm text-kumo-subtle">{app.description}</span></span>
+            </a>
+          ))}
+        </nav>
+      </Dialog>
+    </Dialog.Root>
+  )
+}
