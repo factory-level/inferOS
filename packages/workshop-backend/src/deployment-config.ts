@@ -2,6 +2,7 @@
 // AI Gateway billing (ai-gateway-billing/), and the admin-configured branding (admin-config.ts).
 // Contains no secrets.
 
+import { customerAppsFrom } from "./customer-apps.js";
 import { AuthVendorInfo, ServerConfig } from "@gadgets/workshop-shared/api";
 import { createWorkshopLogger } from "./observability";
 import { getAuthGatekeeperAllowlist, isPasswordAuthEnabled } from "./auth/config.js";
@@ -58,6 +59,7 @@ export async function getServerConfig(env: Cloudflare.Env): Promise<ServerConfig
   ]);
   return {
     authVendors,
+    customerApps: customerAppsFrom(env.INFERLAB_APPS),
     passwordAuthEnabled: isPasswordAuthEnabled(env),
     cloudflareLimitsEnabled: isCloudflareLimitsEnabled(env),
     signupsEnabled: config.signupsEnabled,

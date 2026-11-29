@@ -459,6 +459,23 @@ describe("the InferLab edge (FAC-296)", () => {
 const KEEP: SignInPurpose = { keep: true, silent: true };
 const KEEP_CHOOSER: SignInPurpose = { keep: true, silent: false };
 
+it("automatic sign-in never falls back to an interactive provider and spends its state", async () => {
+  for (const error of ["login_required", "interaction_required", "access_denied"]) {
+    const attempt = await started({ keep: true, silent: true, silentOnly: true });
+    const silent = await authorize(attempt.attemptId, attempt.nonce);
+    expect(silent.searchParams.get("prompt")).toBe("none");
+    const state = silent.searchParams.get("state");
+    const result = await get(`${REDIRECT_URI}?error=${error}&state=${state}`);
+    expect(result.status).toBe(303);
+    const target = new URL(result.headers.get("location")!);
+    expect(target.origin).toBe(new URL(REDIRECT_URI).origin);
+    expect(target.pathname).toBe("/");
+    expect(target.searchParams.get("inferlabSignIn")).toBe("manual");
+    expect((await get(`${REDIRECT_URI}?code=c&state=${state}`)).status).toBe(400);
+  }
+});
+
+
 /** What an attempt object still holds of a kept sign-in, read inside it. */
 const keptOf = (attemptId: string) => runInDurableObject(
   env.SIGN_IN_ATTEMPT.get(env.SIGN_IN_ATTEMPT.idFromString(attemptId)),
