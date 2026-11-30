@@ -43,6 +43,12 @@
       "new_sqlite_classes": [
         "ProjectEventDriver"
       ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": [
+        "InferlabMcpGatekeeper"
+      ]
     }
   ]
 }

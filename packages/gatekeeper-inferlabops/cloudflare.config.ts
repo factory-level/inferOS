@@ -24,4 +24,5 @@ export const wrangler = DEFAULT_GATEKEEPER_WRANGLER;
 export const migrations: DurableObjectMigration[] = [
   { tag: "v1", new_sqlite_classes: ["ConnectAttempt", "OperationsAccount", "SubjectIndex", "ProjectGatekeeper"] },
   { tag: "v2", new_sqlite_classes: ["ProjectEventDriver"] },
+  { tag: "v3", new_sqlite_classes: ["InferlabMcpGatekeeper"] },
 ];

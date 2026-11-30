@@ -6,6 +6,7 @@ type Hop = {
   url: string;
   authorization: string | null;
   sessionId: string | null;
+  workspaceId: string | null;
   method: string;
   body: unknown;
 };
@@ -18,6 +19,7 @@ function stubChain(chain: Record<string, string>, status = 307): Hop[] {
       url: String(input),
       authorization: new Headers(init.headers).get("Authorization"),
       sessionId: new Headers(init.headers).get("Mcp-Session-Id"),
+      workspaceId: new Headers(init.headers).get("X-Workspace-Id"),
       method: init.method ?? "GET",
       body: init.body,
     });
@@ -77,11 +79,12 @@ describe("guardedFetch", () => {
   it("follows an allowed redirect and keeps credentials within the origin", async () => {
     const hops = stubChain({ "https://mcp.example.com/mcp": "https://mcp.example.com/v2/mcp" });
     const response = await guardedFetch("https://mcp.example.com/mcp", {
-      headers: { Authorization: "Bearer secret", "Mcp-Session-Id": "same-origin-session" },
+      headers: { Authorization: "Bearer secret", "Mcp-Session-Id": "same-origin-session", "X-Workspace-Id": "selected-space" },
     });
     expect(response.status).toBe(200);
     expect(hops.map(hop => hop.authorization)).toEqual(["Bearer secret", "Bearer secret"]);
     expect(hops.map(hop => hop.sessionId)).toEqual(["same-origin-session", "same-origin-session"]);
+    expect(hops.map(hop => hop.workspaceId)).toEqual(["selected-space", "selected-space"]);
   });
 
   it("drops credentials and transport session when a redirect leaves the origin", async () => {
@@ -91,10 +94,12 @@ describe("guardedFetch", () => {
       headers: {
         Authorization: "Bearer secret",
         "Mcp-Session-Id": "origin-session-secret",
+        "X-Workspace-Id": "selected-space",
       },
     });
     expect(hops.map(hop => hop.authorization)).toEqual(["Bearer secret", null]);
     expect(hops.map(hop => hop.sessionId)).toEqual(["origin-session-secret", null]);
+    expect(hops.map(hop => hop.workspaceId)).toEqual(["selected-space", null]);
   });
 
   it("does not replay the body across a 303", async () => {

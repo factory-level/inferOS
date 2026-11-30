@@ -336,3 +336,30 @@ it("hands nothing back from a disclosure the Workshop refuses to authorize", asy
     await expect(disclose(session), family).rejects.toBe(refusal);
   }
 });
+
+it("rechecks source access before discovery, tool execution and cached action results", async () => {
+  let allowed = true;
+  let reads = 0;
+  const host = {
+    serverName: "inferlab", endpoint: "https://mcp.example.com/mcp", scope: {},
+    assertAccess: async () => { if (!allowed) throw new Error("Space access revoked"); },
+    tools: async () => { reads++; return []; },
+    findTool: async () => { reads++; return undefined; },
+    lookupAction: () => { reads++; return undefined; },
+    observationSubresources: [],
+    searchTools: async () => [],
+    call: async () => { throw new Error("Unexpected source call"); },
+    actionKindFor: () => ({ tag: "test", label: "test" }),
+    stageAction: () => { throw new Error("Unexpected action"); },
+    discardStagedAction: () => {},
+  } satisfies McpSessionHost;
+  const session = new McpSessionBase(host, { authorizeObservation() {} } as never);
+  await expect(session.listTools()).resolves.toEqual([]);
+  expect(reads).toBe(1);
+  allowed = false;
+  await expect(session.listTools()).rejects.toThrow("Space access revoked");
+  await expect(session.listTools({ search: "wiki" })).rejects.toThrow("Space access revoked");
+  await expect(session.callTool("write_section", {})).rejects.toThrow("Space access revoked");
+  await expect(session.getActionResult(1)).rejects.toThrow("Space access revoked");
+  expect(reads).toBe(1);
+});

@@ -53,7 +53,7 @@ const MAX_QUEUED_DISCOVERIES = 32;
 
 /** Common session, catalog, action, and sharing behavior for connector-owned MCP facets. */
 export abstract class McpFacetBase<
-  Env extends ConnectionEnv,
+  Env extends ConnectionEnv & Cloudflare.Env,
   Props extends FacetProps,
   Session extends McpSessionBase,
 > extends DurableObject<Env, Props> implements Gatekeeper<Session>, McpSessionHost {

@@ -709,6 +709,9 @@ importers:
       '@gadgets/gatekeeper-kit':
         specifier: workspace:*
         version: link:../gatekeeper-kit
+      '@gadgets/mcp-shared':
+        specifier: workspace:*
+        version: link:../mcp-shared
       '@gadgets/observability':
         specifier: workspace:*
         version: link:../observability
