@@ -666,6 +666,12 @@
             "ProjectEventDriver"
           ],
           "tag": "v2"
+        },
+        {
+          "new_sqlite_classes": [
+            "InferlabMcpGatekeeper"
+          ],
+          "tag": "v3"
         }
       ],
       "modules": [
