@@ -66,11 +66,12 @@ export default function Sidebar({
       {/* Brand row */}
       <div
         className={[
-          'flex h-14 shrink-0 items-center border-b border-kumo-line',
+          'flex shrink-0 items-center border-b border-kumo-line',
+          collapsed ? 'h-24' : 'h-14',
           collapsed ? 'justify-center px-1.5' : 'justify-between gap-2 px-3',
         ].join(' ')}
       >
-        <CustomerAppSwitcher collapsed={collapsed} fallback={
+        <CustomerAppSwitcher collapsed={collapsed} vertical={collapsed} fallback={
         <Link to="/" aria-label={siteName} className="flex min-w-0 items-center gap-2">
           <SiteLogo size={20} className="shrink-0">
             <Hexagon size={20} weight="bold" className="text-kumo-brand shrink-0" />
