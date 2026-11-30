@@ -959,7 +959,7 @@ async function replayDecisions(sessions: Step[][]) {
   const s = await scenario(null), model = new ResumeModel();
   // The writes the next executeCode call stages. Until it has, the provider answers with that call.
   let staged: boolean[] | undefined;
-  let landing: PromiseWithResolvers<void> | undefined, fail = 0, at = 0;
+  let landing: PromiseWithResolvers<void> | undefined, fail = 0, at = 0, nextFacetAction = 0;
   const requests = inference(undefined, () => staged !== undefined);
   // A decision finishes in the background (the drain, and the turn it resumes), so a check first
   // waits for everything the workspace has started.
@@ -991,9 +991,10 @@ async function replayDecisions(sessions: Step[][]) {
       });
       // Stands in for the sandbox and the connection's session, which stage through submitAction.
       vi.spyOn(impl, "executeCodeMode").mockImplementation(async chatId => {
-        const writes = staged!.entries(), started = background.length;
+        const writes = staged!, started = background.length;
         staged = undefined;
-        for (const [action, autoApprovable] of writes) {
+        for (const autoApprovable of writes) {
+          const action = nextFacetAction++; // Facet action numbers are stable across turns.
           await impl.submitAction(31, action, {title: `Write ${action}`, description: "",
             implementsRevert: false, awaitDecision: true, autoApprovable, actionKind: EDITS},
             {from: "agent", chatId});
@@ -1094,4 +1095,32 @@ describe("decisions on a turn's staged writes, for generated sessions", () => {
     await fc.assert(fc.asyncProperty(sessions, replayDecisions),
         {...PROPERTY_RUN_OPTIONS, numRuns: 50, examples});
   }, 120_000);
+});
+
+
+describe("pending action delivery retries", () => {
+  it("reuses a persisted pending action after a lost acknowledgement and refuses changed input", async () => {
+    const {visit} = await scenario(null);
+    await visit(async impl => {
+      fakeGatekeeper(impl);
+      const description = {title: "Request review", description: "Exact immutable intent",
+        implementsRevert: false, awaitDecision: true};
+      const caller = {from: "agent" as const, chatId: CHAT};
+      await impl.submitAction(31, 42, description, caller);
+      const first = [...impl.storage.actions.pendingByGatekeeper.get(31)];
+      expect(first).toHaveLength(1);
+      // The caller did not receive the first return value and delivers the same action again.
+      await Promise.all([
+        impl.submitAction(31, 42, description, caller),
+        impl.submitAction(31, 42, description, caller),
+      ]);
+      expect([...impl.storage.actions.pendingByGatekeeper.get(31)]).toEqual(first);
+      await expect(impl.submitAction(31, 42, {...description, description: "Different intent"}, caller))
+        .rejects.toThrow("different description");
+      await impl.submitAction(31, 43, description, caller);
+      expect([...impl.storage.actions.pendingByGatekeeper.get(31)]).toHaveLength(2);
+      impl.storage.gatekeepers.delete(31);
+      await expect(impl.submitAction(31, 42, description, caller)).rejects.toThrow("removed");
+    });
+  });
 });

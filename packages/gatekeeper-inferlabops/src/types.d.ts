@@ -62,6 +62,31 @@ export type InferLabOperationsErrorName =
   | "IdempotencyConflict"
   | "ConnectionExpired";
 
+/** Durable outcome of one review intent on this connection. */
+export type ReviewRequest = {
+  id: string;
+  locationId: string;
+  expectedRevision: Revision;
+  createdAt: string;
+  result:
+    | { status: "pending" }
+    | { status: "rejected" }
+    | { status: "unknown" }
+    | { status: "committed"; receipt: ReviewCommitReceipt };
+};
+
+/** The authoritative source receipt for a committed review request. */
+export interface ReviewCommitReceipt {
+  v: 1;
+  operation: "location.review.request";
+  idempotencyKey: string;
+  at: string;
+  status: "committed";
+  resource: ResourceRef;
+  revision: Revision;
+  eventId: string;
+}
+
 /** One Project, as the connected person sees it. */
 export interface ProjectSession extends RpcTarget {
   /** The Project, read now. */
@@ -82,6 +107,14 @@ export interface ProjectSession extends RpcTarget {
    * while a review is waiting is a `Conflict`; a changed Location is a `StaleRevision`.
    */
   requestReview(locationId: string, expectedRevision: Revision): Promise<void>;
+
+  /** Request a review with a stable UUID intent. Identical retries return the same request;
+   * reusing the intent for different input throws IdempotencyConflict. Pending is not completed. */
+  requestReviewWithReceipt(locationId: string, expectedRevision: Revision, intentId: string): Promise<ReviewRequest>;
+
+  /** Read this connection's current request outcome with current source access. Unknown is not success. */
+  getReviewRequest(intentId: string): Promise<ReviewRequest>;
+
 
   /**
    * Have `hook.receiveEvent()` called with each committed InferOps event on a Location of this

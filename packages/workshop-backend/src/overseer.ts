@@ -6560,37 +6560,48 @@ class OverseerImpl implements AgentHooks {
       this.gitCache.verifyPushAncestry(gatekeeperId, description.pushedCommits);
     }
 
-    let actionId = this.storage.nextActionId.get();
-    this.storage.nextActionId.put(actionId + 1);
-
-    let record: ActionRecord = {
-      id: actionId,
-      gatekeeperId,
-      caller,
-      resourceTitle: gatekeeper.resourceTitle,
-      resourceUrl: gatekeeper.resourceUrl,
-      action,
-      createdAt: new Date(),
-      state: "pending",
-      type: "action",
-      description
-    };
-
-    // The marking walk stamps the verified push closure "pending push" -- the read grant that
-    // lets the gatekeeper simulate the queued push -- in the same transaction that persists the
-    // action record, so the marks and the action can never disagree.
-    this.storage.transaction(() => {
-      if (description.pushedCommits !== undefined && description.pushedCommits.length > 0) {
-        this.gitCache.markPushClosure(gatekeeperId, actionId, description.pushedCommits);
+    // A facet assigns a sequential action number. Retrying delivery after losing the
+    // acknowledgement must reuse its pending queue entry, including while applyAction is
+    // in flight. Keep this generic: the kernel does not interpret the action's payload.
+    let record = action === "create" ? undefined :
+      [...this.storage.actions.pendingByGatekeeper.get(gatekeeperId)].find(
+        queued => queued.type === "action" && queued.action === action);
+    let isNew = record === undefined;
+    if (record) {
+      if (record.type !== "action" ||
+          JSON.stringify(record.description) !== JSON.stringify(description)) {
+        throw new Error("A pending action number cannot be reused with a different description.");
       }
-      this.storage.actions.put(record);
-    });
-    this.#associateAction(caller, actionId);
+    } else {
+      let actionId = this.storage.nextActionId.get();
+      this.storage.nextActionId.put(actionId + 1);
+      record = {
+        id: actionId,
+        gatekeeperId,
+        caller,
+        resourceTitle: gatekeeper.resourceTitle,
+        resourceUrl: gatekeeper.resourceUrl,
+        action,
+        createdAt: new Date(),
+        state: "pending",
+        type: "action",
+        description
+      };
+
+      // Persist push marks and the action together, as for first delivery.
+      this.storage.transaction(() => {
+        if (description.pushedCommits !== undefined && description.pushedCommits.length > 0) {
+          this.gitCache.markPushClosure(gatekeeperId, actionId, description.pushedCommits);
+        }
+        this.storage.actions.put(record!);
+      });
+    }
+    this.#associateAction(caller, record.id);
 
     // Same auto-approval gate the drainer uses, named because awaitDecision uses it too. The drain
     // is deferred because applying calls back into the gatekeeper facet still awaiting submitAction.
     let willAutoApprove = autoApprovalRule(this.storage, gatekeeperId, description) !== undefined;
-    if (!willAutoApprove) this.traceAgentActionApproval(record, "requested");
+    if (isNew && !willAutoApprove) this.traceAgentActionApproval(record, "requested");
 
     // Only agent turns suspend on awaitDecision, and only when a manual decision is pending: on this
     // action, or on an earlier one the in-order drain stops at. Auto-approved actions keep the

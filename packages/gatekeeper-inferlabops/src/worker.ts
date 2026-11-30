@@ -48,10 +48,11 @@ import {
   ConnectFailure, INFERLAB_CLIENT_ID, InferOpsApiError, type LocationRecord, OTHER_COMPANY, type ProjectRecord,
   apiRequest, exchangeCode, locationOf, locationPageOf, logout, projectOf,
 } from "./inferops-api";
-import type { Location, LocationPage, Project, ProjectEvent, ProjectSession } from "./types";
+import type { Location, LocationPage, Project, ProjectEvent, ProjectSession, ReviewRequest } from "./types";
 import MCP_CONFIGURATOR_HTML from "./generated/mcp-configurator-ui.txt";
 import PROJECT_CONFIGURATOR_HTML from "./generated/project-configurator-ui.txt";
 import TYPES_CODE from "./types.txt";
+import { reviewReceiptOf } from "./review-receipt";
 import { visibleName } from "./label";
 
 import { INFERCRM_RESOURCE, INFERLAB_MCP_RESOURCE, inferlabMcpEndpoint, parseInferlabMcpResource } from "./mcp-resource";
@@ -447,7 +448,10 @@ type ProjectProps = {
 };
 
 /** A review request waiting for the person's decision, in this facet's own storage. */
-type PendingReview = { locationId: string; expectedRevision: string; idempotencyKey: string };
+type PendingReview = { locationId: string; expectedRevision: string; idempotencyKey: string; intentId?: string };
+type StoredReview = { actionId: number; request: ReviewRequest; attempted?: boolean };
+const REVIEW_PREFIX = "review-request:";
+const ACTION_INTENT_PREFIX = "review-action-intent:";
 
 const PENDING_PREFIX = "pending-review:";
 const NEXT_ACTION_KEY = "next-action";
@@ -501,6 +505,9 @@ export class ProjectGatekeeper extends DurableObject<Cloudflare.Env, ProjectProp
       call: (path, parse, options) => this.#call(path, parse, options),
       pendingReviews: () => this.#pendingReviews(),
       queueReview: (locationId, expectedRevision) => this.#queueReview(locationId, expectedRevision),
+      lookupReview: id => this.ctx.storage.kv.get<StoredReview>(REVIEW_PREFIX + id),
+      prepareReview: (locationId, revision, intentId) => this.#prepareReview(locationId, revision, intentId),
+      updateReview: (id, result) => this.#updateReview(id, result),
       subscribe: (queue, hook) => this.#subscribe(queue, hook),
     };
   }
@@ -572,18 +579,72 @@ export class ProjectGatekeeper extends DurableObject<Cloudflare.Env, ProjectProp
     return actionId;
   }
 
+  #prepareReview(locationId: string, expectedRevision: string, intentId: string): { stored: StoredReview; submit: boolean } {
+    const existing = this.ctx.storage.kv.get<StoredReview>(REVIEW_PREFIX + intentId);
+    if (existing) {
+      if (existing.request.locationId !== locationId || existing.request.expectedRevision !== expectedRevision)
+        throw named("IdempotencyConflict", "This review intent was used with different input.");
+      const submit = existing.request.result.status === "unknown";
+      if (submit) this.#updateReview(intentId, { status: "pending" });
+      return { stored: existing, submit };
+    }
+    const actionId = this.#queueReview(locationId, expectedRevision);
+    const pending = this.ctx.storage.kv.get<PendingReview>(PENDING_PREFIX + actionId)!;
+    this.ctx.storage.kv.put(PENDING_PREFIX + actionId, { ...pending, intentId });
+    this.ctx.storage.kv.put(ACTION_INTENT_PREFIX + actionId, intentId);
+    const stored: StoredReview = { actionId, request: {
+      id: intentId, locationId, expectedRevision, createdAt: new Date().toISOString(), result: { status: "pending" },
+    } };
+    this.ctx.storage.kv.put(REVIEW_PREFIX + intentId, stored);
+    return { stored, submit: true };
+  }
+
+  #updateReview(intentId: string, result: ReviewRequest["result"]): void {
+    const stored = this.ctx.storage.kv.get<StoredReview>(REVIEW_PREFIX + intentId);
+    if (!stored || stored.request.result.status === "committed" || stored.request.result.status === "rejected") return;
+    this.ctx.storage.kv.put(REVIEW_PREFIX + intentId, { ...stored, request: { ...stored.request, result } });
+  }
+
   @skipRpcValidation()
   async applyAction(actionId: number, _cache?: unknown): Promise<void> {
-    const pending = this.ctx.storage.kv.get<PendingReview>(`${PENDING_PREFIX}${actionId}`);
-    if (!pending) throw new Error(`Unknown action: ${actionId}`);
-    await this.#call(`/project/locations/${pending.locationId}/review-request`, value => value, {
+    const pending = this.ctx.storage.kv.get<PendingReview>(PENDING_PREFIX + actionId);
+    const intentId = this.ctx.storage.kv.get<string>(ACTION_INTENT_PREFIX + actionId);
+    const stored = intentId ? this.ctx.storage.kv.get<StoredReview>(REVIEW_PREFIX + intentId) : undefined;
+    const locationId = pending?.locationId ?? stored?.request.locationId;
+    if (!locationId) throw new Error(`Unknown action: ${actionId}`);
+    // Recheck the bound resource before execution or returning a previously committed result.
+    await this.#call(`/project/projects/${this.ctx.props.projectId}`, projectOf);
+    const location = await this.#call(`/project/locations/${locationId}`, locationOf);
+    if (location.project.id !== this.ctx.props.projectId || location.ref.tenantId !== this.ctx.props.tenantId)
+      throw named("NotFound", "Not found.");
+    if (stored?.request.result.status === "committed") return;
+    if (!pending || stored?.request.result.status === "rejected") throw new Error(`Unknown action: ${actionId}`);
+    if (pending.intentId && stored) {
+      this.ctx.storage.kv.put(REVIEW_PREFIX + pending.intentId, { ...stored, attempted: true });
+      this.#updateReview(pending.intentId, { status: "unknown" });
+    }
+    const receipt = await this.#call(`/project/locations/${pending.locationId}/review-request`, value =>
+      pending.intentId ? reviewReceiptOf(value, this.ctx.props.tenantId, pending.locationId, pending.idempotencyKey) : value, {
       method: "POST", idempotencyKey: pending.idempotencyKey, body: { expectedRevision: pending.expectedRevision },
     });
-    this.ctx.storage.kv.delete(`${PENDING_PREFIX}${actionId}`);
+    if (pending.intentId) this.#updateReview(pending.intentId, {
+      status: "committed", receipt: reviewReceiptOf(receipt, this.ctx.props.tenantId, pending.locationId, pending.idempotencyKey),
+    });
+    this.ctx.storage.kv.delete(PENDING_PREFIX + actionId);
   }
 
   async rejectAction(actionId: number): Promise<void> {
-    this.ctx.storage.kv.delete(`${PENDING_PREFIX}${actionId}`);
+    const pending = this.ctx.storage.kv.get<PendingReview>(PENDING_PREFIX + actionId);
+    if (pending?.intentId) {
+      const stored = this.ctx.storage.kv.get<StoredReview>(REVIEW_PREFIX + pending.intentId);
+      // Once an attempt might have reached the source, a rejection cannot prove no effect.
+      if (stored?.attempted) {
+        this.#updateReview(pending.intentId, { status: "unknown" });
+        return;
+      }
+      this.#updateReview(pending.intentId, { status: "rejected" });
+    }
+    this.ctx.storage.kv.delete(PENDING_PREFIX + actionId);
   }
 
   async revertAction(_actionId: number): Promise<{ message: string; canRetry: boolean }> {
@@ -623,6 +684,9 @@ type FacetAccess = {
           options?: { method?: "GET" | "POST"; idempotencyKey?: string; body?: unknown }): Promise<T>;
   pendingReviews(): Map<string, PendingReview>;
   queueReview(locationId: string, expectedRevision: string): number;
+  lookupReview(id: string): StoredReview | undefined;
+  prepareReview(locationId: string, revision: string, intentId: string): { stored: StoredReview; submit: boolean };
+  updateReview(id: string, result: ReviewRequest["result"]): void;
   subscribe(queue: RpcStub<ApprovalQueue>, hook: RpcStub<ProjectEventHookTarget>): Promise<void>;
 };
 
@@ -721,6 +785,40 @@ class ProjectSessionImpl extends RpcTarget implements ProjectSession {
       // location:write and location:read itself.
       autoApprovable: true,
     });
+  }
+
+  async requestReviewWithReceipt(locationId: string, expectedRevision: string, intentId: string): Promise<ReviewRequest> {
+    const id = locationId.toLowerCase();
+    if (!UUID.test(id) || !UUID.test(intentId)) throw named("NotFound", "Not found.");
+    if (!/^(0|[1-9][0-9]{0,19})$/.test(expectedRevision)) throw new Error("expectedRevision must be a revision you read.");
+    await this.getProject();
+    const location = await this.getLocation(id);
+    const { stored, submit } = this.#gk.prepareReview(id, expectedRevision, intentId);
+    if (submit) {
+      try {
+        await this.#queue.submitAction(stored.actionId, {
+          title: "Request a Location review",
+          description: `Request a review of Location ${location.name} (revision ${expectedRevision}).`,
+          fields: [{ label: "Review intent", kind: "json", value: JSON.stringify({ intentId, locationId: id, expectedRevision }) }],
+          descriptionIsComplete: true,
+          implementsRevert: false, actionKind: REQUEST_REVIEW_KIND, autoApprovable: true,
+        });
+      } catch (error) {
+        this.#gk.updateReview(intentId, { status: "unknown" });
+        throw error;
+      }
+    }
+    return this.getReviewRequest(intentId);
+  }
+
+  async getReviewRequest(intentId: string): Promise<ReviewRequest> {
+    if (!UUID.test(intentId)) throw named("NotFound", "Not found.");
+    // Check current Project access even when no request exists; cached outcomes confer no access.
+    await this.getProject();
+    const stored = this.#gk.lookupReview(intentId);
+    if (!stored) throw named("NotFound", "Not found.");
+    await this.getLocation(stored.request.locationId);
+    return stored.request;
   }
 
   async subscribe(hook: RpcStub<ProjectEventHookTarget>): Promise<void> {
