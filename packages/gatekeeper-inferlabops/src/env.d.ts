@@ -2,6 +2,10 @@
 
 declare namespace Cloudflare {
   interface Env {
+    /** Deployment-owned inferlab MCP endpoint. Defaults to the auth origin's mcp sibling. */
+    INFERLAB_MCP_URL?: string;
+    /** Local-only permission to reach the configured loopback MCP endpoint. */
+    MCP_ALLOW_INSECURE?: string;
     /**
      * The origin of the InferLab central-auth deployment people connect through, which also serves
      * the InferOps API. https, or http on a loopback host for local development. Unset or

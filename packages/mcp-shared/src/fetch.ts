@@ -192,6 +192,7 @@ export async function guardedFetch(
       headers = new Headers(headers);
       headers.delete("Authorization");
       headers.delete("Mcp-Session-Id");
+      headers.delete("X-Workspace-Id");
     }
 
     // 303 means "fetch the result of this with GET", and browsers downgrade 301/302 on POST too.

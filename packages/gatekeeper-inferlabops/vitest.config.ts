@@ -1,9 +1,29 @@
+import { fileURLToPath } from "node:url";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import capnwebValidate from "capnweb-validate/vite";
 import { defineConfig } from "vitest/config";
 import deployed from "./cloudflare.config.ts";
 
 const { compatibilityDate, compatibilityFlags } = deployed.worker;
+
+// The source-contract test imports ?raw modules. Validation applies to executable TypeScript,
+// not to Vite's string export of that source (capnweb-validate 0.3 strips the query before parsing).
+const validationPlugins = [capnwebValidate({ cwd: fileURLToPath(new URL(".", import.meta.url)) })].flat().map(plugin => {
+  const transform = plugin.transform;
+  if (!transform) return plugin;
+  const handler = typeof transform === "function" ? transform : transform.handler;
+  return {
+    ...plugin,
+    transform: {
+      ...(typeof transform === "object" ? transform : {}),
+      handler(this: ThisParameterType<typeof handler>,
+              ...args: Parameters<typeof handler>) {
+        if (new URLSearchParams(args[1].split("?")[1]).has("raw")) return null;
+        return handler.apply(this, args);
+      },
+    },
+  };
+});
 
 /**
  * The workerd suite: the connection end to end against a fake InferOps faked at `fetch` (mock mode,
@@ -13,7 +33,7 @@ const { compatibilityDate, compatibilityFlags } = deployed.worker;
  */
 export default defineConfig({
   plugins: [
-    capnwebValidate(),
+    ...validationPlugins,
     cloudflareTest({
       main: "./__tests__/worker.ts",
       miniflare: {
@@ -23,6 +43,7 @@ export default defineConfig({
           CONNECT_ATTEMPT: { className: "ConnectAttempt", useSQLite: true },
           OPERATIONS_ACCOUNT: { className: "OperationsAccount", useSQLite: true },
           SUBJECT_INDEX: { className: "SubjectIndex", useSQLite: true },
+          INFERLAB_MCP_GATEKEEPER: { className: "InferlabMcpGatekeeper", useSQLite: true },
           PROJECT_GATEKEEPER: { className: "ProjectGatekeeper", useSQLite: true },
           PROJECT_EVENT_DRIVER: { className: "ProjectEventDriver", useSQLite: true },
           // The Project facet reads `ctx.props`, reachable only through `ctx.facets`, so tests drive
@@ -30,6 +51,8 @@ export default defineConfig({
           TEST_HOOKS: { className: "TestHooks", useSQLite: true },
         },
         bindings: {
+          INFERLAB_MCP_URL: "http://localhost:23380/mcp",
+          MCP_ALLOW_INSECURE: "true",
           INFERLAB_AUTH_ORIGIN: "http://localhost:23380",
           INFEROPS_COMPANY: "00000000-0000-4000-8000-000000000001",
           BASE_URL: "http://localhost:8787/gatekeeper/inferlabops",

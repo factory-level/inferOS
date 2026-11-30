@@ -38,6 +38,8 @@ export type WithClientOptions = {
  * the account Durable Object.
  */
 export type McpConnection = {
+  /** Source Space fixed by the account capability, never supplied by a tool call. */
+  workspaceId?: string;
   /** Bearer token, or null for a public server. */
   authorization: string | null;
   /** Transport session id from a previous `initialize`, if one is cached. */
@@ -109,7 +111,7 @@ export async function withClient<T>(
     }, sessionId, {
       ...fetchOptions(env),
       deadline: options.deadline,
-    });
+    }, connection.workspaceId);
   let persistedSessionId = sessionId;
 
   const persistSession = async (): Promise<void> => {

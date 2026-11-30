@@ -390,6 +390,7 @@ export class McpClient {
     getAuthorization: AuthorizationProvider,
     sessionId?: string | null,
     fetchOptions: FetchOptions = {},
+    private readonly workspaceId?: string,
   ) {
     this.#endpoint = endpoint;
     this.#getAuthorization = getAuthorization;
@@ -412,6 +413,7 @@ export class McpClient {
     const authorization = await this.#getAuthorization(method);
     this.#lastCredential = authorization;
     if (authorization) headers.set("Authorization", `Bearer ${authorization}`);
+    if (this.workspaceId) headers.set("X-Workspace-Id", this.workspaceId);
     if (this.sessionId) headers.set("Mcp-Session-Id", this.sessionId);
     return headers;
   }

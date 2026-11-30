@@ -49,10 +49,14 @@ import {
   apiRequest, exchangeCode, locationOf, locationPageOf, logout, projectOf,
 } from "./inferops-api";
 import type { Location, LocationPage, Project, ProjectEvent, ProjectSession } from "./types";
+import MCP_CONFIGURATOR_HTML from "./generated/mcp-configurator-ui.txt";
 import PROJECT_CONFIGURATOR_HTML from "./generated/project-configurator-ui.txt";
 import TYPES_CODE from "./types.txt";
 import { visibleName } from "./label";
 
+import { INFERCRM_RESOURCE, INFERLAB_MCP_RESOURCE, inferlabMcpEndpoint, parseInferlabMcpResource } from "./mcp-resource";
+import type { InferlabMcpProps } from "./mcp";
+export { InferlabMcpGatekeeper } from "./mcp";
 export { OperationsAccount, SubjectIndex };
 export { ProjectEventDriver, ProjectEventHookController } from "./events";
 
@@ -205,7 +209,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Cloudflare.Env> implement
       url: "https://inferlab.dev",
       logo: { url: LOGO_URL },
       color: "#ecfdf5",
-      tagline: "Your InferOps Projects and Locations, with your own access",
+      tagline: "inferlab MCP, Projects and Locations, with your own access",
       description: "Lets your Gadgets read one InferOps Project and its Locations, and request reviews, " +
         "with exactly your own InferOps access. Connecting is separate from signing in.",
     };
@@ -223,7 +227,7 @@ export class GatekeeperVendor extends WorkerEntrypoint<Cloudflare.Env> implement
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return [PROJECT_RESOURCE];
+    return [INFERLAB_MCP_RESOURCE, INFERCRM_RESOURCE, PROJECT_RESOURCE];
   }
 
   async getTypeScriptTypes(): Promise<string> {
@@ -252,6 +256,17 @@ class ProjectConfiguratorUI extends RpcTarget {
 }
 
 @validateRpc()
+class InferlabMcpConfigurator extends RpcTarget {
+  constructor(private readonly product: "inferlab" | "infercrm") { super(); }
+
+  async resourceUrl(address: string | null | undefined): Promise<string> {
+    const parsed = address ? parseInferlabMcpResource(address.trim()) : null;
+    if (!parsed || parsed.product !== this.product) throw new Error(`Enter an ${this.product === "infercrm" ? "inferCRM" : "inferlab MCP"} Space address.`);
+    return address!.trim();
+  }
+}
+
+@validateRpc()
 export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> implements GatekeeperUser {
   async describe(): Promise<AccountDescription> {
     const identity = await accountStub(this.ctx, this.ctx.props.accountId).identity();
@@ -260,7 +275,7 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return [PROJECT_RESOURCE];
+    return [INFERLAB_MCP_RESOURCE, INFERCRM_RESOURCE, PROJECT_RESOURCE];
   }
 
   /**
@@ -269,7 +284,20 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
    * now. A locator grants nothing: each of those is checked with their own token.
    */
   async getGatekeeperClassFor(url: string)
-      : Promise<{ class: DurableObjectClass<Gatekeeper<ProjectSession>>; resource: SupportedResource }> {
+      : Promise<{ class: DurableObjectClass<Gatekeeper<unknown>>; resource: SupportedResource }> {
+    const mcp = parseInferlabMcpResource(url);
+    if (mcp) {
+      const account = accountStub(this.ctx, this.ctx.props.accountId);
+      const company = await account.company();
+      const space = company.workspaces.find(w => w.slug === mcp.spaceSlug);
+      if (company.slug !== mcp.companySlug || !space) throw named("NotFound", "You do not hold that Space in this company.");
+      const props: InferlabMcpProps = {
+        accountId: this.ctx.props.accountId, endpoint: inferlabMcpEndpoint(this.env),
+        connectionGeneration: (await account.getCredentials()).generation,
+        workspaceId: space.id, resourceUrl: url, scope: mcp.scope, product: mcp.product,
+      };
+      return { class: this.ctx.exports.InferlabMcpGatekeeper({ props }), resource: mcp.product === "infercrm" ? INFERCRM_RESOURCE : INFERLAB_MCP_RESOURCE };
+    }
     const address = parseProjectAddress(url);
     if (!address) throw new Error("That isn't an InferOps Project address (inferops://<company>.<space>/project/project/<id>).");
     const account = accountStub(this.ctx, this.ctx.props.accountId);
@@ -292,6 +320,9 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
   }
 
   async startResourceConfigurator(resourceUrlPattern: string): Promise<ResourceConfiguratorFrame> {
+    if (resourceUrlPattern === INFERLAB_MCP_RESOURCE.urlPattern || resourceUrlPattern === INFERCRM_RESOURCE.urlPattern) {
+      return { iframeHtml: MCP_CONFIGURATOR_HTML, ui: new RpcStub(new InferlabMcpConfigurator(resourceUrlPattern === INFERCRM_RESOURCE.urlPattern ? "infercrm" : "inferlab")) };
+    }
     if (resourceUrlPattern !== PROJECT_RESOURCE.urlPattern) {
       throw new Error(`Unsupported resource configurator type: ${resourceUrlPattern}`);
     }

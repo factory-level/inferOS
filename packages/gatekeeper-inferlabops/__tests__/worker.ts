@@ -18,7 +18,7 @@ import type { ProjectEvent } from "../src/types.js";
 import { subjectIndexName } from "../src/account.js";
 
 export { default } from "../src/worker.js";
-export { ConnectAttempt, OperationsAccount, ProjectEventDriver, ProjectGatekeeper, SubjectIndex } from "../src/worker.js";
+export { InferlabMcpGatekeeper, ConnectAttempt, OperationsAccount, ProjectEventDriver, ProjectGatekeeper, SubjectIndex } from "../src/worker.js";
 
 export class GatekeeperVendor extends RealVendor {}
 export class OperationsUser extends RealUser {}

@@ -534,7 +534,7 @@ const PASSTHROUGH_GATEKEEPER_VARS: Record<string, string[]> = {
   // InferLab operations (FAC-235): the same origin and company, for each person's own InferOps
   // connection. Unset, the gatekeeper connects nobody and says which is missing. And (FAC-236) the
   // event destinations InferOps delivers committed events to, a secret; unset, no hook can fire.
-  "gatekeeper-inferlabops": ["INFERLAB_AUTH_ORIGIN", "INFEROPS_COMPANY", "INFERLAB_EVENT_DESTINATIONS"],
+  "gatekeeper-inferlabops": ["INFERLAB_AUTH_ORIGIN", "INFEROPS_COMPANY", "INFERLAB_EVENT_DESTINATIONS", "INFERLAB_MCP_URL", "MCP_ALLOW_INSECURE"],
   "gatekeeper-microsoft": ["MICROSOFT_TENANT_ID", "MICROSOFT_ALLOWED_TENANT_IDS", "MICROSOFT_SHAREPOINT_ACCESS", "MICROSOFT_SHAREPOINT_SITES", "MICROSOFT_OUTLOOK_ACCESS", "MICROSOFT_CALENDAR_ACCESS"],
 };
 

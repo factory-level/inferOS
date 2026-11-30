@@ -66,6 +66,8 @@ export type StoredAction = {
  * Gadget, so anything reachable from here is one `followPath` away from untrusted code.
  */
 export interface McpSessionHost {
+  /** Optional live source authorization, including before returning cached results. */
+  assertAccess?(): Promise<void>;
   readonly serverName: string;
   readonly endpoint: string;
   /** How much of the endpoint this binding may call. Only used to word the "no such tool" error. */
@@ -139,6 +141,7 @@ export class McpSessionBase extends RpcTarget {
   async listTools(
     options?: McpToolListOptions,
   ): Promise<McpToolInfo[] | McpToolSummary[]> {
+    await this.#host.assertAccess?.();
     if (options === undefined) {
       const tools = await this.#host.tools();
       await this.#authorizeObservation({
@@ -200,6 +203,7 @@ export class McpSessionBase extends RpcTarget {
   }
 
   async callTool(name: string, args?: Record<string, unknown>): Promise<McpCallResult> {
+    await this.#host.assertAccess?.();
     requireToolName("callTool", name);
     const toolArgs = args ?? {};
     if (typeof toolArgs !== "object" || Array.isArray(toolArgs)) {
@@ -262,6 +266,7 @@ export class McpSessionBase extends RpcTarget {
   }
 
   async getActionResult(actionId: number): Promise<McpCallResult> {
+    await this.#host.assertAccess?.();
     if (!Number.isInteger(actionId)) throw new Error("getActionResult() requires an action id.");
     const host = this.#host;
     const stored = host.lookupAction(actionId);

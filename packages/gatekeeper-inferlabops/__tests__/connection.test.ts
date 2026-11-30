@@ -4,6 +4,7 @@
 import { env, evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/worker.js";
+import { inferlabMcpEndpoint, parseInferlabMcpResource } from "../src/mcp-resource.js";
 import { visibleName } from "../src/label.js";
 import { ATTENTION_LABEL_CASES } from "./attention-label-cases.js";
 import {
@@ -71,6 +72,8 @@ let resolveRefused = false;
 let logoutFails = false;
 /** A company id `/auth/company` answers instead of the person's own. */
 let companyAnswer: string | null = null;
+let mcpRevoked = false;
+let mcpWrites = 0;
 /** Changes to the committed event the fake answers, for mismatch tests (`null`: malformed). */
 let eventEdit: Record<string, unknown> | null = {};
 
@@ -124,7 +127,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     return Response.json({ tenantId: companyAnswer ?? COMPANY, slug: "acme", principalId: PRINCIPAL[who],
       // The Space the tests bind carries the legacy `infermind` label on purpose: a live grant
       // decides, never the label (inferops ADR 0027, ADR 0028).
-      workspaces: member ? [{ workspaceId: WS, workspaceName: "Operations", product: "infermind", role: who === "owner" ? "member" : "viewer" },
+      workspaces: member && !mcpRevoked ? [{ workspaceId: WS, workspaceName: "Operations", product: "infermind", role: who === "owner" ? "member" : "viewer" },
         ...(who === "owner" ? [{ workspaceId: WS2, workspaceName: "Field", product: "inferops", role: "member" }] : [])] : [] });
   }
   if (path === "/workspaces") {
@@ -133,6 +136,21 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
   }
   const ws = headers["x-workspace-id"];
   const allowed = member && ws === WS && !grantRevoked.has(who) && reads(who);
+  if (path === "/mcp") {
+    if (!allowed) return new Response(null, { status: 403 });
+    const rpc = body as { id?: string; method: string; params?: { name: string } };
+    if (rpc.method.startsWith("notifications/")) return new Response(null, { status: 202 });
+    if (method === "DELETE") return new Response(null, { status: 200 });
+    const result = rpc.method === "initialize"
+      ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "inferlab", version: "test" } }
+      : rpc.method === "tools/list"
+        ? { tools: [
+          { name: "read_wiki", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+          { name: "write_section", inputSchema: { type: "object" } },
+        ] }
+        : { content: [{ type: "text", text: rpc.params?.name === "write_section" ? `write ${++mcpWrites}` : "wiki" }] };
+    return Response.json({ jsonrpc: "2.0", id: rpc.id, result });
+  }
   if (path === "/auth/permissions") {
     if (!member || ws !== WS || grantRevoked.has(who)) return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
     const permission = query.get("permissions") ?? "";
@@ -206,6 +224,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
 }
 
 beforeEach(() => {
+  mcpRevoked = false; mcpWrites = 0;
   seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
   usedKeys = new Map(); failNextReview = false; logoutFails = false; companyAnswer = null;
@@ -1231,5 +1250,54 @@ describe("the InferLab edge (FAC-296)", () => {
       .filter(([, text]) => /(?<![.\w]|async )fetch\s*\(|globalThis\.fetch|=\s*fetch\b/m.test(text))
       .map(([path]) => path);
     expect(offenders).toEqual([]);
+  });
+});
+
+
+describe("built-in inferlab MCP", () => {
+  it("defaults to the same environment and refuses unsafe endpoint overrides", () => {
+    expect(inferlabMcpEndpoint({ INFERLAB_AUTH_ORIGIN: "https://auth.dev.inferlab.io" }))
+      .toBe("https://mcp.dev.inferlab.io/mcp");
+    for (const endpoint of ["http://example.com/mcp", "https://user:secret@example.com/mcp", "https://example.com/mcp?space=other"]) {
+      expect(() => inferlabMcpEndpoint({ INFERLAB_AUTH_ORIGIN: ORIGIN, INFERLAB_MCP_URL: endpoint })).toThrow();
+    }
+    expect(parseInferlabMcpResource("inferlab-mcp://acme.operations/#tool=read_wiki")?.scope.tools).toEqual(["read_wiki"]);
+    expect(parseInferlabMcpResource("inferlab-mcp://acme.operations/other")).toBeNull();
+    expect(parseInferlabMcpResource("infercrm://acme.operations/")?.scope.tools)
+      .toContain("crm_company_list");
+    expect(() => parseInferlabMcpResource("infercrm://acme.operations/#tool=read_wiki")).toThrow(/non-CRM/);
+    expect(parseInferlabMcpResource("infercrm://acme.operations/#tool=crm_contact_get")?.scope.tools)
+      .toEqual(["crm_contact_get"]);
+  });
+
+  it("uses the owner's Space and queues an exact write until approval", async () => {
+    const { label } = await connect("owner");
+    const h = hooks();
+    await h.open(label, "inferlab-mcp://acme.operations/", "mcp");
+    expect(await h.call("mcp", "callTool", "read_wiki", {})).toMatchObject({ value: { status: "ok", text: "wiki" } });
+    expect(await h.call("mcp", "callTool", "write_section", { text: "draft" })).toMatchObject({ value: { status: "pending" } });
+    expect(mcpWrites).toBe(0);
+    const log = await h.log("mcp");
+    expect(log.observations[0]?.subresources).toEqual([`space/${WS}`]);
+    expect(log.actions).toHaveLength(1);
+    expect(await h.apply("mcp", log.actions[0]!.id)).toBeNull();
+    expect(mcpWrites).toBe(1);
+    expect(seen.filter(request => request.path === "/mcp").every(request => request.headers["x-workspace-id"] === WS)).toBe(true);
+  });
+
+  it("refuses other Spaces, tools outside the grant, and revoked cached or queued work", async () => {
+    const { label } = await connect("owner");
+    const h = hooks();
+    expect(await h.bind(label, "inferlab-mcp://other.operations/")).toHaveProperty("error");
+    expect(await h.bind(label, "inferlab-mcp://acme.missing/")).toHaveProperty("error");
+    await h.open(label, "inferlab-mcp://acme.operations/#tool=write_section", "scoped-mcp");
+    expect(await h.call("scoped-mcp", "callTool", "read_wiki", {})).toHaveProperty("error");
+    await h.call("scoped-mcp", "callTool", "write_section", { text: "draft" });
+    const log = await h.log("scoped-mcp");
+    mcpRevoked = true;
+    expect(await h.call("scoped-mcp", "listTools")).toHaveProperty("error");
+    expect(await h.call("scoped-mcp", "getActionResult", log.actions[0]!.id)).toHaveProperty("error");
+    expect(await h.apply("scoped-mcp", log.actions[0]!.id)).toMatch(/Space|access/);
+    expect(mcpWrites).toBe(0);
   });
 });
