@@ -56,6 +56,8 @@ let tokens = new Map<string, Who>();
 let refreshes = new Map<string, Who>();
 /** People whose InferOps grant was revoked since connecting. */
 let grantRevoked = new Set<Who>();
+let malformedNextReview = false;
+const committedReviews = new Map<string, unknown>();
 let reviewStatus: "none" | "requested" = "none";
 let revision = 3;
 let minted = 0;
@@ -210,7 +212,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     const key = headers["x-idempotency-key"] ?? "";
     const request = `${LOC}@${(body as { expectedRevision?: string }).expectedRevision}`;
     const prior = usedKeys.get(key);
-    if (prior === request) return Response.json({ v: 1, revision: String(revision) });
+    if (prior === request) return Response.json(committedReviews.get(key));
     if (prior !== undefined) return Response.json({ error: { code: "IDEMPOTENCY_CONFLICT" } }, { status: 409 });
     if ((body as { expectedRevision?: string }).expectedRevision !== String(revision)) {
       return Response.json({ error: { code: "STALE_REVISION" } }, { status: 409 });
@@ -218,7 +220,11 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     usedKeys.set(key, request);
     reviewStatus = "requested";
     revision += 1;
-    return Response.json({ v: 1, revision: String(revision) });
+    const receipt = { v: 1, status: "committed", operation: "location.review.request", idempotencyKey: key,
+      at: "2026-11-29T20:00:00.000Z", resource: ref("project/location", LOC), revision: String(revision), eventId: EVENT };
+    committedReviews.set(key, receipt);
+    if (malformedNextReview) { malformedNextReview = false; return Response.json({ status: "committed" }); }
+    return Response.json(receipt);
   }
   return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
 }
@@ -226,6 +232,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
 beforeEach(() => {
   mcpRevoked = false; mcpWrites = 0;
   seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set();
+  malformedNextReview = false; committedReviews.clear();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
   usedKeys = new Map(); failNextReview = false; logoutFails = false; companyAnswer = null;
   resolveCalls = []; resolveRefused = false;
@@ -1299,5 +1306,44 @@ describe("built-in inferlab MCP", () => {
     expect(await h.call("scoped-mcp", "getActionResult", log.actions[0]!.id)).toHaveProperty("error");
     expect(await h.apply("scoped-mcp", log.actions[0]!.id)).toMatch(/Space|access/);
     expect(mcpWrites).toBe(0);
+  });
+});
+
+
+describe("requestReviewWithReceipt", () => {
+  const intent = "00000000-0000-4000-8000-00000000b101";
+  it("deduplicates the intent and returns the exact committed source receipt across reads", async () => {
+    const { label } = await connect("owner");
+    await hooks().open(label, ADDRESS, "receipt-1");
+    const first = await call("receipt-1", "requestReviewWithReceipt", LOC, "3", intent);
+    expect(first.error).toBeUndefined();
+    expect(first.value).toMatchObject({ id: intent, result: { status: "pending" } });
+    await call("receipt-1", "requestReviewWithReceipt", LOC, "3", intent);
+    expect((await hooks().log("receipt-1")).actions).toHaveLength(1);
+    expect((await call("receipt-1", "requestReviewWithReceipt", LOC, "2", intent)).error).toMatch(/IdempotencyConflict/);
+    const id = (await hooks().log("receipt-1")).actions[0]!.id;
+    expect(await hooks().apply("receipt-1", id)).toBeNull();
+    expect((await call("receipt-1", "getReviewRequest", intent)).value).toMatchObject({ result: {
+      status: "committed", receipt: { status: "committed", eventId: EVENT, revision: "4", resource: ref("project/location", LOC) },
+    } });
+    expect(await hooks().apply("receipt-1", id)).toBeNull();
+    expect(seen.filter(s => s.method === "POST" && s.path.endsWith("/review-request"))).toHaveLength(1);
+    await hooks().revoke(label);
+    expect((await call("receipt-1", "getReviewRequest", intent)).error).toMatch(/ConnectionExpired|not connected/);
+  });
+  it("keeps malformed commit outcomes unknown and retries the same source key without a second effect", async () => {
+    const { label } = await connect("owner");
+    await hooks().open(label, ADDRESS, "receipt-2");
+    await call("receipt-2", "requestReviewWithReceipt", LOC, "3", intent);
+    const id = (await hooks().log("receipt-2")).actions[0]!.id;
+    malformedNextReview = true;
+    expect(await hooks().apply("receipt-2", id)).toMatch(/unknown/);
+    expect((await call("receipt-2", "getReviewRequest", intent)).value).toMatchObject({ result: { status: "unknown" } });
+    await call("receipt-2", "requestReviewWithReceipt", LOC, "3", intent);
+    expect(await hooks().apply("receipt-2", id)).toBeNull();
+    expect(revision).toBe(4);
+    const posts = seen.filter(s => s.method === "POST" && s.path.endsWith("/review-request"));
+    expect(posts).toHaveLength(2);
+    expect(posts[0]!.headers["x-idempotency-key"]).toBe(posts[1]!.headers["x-idempotency-key"]);
   });
 });
