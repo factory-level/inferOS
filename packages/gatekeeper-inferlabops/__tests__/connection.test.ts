@@ -57,6 +57,7 @@ let refreshes = new Map<string, Who>();
 /** People whose InferOps grant was revoked since connecting. */
 let grantRevoked = new Set<Who>();
 let malformedNextReview = false;
+let recordedDecision: unknown = null;
 const committedReviews = new Map<string, unknown>();
 let reviewStatus: "none" | "requested" = "none";
 let revision = 3;
@@ -170,6 +171,9 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     // The fake also slips in another Project's Location, which the gatekeeper must drop.
     return Response.json({ v: 1, items: [location(LOC, PROJECT), location(LOC_ELSEWHERE, OTHER_PROJECT)] });
   }
+  if (path === `/project/locations/${LOC}/review-decision` && method === "GET") {
+    return allowed ? Response.json({ decision: recordedDecision }) : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  }
   if (path === `/project/locations/${LOC}` && method === "GET") {
     return allowed ? Response.json(location(LOC, PROJECT)) : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
   }
@@ -232,7 +236,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
 beforeEach(() => {
   mcpRevoked = false; mcpWrites = 0;
   seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set();
-  malformedNextReview = false; committedReviews.clear();
+  malformedNextReview = false; recordedDecision = null; committedReviews.clear();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
   usedKeys = new Map(); failNextReview = false; logoutFails = false; companyAnswer = null;
   resolveCalls = []; resolveRefused = false;
@@ -421,6 +425,37 @@ describe("binding a Project", () => {
 
 // ── Reads: live, as the person, every disclosure reported ──────────────────────────────────────
 describe("reads", () => {
+  it("reads recorded decisions with live source authority and complete observer requirements", async () => {
+    const { label } = await connect("observer");
+    await hooks().open(label, ADDRESS, "decision-read");
+    expect((await call("decision-read", "getLocationReviewDecision", LOC)).value).toBe(null);
+    const decision = {
+      outcome: "rejected", decisionReason: "Missing survey evidence", reviewedRevision: "3",
+      reviewerId: PRINCIPAL.owner, requestEventId: EVENT,
+      receipt: { v: 1, operation: "location.review.decide", status: "recorded", idempotencyKey: "decision-test-1",
+        at: "2026-12-01T00:00:00.000Z", resource: ref("project/location", LOC), revision: "4", decisionId: EVENT },
+    };
+    recordedDecision = decision;
+    expect((await call("decision-read", "getLocationReviewDecision", LOC)).value).toEqual(decision);
+    const log = await hooks().log("decision-read");
+    expect(log.observations.map(o => o.subresources)).toEqual([[projectId(), locationId()], [projectId(), locationId()]]);
+    expect(log.observations.every(o => o.containsRestrictedData)).toBe(true);
+    const reads = () => seen.filter(r => r.path.endsWith("/review-decision")).length;
+    const before = reads();
+    expect((await call("decision-read", "getLocationReviewDecision", LOC_ELSEWHERE)).error).toMatch(/^NotFound/);
+    expect(reads()).toBe(before);
+    recordedDecision = { ...decision, receipt: { ...decision.receipt, resource: ref("project/location", LOC_ELSEWHERE) } };
+    expect((await call("decision-read", "getLocationReviewDecision", LOC)).error).toContain("did not match");
+    recordedDecision = { ...decision, receipt: { ...decision.receipt, at: "2026-02-30T00:00:00Z" } };
+    expect((await call("decision-read", "getLocationReviewDecision", LOC)).error).toContain("invalid decision timestamp");
+    recordedDecision = { outcome: "approved" };
+    expect((await call("decision-read", "getLocationReviewDecision", LOC)).error).toContain("invalid review decision");
+    recordedDecision = decision;
+    grantRevoked.add("observer");
+    expect((await call("decision-read", "getLocationReviewDecision", LOC)).error).toMatch(/^Forbidden/);
+    expect((await hooks().log("decision-read")).observations).toHaveLength(2);
+  });
+
   it("reads the Project and its Locations, reporting every resource disclosed as restricted", async () => {
     const { label } = await connect("owner");
     await hooks().open(label, ADDRESS, "r1");

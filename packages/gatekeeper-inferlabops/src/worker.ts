@@ -48,10 +48,11 @@ import {
   ConnectFailure, INFERLAB_CLIENT_ID, InferOpsApiError, type LocationRecord, OTHER_COMPANY, type ProjectRecord,
   apiRequest, exchangeCode, locationOf, locationPageOf, logout, projectOf,
 } from "./inferops-api";
-import type { Location, LocationPage, Project, ProjectEvent, ProjectSession, ReviewRequest } from "./types";
+import type { Location, LocationPage, Project, ProjectEvent, ProjectSession, ReviewRequest, LocationReviewDecision } from "./types";
 import MCP_CONFIGURATOR_HTML from "./generated/mcp-configurator-ui.txt";
 import PROJECT_CONFIGURATOR_HTML from "./generated/project-configurator-ui.txt";
 import TYPES_CODE from "./types.txt";
+import { locationReviewDecisionOf } from "./review-decision";
 import { reviewReceiptOf } from "./review-receipt";
 import { visibleName } from "./label";
 
@@ -766,6 +767,24 @@ class ProjectSessionImpl extends RpcTarget implements ProjectSession {
       subresources: [this.#project(), locationSubresource(this.#props, id)],
     });
     return shown;
+  }
+
+  async getLocationReviewDecision(locationId: string): Promise<LocationReviewDecision | null> {
+    const id = locationId.toLowerCase();
+    if (!UUID.test(id)) throw named("NotFound", "Not found.");
+    const location = await this.#gk.call(`/project/locations/${id}`, locationOf);
+    if (location.project.id !== this.#props.projectId || location.project.tenantId !== this.#props.tenantId || location.ref.id !== id ||
+        location.ref.tenantId !== this.#props.tenantId)
+      throw named("NotFound", "Not found.");
+    const decision = await this.#gk.call(`/project/locations/${id}/review-decision`,
+      value => locationReviewDecisionOf(value, this.#props.tenantId, id));
+    await this.#observe({
+      title: "Read an InferOps Location review decision",
+      description: "Read the recorded human decision for a Location.",
+      containsRestrictedData: true,
+      subresources: [this.#project(), locationSubresource(this.#props, id)],
+    });
+    return decision;
   }
 
   async requestReview(locationId: string, expectedRevision: string): Promise<void> {

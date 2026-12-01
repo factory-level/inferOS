@@ -1024,7 +1024,7 @@ describe("what CI reads disclose to observers", () => {
     const { props, name } = await setup(gateFake(), Object.fromEntries(names.map(member => [member, 20])));
     for (const member of names.slice(0, 50)) await observer(name, props, member);
     await expect(observer(name, props, names[50]!)).rejects.toThrow(/already answers for 50 collaborators/);
-  });
+  }, 15_000); // 51 sequential Durable Object admissions exceed five seconds on shared CI runners.
 
   describe("after CI data an earlier version marked", () => {
     // Those versions marked the binding when it read job logs or test reports, and checked every
