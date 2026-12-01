@@ -87,6 +87,25 @@ export interface ReviewCommitReceipt {
   eventId: string;
 }
 
+/** The source's recorded human decision, distinct from submitting a review request. */
+export interface LocationReviewDecision {
+  outcome: "approved" | "rejected";
+  decisionReason: string;
+  reviewedRevision: Revision;
+  reviewerId: string;
+  requestEventId: string;
+  receipt: {
+    v: 1;
+    operation: "location.review.decide";
+    status: "recorded";
+    idempotencyKey: string;
+    at: string;
+    resource: ResourceRef;
+    revision: Revision;
+    decisionId: string;
+  };
+}
+
 /** One Project, as the connected person sees it. */
 export interface ProjectSession extends RpcTarget {
   /** The Project, read now. */
@@ -100,6 +119,10 @@ export interface ProjectSession extends RpcTarget {
 
   /** One Location of this Project, read now. `NotFound` if it isn't in this Project. */
   getLocation(locationId: string): Promise<Location>;
+
+  /** Latest recorded human decision for this Project's Location, or null when none exists.
+   * The decision applies to reviewedRevision; later record changes do not update that decision. */
+  getLocationReviewDecision(locationId: string): Promise<LocationReviewDecision | null>;
 
   /**
    * Ask for a review of one Location of this Project. Pass the `revision` you read. Reading the
