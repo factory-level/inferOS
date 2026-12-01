@@ -8,6 +8,8 @@ import type { GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 
 const addToast = vi.hoisted(() => vi.fn<(options: unknown) => void>())
 
+vi.mock('@tanstack/react-router', () => ({ useLocation: () => '' }))
+
 vi.mock('@cloudflare/kumo', async (importOriginal) => {
   const actual = await importOriginal<typeof Kumo>()
   const toasts = { add: addToast }
@@ -19,7 +21,7 @@ const auth = vi.hoisted(() => {
     { authenticatedApi: {}, currentUser: { id: 'alice', name: 'Alice' } }
   return value
 })
-vi.mock('./AuthContext', () => ({ useAuthenticatedApi: () => auth }))
+vi.mock('./AuthContext', () => ({ useAuthenticatedApi: () => auth, useOptionalAuthenticatedApi: () => null }))
 
 import { deferred, makeTestRoot } from './action-test-harness'
 import OnboardingWizard from './OnboardingWizard'

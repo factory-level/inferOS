@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock('@tanstack/react-router', () => ({
+  useLocation: () => '',
   useParams: () => ({ id: mocks.workspaceId }),
   useNavigate: () => mocks.navigate,
   useSearch: () => mocks.search,
@@ -98,6 +99,7 @@ vi.mock('@cloudflare/kumo', () => {
 })
 
 vi.mock('./AuthContext', () => ({
+  useOptionalAuthenticatedApi: () => null,
   useAuthenticatedApi: () => ({ authenticatedApi: mocks.authenticatedApi }),
 }))
 vi.mock('./RpcContext', () => ({ useConnectionLost: () => false, useRpcStub: () => ({}) }))
