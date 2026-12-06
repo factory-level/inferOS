@@ -41,14 +41,18 @@ import type {
 import { type CallCredentials, OperationsAccount, SubjectIndex, VENDOR_ID, isDefiniteNo, subjectIndexName } from "./account";
 import { DESTINATION_KEY, EVENTS_PATH, GATEKEEPER_PATH, type OperationsConfig, inferLabTarget, readConfig, receivesEventsFor, redirectUriFor } from "./config";
 import {
-  EVENTS_NOT_CONFIGURED, EVENT_TYPES, type ProjectEventDelivery, type ProjectEventHookTarget, type StoredEvent,
-  eventHookDescription, forgetEventHooks, handleEventDelivery,
+  type BusinessEvent, type BusinessEventType, EVENTS_NOT_CONFIGURED, EVENT_TYPES, type EventData,
+  PROJECT_HOOK_TYPES, type ProjectEventDelivery, type ProjectEventHookTarget, type StoredEvent, businessProjectId,
+  eventHookDescription, forgetEventHooks, handleEventDelivery, isBusinessEvent, isCommittedEventV2,
 } from "./events";
 import {
   ConnectFailure, INFERLAB_CLIENT_ID, InferOpsApiError, type LocationRecord, OTHER_COMPANY, type ProjectRecord,
   apiRequest, exchangeCode, locationOf, locationPageOf, logout, projectOf,
 } from "./inferops-api";
-import type { Location, LocationPage, Project, ProjectEvent, ProjectSession, ReviewRequest, LocationReviewDecision } from "./types";
+import type {
+  Location, LocationPage, Project, ProjectBusinessEvent, ProjectBusinessEventType, ProjectEvent, ProjectEventType,
+  ProjectSession, ReviewRequest, LocationReviewDecision,
+} from "./types";
 import MCP_CONFIGURATOR_HTML from "./generated/mcp-configurator-ui.txt";
 import PROJECT_CONFIGURATOR_HTML from "./generated/project-configurator-ui.txt";
 import TYPES_CODE from "./types.txt";
@@ -384,7 +388,8 @@ export interface OperationsVerifierApi extends GatekeeperUserVerifier {
 /** A parsed subresource id this gatekeeper reports. */
 type Reported =
   | { kind: "project"; tenantId: string; workspaceId: string; id: string }
-  | { kind: "location"; tenantId: string; workspaceId: string; id: string };
+  | { kind: "location"; tenantId: string; workspaceId: string; id: string }
+  | { kind: "event"; tenantId: string; workspaceId: string; id: string };
 
 function projectSubresource(p: { tenantId: string; workspaceId: string; projectId: string }): string {
   return formatSubresourceId({ fragments: [
@@ -395,6 +400,13 @@ function projectSubresource(p: { tenantId: string; workspaceId: string; projectI
 function locationSubresource(p: { tenantId: string; workspaceId: string }, locationId: string): string {
   return formatSubresourceId({ fragments: [
     { name: "tenant", id: p.tenantId }, { name: "workspace", id: p.workspaceId }, { name: "location", id: locationId },
+  ] });
+}
+
+/** A committed InferOps event a hook received (FAC-408): its reader must be able to read it too. */
+function eventSubresource(p: { tenantId: string; workspaceId: string }, eventId: string): string {
+  return formatSubresourceId({ fragments: [
+    { name: "tenant", id: p.tenantId }, { name: "workspace", id: p.workspaceId }, { name: "event", id: eventId },
   ] });
 }
 
@@ -410,7 +422,7 @@ export function parseReported(id: string): Reported {
   }
   const [tenant, workspace, item, extra] = parsed.fragments;
   if (parsed.namespace !== undefined || extra || tenant?.name !== "tenant" || workspace?.name !== "workspace" ||
-      (item?.name !== "project" && item?.name !== "location") ||
+      (item?.name !== "project" && item?.name !== "location" && item?.name !== "event") ||
       !UUID.test(tenant.id) || !UUID.test(workspace.id) || !UUID.test(item.id)) throw refused();
   return { kind: item.name, tenantId: tenant.id, workspaceId: workspace.id, id: item.id };
 }
@@ -421,7 +433,8 @@ type VerifierProps = { accountId: string };
 export class OperationsVerifier extends WorkerEntrypoint<Cloudflare.Env, VerifierProps> implements OperationsVerifierApi {
   /**
    * With this person's own token: a Project id needs `project.read`, a Location id `location.read`,
-   * both in the id's workspace and company. A 200 is yes; a 403 or 404, or another company, is a
+   * an event id that InferOps answers the event to them (`event:read`), all in the id's workspace and
+   * company. A 200 is yes; a 403 or 404, or another company, is a
    * definite no. An outage or a session InferLab has ended throws: access can't be determined.
    */
   async canReadAll(subresources: string[]): Promise<boolean[]> {
@@ -431,7 +444,8 @@ export class OperationsVerifier extends WorkerEntrypoint<Cloudflare.Env, Verifie
     return Promise.all(subresources.map(async id => {
       const r = parseReported(id);
       if (r.tenantId !== identity.tenantId) return false;
-      const path = r.kind === "project" ? `/project/projects/${r.id}` : `/project/locations/${r.id}`;
+      const path = r.kind === "project" ? `/project/projects/${r.id}`
+        : r.kind === "location" ? `/project/locations/${r.id}` : `/dispatch/events/${r.id}`;
       return account.canRead(path, r.workspaceId);
     }));
   }
@@ -509,7 +523,7 @@ export class ProjectGatekeeper extends DurableObject<Cloudflare.Env, ProjectProp
       lookupReview: id => this.ctx.storage.kv.get<StoredReview>(REVIEW_PREFIX + id),
       prepareReview: (locationId, revision, intentId) => this.#prepareReview(locationId, revision, intentId),
       updateReview: (id, result) => this.#updateReview(id, result),
-      subscribe: (queue, hook) => this.#subscribe(queue, hook),
+      subscribe: (queue, hook, types) => this.#subscribe(queue, hook, types),
     };
   }
 
@@ -517,18 +531,20 @@ export class ProjectGatekeeper extends DurableObject<Cloudflare.Env, ProjectProp
    * Bind a hook on this Project's events (FAC-236): through the Workshop, which keeps it disabled
    * until the user enables it. Its scope is this binding's, carried by the controller's props.
    */
-  async #subscribe(queue: RpcStub<ApprovalQueue>, hook: RpcStub<ProjectEventHookTarget>): Promise<void> {
+  async #subscribe(queue: RpcStub<ApprovalQueue>, hook: RpcStub<ProjectEventHookTarget>,
+                   requested: unknown): Promise<void> {
     const p = this.ctx.props;
+    const types = hookTypesOf(requested);
     if (!receivesEventsFor(this.env, p.workspaceId)) throw new Error(EVENTS_NOT_CONFIGURED);
     // Refuses before the user is asked if the person can't read the Project now.
     await this.#call(`/project/projects/${p.projectId}`, projectOf);
     using delivery: RpcStub<ProjectEventDelivery> = await this.ctx.restore({ kind: "project-events" });
     const controller = this.ctx.exports.ProjectEventHookController({ props: {
       key: crypto.randomUUID(), accountId: p.accountId, tenantId: p.tenantId, workspaceId: p.workspaceId,
-      projectId: p.projectId, types: [...EVENT_TYPES], delivery,
+      projectId: p.projectId, types, delivery,
     } });
     // @ts-expect-error Workers widens the controller's hook type across bindHook RPC.
-    await queue.bindHook(controller, hook, eventHookDescription(p.projectId));
+    await queue.bindHook(controller, hook, eventHookDescription(p.projectId, types));
   }
 
   /** The target of a hook's delivery stub, minted by `#subscribe`. */
@@ -688,7 +704,7 @@ type FacetAccess = {
   lookupReview(id: string): StoredReview | undefined;
   prepareReview(locationId: string, revision: string, intentId: string): { stored: StoredReview; submit: boolean };
   updateReview(id: string, result: ReviewRequest["result"]): void;
-  subscribe(queue: RpcStub<ApprovalQueue>, hook: RpcStub<ProjectEventHookTarget>): Promise<void>;
+  subscribe(queue: RpcStub<ApprovalQueue>, hook: RpcStub<ProjectEventHookTarget>, types: unknown): Promise<void>;
 };
 
 /** What a read reports: required, so no observation can leave its subresources out. */
@@ -840,9 +856,23 @@ class ProjectSessionImpl extends RpcTarget implements ProjectSession {
     return stored.request;
   }
 
-  async subscribe(hook: RpcStub<ProjectEventHookTarget>): Promise<void> {
-    await this.#gk.subscribe(this.#queue, hook);
+  async subscribe(hook: RpcStub<ProjectEventHookTarget>,
+                  types?: (ProjectEventType | ProjectBusinessEventType)[]): Promise<void> {
+    await this.#gk.subscribe(this.#queue, hook, types);
   }
+}
+
+/**
+ * The types a hook asked for: the review request when it named none, else each distinct type it
+ * named, every one a Project hook may watch. Anything else is refused before the user is asked.
+ */
+function hookTypesOf(requested: unknown): (ProjectEventType | ProjectBusinessEventType)[] {
+  if (requested === undefined) return [...EVENT_TYPES];
+  const allowed = PROJECT_HOOK_TYPES as readonly unknown[];
+  if (!Array.isArray(requested) || requested.length === 0 || !requested.every(t => allowed.includes(t))) {
+    throw new TypeError(`types must name at least one of: ${PROJECT_HOOK_TYPES.join(", ")}.`);
+  }
+  return [...new Set(requested as (ProjectEventType | ProjectBusinessEventType)[])];
 }
 
 /** What a delivery drops instead of disclosing: the person can't read it now, or isn't connected. */
@@ -867,6 +897,7 @@ class ProjectEventDeliveryImpl extends RpcTarget implements ProjectEventDelivery
                 event: StoredEvent): Promise<void> {
     const p = this.#gk.props;
     if (event.tenantId !== p.tenantId || event.workspaceId !== p.workspaceId) return;
+    if (isBusinessEvent(event)) return this.#deliverBusiness(callback, approvalQueue, event);
     let location: LocationRecord;
     try {
       // Admission now, as the person: never the platform's delivery, never an earlier read.
@@ -892,11 +923,66 @@ class ProjectEventDeliveryImpl extends RpcTarget implements ProjectEventDelivery
       revision: event.revision, project,
     } satisfies ProjectEvent);
   }
+
+  /**
+   * A business change (FAC-408): the event re-read now with the person's own token, which InferOps
+   * answers only in its own Space and only to someone who may read events there, and their Project
+   * read too. It must still be this binding's Project, and say what was stored; the hook receives
+   * InferOps' answer, not the delivery's copy.
+   */
+  async #deliverBusiness(callback: RpcStub<ProjectEventHookTarget>, approvalQueue: RpcStub<ApprovalQueue>,
+                         event: BusinessEvent): Promise<void> {
+    const p = this.#gk.props;
+    if (event.projectId !== p.projectId) return;
+    let current: BusinessEvent;
+    try {
+      current = await this.#gk.call(`/dispatch/events/${event.eventId}`, businessEventOf);
+      await this.#gk.call(`/project/projects/${p.projectId}`, projectOf);
+    } catch (error) {
+      if (UNDISCLOSED.has((error as Error).name)) return;
+      throw error;
+    }
+    if (current.eventId !== event.eventId || current.type !== event.type || current.tenantId !== p.tenantId
+        || current.workspaceId !== p.workspaceId || current.projectId !== p.projectId
+        || current.resource.kind !== event.resource.kind || current.resource.id !== event.resource.id) return;
+    await approvalQueue.authorizeObservation({
+      title: "Received an InferOps event",
+      description: `A change in Project ${p.projectId}: ${current.type}.`,
+      containsRestrictedData: true,
+      subresources: [projectSubresource(p), eventSubresource(p, current.eventId)],
+    });
+    // Owns its queue: released when receiveEvent() returns.
+    using project = new ProjectSessionImpl(approvalQueue.dup(), this.#gk);
+    await callback.receiveEvent({
+      eventId: current.eventId, type: current.type as ProjectBusinessEventType, occurredAt: current.occurredAt,
+      workspaceId: current.workspaceId, resource: current.resource, revision: current.revision,
+      dataVersion: current.dataVersion, data: current.data, project,
+    } satisfies ProjectBusinessEvent);
+  }
+}
+
+/**
+ * InferOps' answer to `GET /dispatch/events/:id`, as a business event: an `inferlab.committed-event`
+ * v2 of a business type, or it throws as unreadable.
+ */
+function businessEventOf(body: unknown): BusinessEvent {
+  if (!isCommittedEventV2(body)) throw new Error("InferOps answered an unreadable event");
+  const e = body as Record<string, unknown> & { resource: { kind: string; id: string } };
+  const type = e.type as BusinessEventType;
+  const data = e.data as EventData;
+  const id = UUID.test(e.resource.id) ? e.resource.id.toLowerCase() : e.resource.id;
+  return {
+    eventId: (e.eventId as string).toLowerCase(), type, occurredAt: e.occurredAt as string,
+    tenantId: (e.tenantId as string).toLowerCase(), workspaceId: (e.workspaceId as string).toLowerCase(),
+    resource: { kind: e.resource.kind, id }, projectId: businessProjectId(type, id, data),
+    revision: e.resourceRevision as string, dataVersion: e.dataVersion as number, data,
+  };
 }
 
 // ── Attention authority (FAC-237) ──────────────────────────────────────────────────────────────
 
-type AttentionTarget = { v: 1; tenantId: string; kind: string; id: string };
+/** A target: v1's carries `v: 1`; v2's (`inferlab.attention-intent` v2, FAC-408) has none. */
+type AttentionTarget = { v?: 1; tenantId: string; kind: string; id: string };
 type AttentionIntent = {
   target: AttentionTarget;
   audience: { kind: "permission-holders"; workspaceId: string; permission: string };
@@ -904,9 +990,18 @@ type AttentionIntent = {
   sourceEventId: string;
 };
 
-/** The committed event InferOps records for each attention reason this authority can confirm. */
-const EVENT_TYPE_FOR_REASON: Record<string, string> = {
-  review_requested: "project.location.review_requested",
+/**
+ * The committed event types each attention reason may cite (inferops `ATTENTION_REASON_EVENTS`,
+ * attention v2): an intent is confirmed only by an event of one of its reason's types.
+ */
+const EVENT_TYPES_FOR_REASON: Record<string, readonly string[]> = {
+  review_requested: ["project.location.review_requested"],
+  project_created: ["project.project.created"],
+  work_item_changed: ["project.work_item.created", "project.work_item.state_changed"],
+  invoice_paid: ["invoice.invoice.paid"],
+  invoice_overdue: ["invoice.invoice.overdue"],
+  deal_stage_changed: ["crm.deal.stage_changed"],
+  lead_proposed: ["crm.lead.proposed"],
 };
 
 /** The committed-event fields verifyEvent compares, read field by field from InferOps' answer. */
@@ -926,24 +1021,51 @@ function committedEventOf(body: unknown): {
   };
 }
 
-/** The InferOps read for a target this authority can label: a Project or a Location of this company. */
+/**
+ * The InferOps read for a target this authority can see and label, of this company: a Project, a
+ * Location, a work item, an invoice, or a pending CRM proposal (readable only by who may approve
+ * it). A gate check or a CRM deal has no InferOps read, so nobody sees one here.
+ */
 function recordPath(target: AttentionTarget, tenantId: string): string | null {
   const id = target.id.toLowerCase();
   if (target.tenantId.toLowerCase() !== tenantId || !UUID.test(id)) return null;
   if (target.kind === "project/location") return `/project/locations/${id}`;
   if (target.kind === "project/project") return `/project/projects/${id}`;
+  if (target.kind === "project/issue") return `/project/issues/${id}`;
+  if (target.kind === "invoice/invoice") return `/invoices/${id}`;
+  if (target.kind === "crm/proposal") return `/crm/proposals/${id}`;
   return null;
 }
 
+/** `value` when it is a string with something visible in it, else null. */
+const visibleText = (value: unknown): string | null => typeof value === "string" && visibleName(value) ? value : null;
+
 /**
- * A Project's or Location's name, from InferOps' answer. An answer without a usable name is
- * unreadable and throws: not a string, or nothing visible in it (`visibleName`), which the host
- * would show as null and so read as "gone".
+ * A record's label, from InferOps' answer for `kind`: a Project's or Location's name, a work item's
+ * identifier and title, an invoice's number, or a CRM proposal's operation. An answer without a
+ * usable label is unreadable and throws: not a string, or nothing visible in it (`visibleName`),
+ * which the host would show as null and so read as "gone".
  */
-function nameOf(body: unknown): string {
-  const name = (body as { name?: unknown } | null)?.name;
-  if (typeof name !== "string" || !visibleName(name)) throw new Error("InferOps answered an unreadable record");
-  return name;
+function labelOf(kind: string, body: unknown): string {
+  const record = (body ?? {}) as Record<string, unknown>;
+  let label: string | null;
+  if (kind === "project/issue") {
+    const identifier = visibleText(record.identifier);
+    const title = visibleText(record.title);
+    label = identifier && title ? `${identifier} ${title}` : null;
+  } else if (kind === "invoice/invoice") {
+    const number = visibleText(record.invoiceNumber);
+    label = number ? `Invoice ${number}` : null;
+  } else if (kind === "crm/proposal") {
+    const proposal = (record.proposal ?? {}) as Record<string, unknown>;
+    const operation = visibleText(proposal.operation);
+    const resource = visibleText(proposal.resource);
+    label = operation && resource ? `CRM proposal: ${operation} ${resource}` : null;
+  } else {
+    label = visibleText(record.name);
+  }
+  if (!label) throw new Error("InferOps answered an unreadable record");
+  return label;
 }
 
 /** How many targets `describe` reads at once, so one Home load can't flood InferOps. */
@@ -978,11 +1100,9 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
 
   async #sees(account: DurableObjectStub<OperationsAccount>, target: AttentionTarget, workspaceId: string): Promise<boolean> {
     const config = configOrThrow(this.env);
-    if (target.tenantId.toLowerCase() !== config.tenantId || !UUID.test(target.id.toLowerCase())) return false;
-    if (target.kind === "project/project") return account.canRead(`/project/projects/${target.id}`, workspaceId);
-    if (target.kind === "project/location") return account.canRead(`/project/locations/${target.id}`, workspaceId);
-    // Other kinds have no InferOps check here yet: nobody sees them.
-    return false;
+    const path = recordPath(target, config.tenantId);
+    // A kind with no InferOps read here (a gate check, a CRM deal, another product's): nobody sees it.
+    return path ? account.canRead(path, workspaceId) : false;
   }
 
   @skipRpcValidation()
@@ -1016,7 +1136,7 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
       if (!path) return null;
       for (const w of company.workspaces) {
         const body = await account.readIfVisible(path, w.id);
-        if (body !== null) return nameOf(body);
+        if (body !== null) return labelOf(target.kind, body);
       }
       return null;
     });
@@ -1052,32 +1172,37 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
   /**
    * Whether `intent.sourceEventId` is a COMMITTED InferOps event that matches the intent: read with
    * the workspace OWNER's own connection, so a workspace can cite only events its owner may see.
-   * True only when it exists and its resource is `intent.target`, its type is the one for
-   * `intent.reason`, its workspace is the audience's and its company is this deployment's. Not
-   * found or any mismatch is false; an answer InferOps can't give throws.
+   * True only when it exists and its resource is `intent.target`, its type is one `intent.reason`
+   * may cite, its workspace is the audience's and its company is this deployment's. A Location's
+   * review request is read through the Location's own events (v1); every other event through
+   * `GET /dispatch/events/:id` (v2, FAC-408), which answers only in its own Space. Not found or any
+   * mismatch is false; an answer InferOps can't give throws.
    */
   @skipRpcValidation()
   async verifyEvent(workspace: { workspaceId: string; owner: GatekeeperSubject }, intent: AttentionIntent): Promise<boolean> {
     const config = configOrThrow(this.env);
     const target = intent.target;
-    const expectedType = EVENT_TYPE_FOR_REASON[intent.reason];
+    const types = Object.hasOwn(EVENT_TYPES_FOR_REASON, intent.reason) ? EVENT_TYPES_FOR_REASON[intent.reason]! : [];
     const workspaceId = intent.audience.workspaceId.toLowerCase();
     const eventId = intent.sourceEventId.toLowerCase();
-    if (!expectedType || target.kind !== "project/location") return false;
-    if (target.tenantId.toLowerCase() !== config.tenantId) return false;
-    if (!UUID.test(target.id.toLowerCase()) || !UUID.test(eventId) || !UUID.test(workspaceId)) return false;
+    const targetId = target.id.toLowerCase();
+    if (types.length === 0 || target.tenantId.toLowerCase() !== config.tenantId) return false;
+    if (!UUID.test(targetId) || !UUID.test(eventId) || !UUID.test(workspaceId)) return false;
     const owner = await this.#account(workspace.owner);
     if (!owner) return false;
-    const body = await owner.readIfVisible(`/project/locations/${target.id.toLowerCase()}/events/${eventId}`, workspaceId);
+    const path = target.kind === "project/location"
+      ? `/project/locations/${targetId}/events/${eventId}`
+      : `/dispatch/events/${eventId}`;
+    const body = await owner.readIfVisible(path, workspaceId);
     if (body === null) return false;
     const event = committedEventOf(body);
     return event.eventId.toLowerCase() === eventId
-      && event.type === expectedType
+      && types.includes(event.type)
       && event.tenantId.toLowerCase() === config.tenantId
       && event.workspaceId.toLowerCase() === workspaceId
       && event.resource.tenantId.toLowerCase() === target.tenantId.toLowerCase()
       && event.resource.kind === target.kind
-      && event.resource.id.toLowerCase() === target.id.toLowerCase();
+      && event.resource.id.toLowerCase() === targetId;
   }
 
   @skipRpcValidation()

@@ -140,14 +140,17 @@ export interface ProjectSession extends RpcTarget {
 
 
   /**
-   * Have `hook.receiveEvent()` called with each committed InferOps event on a Location of this
-   * Project: today, a review being requested. Each event is checked when it arrives: it reaches the
-   * hook only if the person who connected this Project can read that Location now, so a revoked
-   * grant or connection stops delivery at once.
+   * Have `hook.receiveEvent()` called with each committed InferOps event of `types` in this Project.
+   * Without `types`, only a review being requested for one of its Locations (a `ProjectEvent`); name
+   * any of the `ProjectBusinessEventType`s to also receive those changes (a `ProjectBusinessEvent`).
+   * Each event is checked when it arrives: it reaches the hook only if the person who connected this
+   * Project can read it now (the Location, or the event and the Project), so a revoked grant or
+   * connection stops delivery at once.
    *
    * The hook starts disabled, and nothing is delivered until the user enables it. Every call
    * creates a distinct hook, so subscribe once. An event is delivered once, even when InferOps
-   * sends it again. Throws if this deployment receives no InferOps events for this workspace.
+   * sends it again. Throws if this deployment receives no InferOps events for this workspace, or if
+   * `types` is empty or names a type this method doesn't list.
    *
    * `hook` must be a persistent stub that restores through a Gadget's `[restore]()` method: inside
    * the Gadget, create it with `this.ctx.restore(params)`. The Gadget's `[restore]()` receives those
@@ -172,7 +175,7 @@ export interface ProjectSession extends RpcTarget {
    *   }
    * }
    */
-  subscribe(hook: RpcStub<ProjectEventHook>): Promise<void>;
+  subscribe(hook: RpcStub<ProjectEventHook>, types?: (ProjectEventType | ProjectBusinessEventType)[]): Promise<void>;
 }
 
 /** What happened: today, only a review being requested for a Location. */
@@ -198,7 +201,54 @@ export interface ProjectEvent {
   project: ProjectSession;
 }
 
+/**
+ * A business change in the Project, delivered only to a hook that subscribed to its type:
+ * - `project.project.created`: the Project was created;
+ * - `project.work_item.created`, `project.work_item.state_changed`: a work item was created or moved
+ *   to another State;
+ * - `project.gate.passed`, `project.gate.failed`: a gate on a work item or the Project was checked;
+ * - `invoice.invoice.paid`, `invoice.invoice.overdue`: an invoice linked to the Project was paid, or
+ *   passed its due date unpaid.
+ */
+export type ProjectBusinessEventType =
+  | "project.project.created"
+  | "project.work_item.created"
+  | "project.work_item.state_changed"
+  | "project.gate.passed"
+  | "project.gate.failed"
+  | "invoice.invoice.paid"
+  | "invoice.invoice.overdue";
+
+/** One committed business change in the Project, as the hook receives it. */
+export interface ProjectBusinessEvent {
+  /** InferOps' id for the event: the same on every delivery of it. Cite it when raising attention. */
+  eventId: string;
+  type: ProjectBusinessEventType;
+  /** When it was committed (ISO 8601, UTC). */
+  occurredAt: string;
+  /** The InferOps workspace it was committed in. */
+  workspaceId: string;
+  /**
+   * The record it is about: `kind` is `project/project`, `project/issue` (a work item),
+   * `project/gate-record` (one gate check) or `invoice/invoice`.
+   */
+  resource: { kind: string; id: string };
+  /** The record's revision the change produced. */
+  revision: Revision;
+  /** The version of `data`'s shape for this type; a new field or meaning comes with a new version. */
+  dataVersion: number;
+  /**
+   * What changed, as ids, states, dates and counts: never a name, an email or an amount. For example
+   * `project.work_item.state_changed` has `projectId`, `fromStateId`, `fromGroup`, `toStateId` and
+   * `toGroup`; `invoice.invoice.overdue` has `dueDate`, `projectId` and `workItemId`. Read the record
+   * itself through `project` when you need more.
+   */
+  data: Record<string, string | number | boolean | null>;
+  /** The Project, as the connected person: read more from here. */
+  project: ProjectSession;
+}
+
 /** What a Gadget implements to receive this Project's events (see `ProjectSession.subscribe`). */
 export interface ProjectEventHook extends RpcTarget {
-  receiveEvent(event: ProjectEvent): Promise<void>;
+  receiveEvent(event: ProjectEvent | ProjectBusinessEvent): Promise<void>;
 }

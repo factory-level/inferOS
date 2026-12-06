@@ -12,9 +12,13 @@ import {
   receivesEventsFor,
 } from "../src/config.js";
 import { apiRequest, exchangeCode, logout, refreshGrant } from "../src/inferops-api.js";
-import { CONTRACT_PATTERNS, MAX_EVENT_BYTES, TOLERANCE_SECONDS, isCommittedEvent, parseEnvelope } from "../src/events.js";
+import {
+  CONTRACT_PATTERNS, MAX_EVENT_BYTES, TOLERANCE_SECONDS, isCommittedEvent, isCommittedEventV2, parseEnvelope,
+} from "../src/events.js";
 import committedEventSchema from "../../../scripts/inferlab-contracts/schemas/inferlab.committed-event.v1.schema.json";
 import committedEventFixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.committed-event.v1.json";
+import committedEventV2Schema from "../../../scripts/inferlab-contracts/schemas/inferlab.committed-event.v2.schema.json";
+import committedEventV2Fixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.committed-event.v2.json";
 import { ISSUER_PATTERN as SIGN_IN_ISSUER_PATTERN } from "../../gatekeeper-inferlab/src/config.js";
 
 // Vite's static `import.meta.glob` (the FAC-296 source guard), which this package's worker types don't declare.
@@ -38,6 +42,10 @@ const EVENT = "00000000-0000-4000-8000-0000000000e1";
 /** A second workspace only the owner holds, with a Location of its own. */
 const WS2 = "00000000-0000-4000-8000-000000000021";
 const LOC2 = "00000000-0000-4000-8000-00000000a231";
+/** A work item and an invoice of PROJECT, and a CRM deal (FAC-408's business events). */
+const ISSUE = "00000000-0000-4000-8000-00000000a241";
+const INVOICE = "00000000-0000-4000-8000-00000000a251";
+const DEAL = "00000000-0000-4000-8000-00000000a261";
 
 type Who = "owner" | "observer" | "nomember" | "other";
 const PRINCIPAL: Record<Who, string> = {
@@ -79,6 +87,8 @@ let mcpRevoked = false;
 let mcpWrites = 0;
 /** Changes to the committed event the fake answers, for mismatch tests (`null`: malformed). */
 let eventEdit: Record<string, unknown> | null = {};
+/** The v2 events InferOps answers at `GET /dispatch/events/:id` (FAC-408), by id; all in WS. */
+let busEvents = new Map<string, Record<string, unknown>>();
 
 const jwt = (exp: number) => `h.${btoa(JSON.stringify({ exp })).replace(/=+$/, "")}.s`;
 
@@ -100,7 +110,7 @@ const reads = (who: Who) => who === "owner" || who === "observer";
 
 function answer(method: string, path: string, query: URLSearchParams, who: Who | null,
                 headers: Record<string, string>, body: unknown): Response {
-  if (outage && (path.startsWith("/project/") || path.startsWith("/resources/"))) return new Response("down", { status: 503 });
+  if (outage && /^\/(project|resources|dispatch|invoices)\//.test(path)) return new Response("down", { status: 503 });
   if (path === "/auth/token") {
     const code = (body as { code?: string }).code ?? "";
     const person = code.replace(/^code-/, "") as Who;
@@ -162,6 +172,18 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
       deniedPermissions: [], decisions: [{ permission, allowed: has, reason: has ? "role-allow" : "no-allow" }] });
   }
   if (grantRevoked.has(who)) return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
+  if (path.startsWith("/dispatch/events/") && method === "GET") {
+    const event = busEvents.get(path.slice("/dispatch/events/".length));
+    return allowed && event ? Response.json(event) : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  }
+  if (path === `/project/issues/${ISSUE}` && method === "GET") {
+    return allowed ? Response.json({ id: ISSUE, identifier: "PROOF-12", title: "Wire the panel", projectId: PROJECT })
+      : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  }
+  if (path === `/invoices/${INVOICE}` && method === "GET") {
+    return allowed ? Response.json({ id: INVOICE, invoiceNumber: "1042", customerName: "Acme" })
+      : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  }
   if (path === `/project/projects/${PROJECT}` && method === "GET") {
     return allowed ? Response.json({ v: 1, ref: ref("project/project", PROJECT), key: "PROOF", name: "Proof", revision: "7" })
       : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
@@ -239,7 +261,7 @@ beforeEach(() => {
   malformedNextReview = false; recordedDecision = null; committedReviews.clear();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
   usedKeys = new Map(); failNextReview = false; logoutFails = false; companyAnswer = null;
-  resolveCalls = []; resolveRefused = false;
+  resolveCalls = []; resolveRefused = false; busEvents = new Map();
   vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     if (url.origin !== ORIGIN) throw new Error(`unexpected fetch to ${url.origin}`);
@@ -1218,6 +1240,188 @@ describe("hooks on a Project's events", () => {
     await drain();
     expect(await received()).toEqual([]);
     expect(await hooks().enableHook()).toBe("This InferLab operations connection has been disconnected.");
+  });
+});
+
+// ── FAC-408: business events (`inferlab.committed-event` v2) ─────────────────────────────────
+
+/** A v2 business event, as InferOps sends and answers it. */
+function eventV2(eventId: string, type: string, kind: string, id: string, data: Record<string, unknown>,
+                 over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    v: 2, eventId, type, dataVersion: 1, occurredAt: "2026-12-06T16:00:00Z", tenantId: COMPANY, workspaceId: WS,
+    resource: { tenantId: COMPANY, kind, id }, resourceRevision: "5", actor: { type: "system" },
+    causationKey: "fac408-k0001", data, ...over,
+  };
+}
+const stateChanged = (eventId: string, project = PROJECT) => eventV2(eventId, "project.work_item.state_changed",
+  "project/issue", ISSUE, { projectId: project, workflow: "default", fromStateId: null, fromGroup: null,
+    toStateId: "00000000-0000-4000-8000-00000000b001", toGroup: "started", blockId: null });
+const invoicePaid = (eventId: string) =>
+  eventV2(eventId, "invoice.invoice.paid", "invoice/invoice", INVOICE, { projectId: PROJECT, workItemId: null });
+const dealWon = (eventId: string) => eventV2(eventId, "crm.deal.stage_changed", "crm/deal", DEAL,
+  { dealId: "deal_123", dealRevision: 3, pipelineId: "pipe_1", stageId: "won", outcome: "won", previousStageId: null });
+
+/** InferOps commits `event` (so it answers it) and delivers it signed; the delivery's status. */
+async function deliverV2(event: Record<string, unknown>, over: Record<string, unknown> = {}): Promise<number> {
+  busEvents.set(event.eventId as string, event);
+  return (await deliver(JSON.stringify(envelope(event.eventId as string, { event, ...over })))).status;
+}
+
+describe("business events (FAC-408)", () => {
+  /** The owner connects and binds the Project; their session subscribes a hook to `types`. */
+  async function subscribed(types?: string[]): Promise<{ description?: string; error?: string }> {
+    await hooks().resetHook();
+    const owner = await connect("owner");
+    const key = `ev-${++eventCounter}`;
+    await hooks().open(owner.label, ADDRESS, key);
+    const bound = await hooks().subscribe(key, types);
+    return { description: bound.description?.description, error: bound.error };
+  }
+
+  it("checks v2 with the pinned schema's own patterns, its fixtures, and type and kind together", () => {
+    const props = (committedEventV2Schema as { properties: Record<string, any> }).properties;
+    expect(CONTRACT_PATTERNS.uuid).toBe(props.eventId.pattern);
+    expect(CONTRACT_PATTERNS.occurredAt).toBe(props.occurredAt.pattern);
+    expect(CONTRACT_PATTERNS.resourceId).toBe(props.resource.properties.id.pattern);
+    expect(CONTRACT_PATTERNS.revision).toBe(props.resourceRevision.pattern);
+    expect(CONTRACT_PATTERNS.causationKey).toBe(props.causationKey.pattern);
+    expect(props.data.propertyNames.pattern).toBe("^[a-z][A-Za-z0-9]{0,63}$");
+    for (const { name, value } of committedEventV2Fixtures.valid) expect(isCommittedEventV2(value), name).toBe(true);
+    for (const { name, value } of committedEventV2Fixtures.invalid) expect(isCommittedEventV2(value), name).toBe(false);
+    const id = nextEventId();
+    expect(isCommittedEventV2(stateChanged(id))).toBe(true);
+    // The kind must be the type's, and the review request stays v1.
+    expect(isCommittedEventV2({ ...stateChanged(id), resource: { tenantId: COMPANY, kind: "invoice/invoice", id: ISSUE } })).toBe(false);
+    expect(isCommittedEventV2(eventV2(id, "project.location.review_requested", "project/location", LOC, {}))).toBe(false);
+    expect(isCommittedEventV2({ ...stateChanged(id), data: { projectId: PROJECT, amount: Number.NaN } })).toBe(false);
+    expect(isCommittedEvent(stateChanged(id))).toBe(false);
+  });
+
+  it("accepts a signed v2 delivery once, and refuses a malformed or out-of-scope one", async () => {
+    const id = nextEventId();
+    expect(await deliverV2(stateChanged(id))).toBe(202);
+    expect(await deliver(JSON.stringify(envelope(id, { event: stateChanged(id) }))))
+      .toEqual({ status: 202, json: { accepted: true, duplicate: true } });
+    expect(await checkpointed(id)).toBe(true);
+    const refused = nextEventId();
+    for (const [name, event, status] of [
+      ["kind not the type's", { ...stateChanged(refused), resource: { tenantId: COMPANY, kind: "project/project", id: PROJECT } }, 400],
+      ["nested data", { ...stateChanged(refused), data: { projectId: { id: PROJECT } } }, 400],
+      ["a type v2 doesn't list", { ...stateChanged(refused), type: "invoice.report.imported" }, 400],
+      ["another workspace", { ...stateChanged(refused), workspaceId: OTHER_WS }, 403],
+      ["another company", { ...stateChanged(refused), tenantId: OTHER_COMPANY,
+        resource: { tenantId: OTHER_COMPANY, kind: "project/issue", id: ISSUE } }, 403],
+    ] as const) {
+      expect(await deliverV2(event as Record<string, unknown>), name).toBe(status);
+    }
+    expect(await checkpointed(refused)).toBe(false);
+  });
+
+  it("a hook that asked for work item changes receives its Project's, read again as the person", async () => {
+    const bound = await subscribed(["project.work_item.state_changed"]);
+    expect(bound.description).toMatch(/a work item changes State in this Project/);
+    expect(await hooks().enableHook()).toBeNull();
+
+    const id = nextEventId();
+    expect(await deliverV2(stateChanged(id))).toBe(202);
+    // Not this hook's: another Project's change, a type it didn't ask for, a CRM deal, a review request.
+    expect(await deliverV2(stateChanged(nextEventId(), OTHER_PROJECT))).toBe(202);
+    expect(await deliverV2(invoicePaid(nextEventId()))).toBe(202);
+    expect(await deliverV2(dealWon(nextEventId()))).toBe(202);
+    await deliverEvent();
+    await drain();
+    expect((await hooks().readHook()).received).toEqual([{
+      eventId: id, type: "project.work_item.state_changed", workspaceId: WS,
+      resource: { kind: "project/issue", id: ISSUE }, revision: "5", dataVersion: 1,
+      data: stateChanged(id).data, projectRead: "PROOF",
+    }]);
+    expect((await hooks().readHook()).observations[0]).toEqual({
+      title: "Received an InferOps event",
+      subresources: [projectId(), `tenant/${COMPANY}/workspace/${WS}/event/${id}`],
+    });
+    // The event was read again from InferOps, in its workspace, with the owner's own token.
+    const read = seen.find(r => r.path === `/dispatch/events/${id}`)!;
+    expect(read.headers["x-workspace-id"]).toBe(WS);
+    expect(read.headers.authorization).toMatch(/\.owner\./);
+  });
+
+  it("the default hook still receives only review requests", async () => {
+    await subscribed();
+    expect(await hooks().enableHook()).toBeNull();
+    expect(await deliverV2(stateChanged(nextEventId()))).toBe(202);
+    await drain();
+    expect((await hooks().readHook()).received).toEqual([]);
+  });
+
+  it("delivers nothing the person can't read now, or that InferOps no longer answers the same", async () => {
+    await subscribed(["project.work_item.state_changed", "invoice.invoice.paid"]);
+    expect(await hooks().enableHook()).toBeNull();
+    // InferOps doesn't answer it (another Space, or gone).
+    const gone = nextEventId();
+    expect(await deliverV2(stateChanged(gone))).toBe(202);
+    busEvents.delete(gone);
+    // InferOps answers it for another Project than the delivery said.
+    const moved = nextEventId();
+    expect(await deliverV2(invoicePaid(moved))).toBe(202);
+    busEvents.set(moved, { ...invoicePaid(moved), data: { projectId: OTHER_PROJECT, workItemId: null } });
+    await drain();
+    expect((await hooks().readHook()).received).toEqual([]);
+    // A revoked grant: nothing either.
+    grantRevoked.add("owner");
+    expect(await deliverV2(invoicePaid(nextEventId()))).toBe(202);
+    await drain();
+    expect((await hooks().readHook()).received).toEqual([]);
+    expect((await hooks().readHook()).observations).toEqual([]);
+  });
+
+  it("refuses a subscription to types it doesn't list, before the user is asked", async () => {
+    for (const types of [[], ["crm.deal.stage_changed"], ["project.work_item.state_changed", "nope"]]) {
+      expect((await subscribed(types)).error, JSON.stringify(types)).toMatch(/types must name/);
+    }
+  });
+
+  describe("the attention authority on business targets", () => {
+    const issue = { tenantId: COMPANY, kind: "project/issue", id: ISSUE };
+    const intent = (sourceEventId: string, reason = "work_item_changed", target: Record<string, unknown> = issue) => ({
+      v: 2, sourceEventId, reason, target,
+      audience: { kind: "permission-holders", workspaceId: WS, permission: "issue:read" },
+    });
+
+    it("verifyEvent: through event.get, true only for an event of the reason's types about the target", async () => {
+      const owner = await connect("owner");
+      const ws = { workspaceId: "w", owner: (await hooks().subjectOf(owner.label))! };
+      const id = nextEventId();
+      busEvents.set(id, stateChanged(id));
+      expect(await attention("verifyEvent", ws, intent(id))).toBe(true);
+      const read = seen.find(r => r.path === `/dispatch/events/${id}`)!;
+      expect(read.headers["x-workspace-id"]).toBe(WS);
+      expect(read.headers.authorization).toMatch(/\.owner\./);
+      expect(await attention("verifyEvent", ws, intent(id, "invoice_paid"))).toBe(false);
+      expect(await attention("verifyEvent", ws, intent(id, "mentioned"))).toBe(false);
+      expect(await attention("verifyEvent", ws, intent(id, "work_item_changed", { ...issue, id: INVOICE }))).toBe(false);
+      expect(await attention("verifyEvent", ws, intent(nextEventId()))).toBe(false);
+      const paid = nextEventId();
+      busEvents.set(paid, invoicePaid(paid));
+      expect(await attention("verifyEvent", ws,
+        intent(paid, "invoice_overdue", { tenantId: COMPANY, kind: "invoice/invoice", id: INVOICE }))).toBe(false);
+      expect(await attention("verifyEvent", ws,
+        intent(paid, "invoice_paid", { tenantId: COMPANY, kind: "invoice/invoice", id: INVOICE }))).toBe(true);
+      grantRevoked.add("owner");
+      expect(await attention("verifyEvent", ws, intent(id))).toBe(false);
+    });
+
+    it("sees and labels a work item and an invoice with the person's own rights; a deal is seen by nobody", async () => {
+      const owner = await connect("owner");
+      const ownerS = (await hooks().subjectOf(owner.label))!;
+      const invoice = { tenantId: COMPANY, kind: "invoice/invoice", id: INVOICE };
+      const deal = { tenantId: COMPANY, kind: "crm/deal", id: DEAL };
+      expect(await attention("visible", ownerS, [issue, invoice, deal])).toEqual([true, true, false]);
+      expect(await attention("describe", ownerS, [issue, invoice, deal]))
+        .toEqual(["PROOF-12 Wire the panel", "Invoice 1042", null]);
+      grantRevoked.add("owner");
+      expect(await attention("visible", ownerS, [issue, invoice])).toEqual([false, false]);
+    });
   });
 });
 
