@@ -135,3 +135,33 @@ it("a signed InferOps event fires the Gadget's hook once, which raises attention
   expect(inferops.verifyReads(String(revoked.eventId))).toBe(0);
   expect(inferops.verifyReads(String(disabled.eventId))).toBe(0);
 }, 300_000);
+
+it("a gate approval request reaches Home with no Gadget, only for someone who may approve it (FAC-409)", async () => {
+  using stack = new DisposableStack();
+  const pub = stack.use(connect(harness.url));
+  const api = stack.use(await signInOwner(harness, pub));
+  await connectOperations(harness, api);
+  const gateItems = async () => (await api.getAttentionItems()).filter(i => i.reason === "gate_approval_requested");
+
+  // Asked for, but InferOps says the owner may not approve it: nothing reaches their Home.
+  const request = { recordId: "00000000-0000-4000-8000-00000000a5f1", eventId: nextEventId(), gateName: "Owner sign-off",
+    mayApprove: false };
+  inferops.approvalRequests.push(request);
+  expect(await gateItems()).toEqual([]);
+
+  // Now they may: the request is on their Home, citing its event, labelled by the gate, once.
+  request.mayApprove = true;
+  const [item] = await gateItems();
+  expect(item).toMatchObject({ v: 3, sourceEventId: request.eventId, personal: "unread",
+    target: { kind: "project/gate-record", id: request.recordId } });
+  expect(await api.describeAttentionItems([item!.itemKey])).toEqual(["Gate: Owner sign-off"]);
+  expect(await gateItems()).toHaveLength(1);
+
+  // Their read state is kept across reads.
+  await api.setAttentionState(item!.itemKey, "read");
+  expect((await gateItems())[0]?.personal).toBe("read");
+
+  // Once they can no longer see the record, it is gone from their Home.
+  inferops.approvalRequests.splice(inferops.approvalRequests.indexOf(request), 1);
+  expect(await gateItems()).toEqual([]);
+}, 300_000);

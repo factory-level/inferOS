@@ -217,7 +217,9 @@ export type ProjectBusinessEventType =
   | "project.gate.passed"
   | "project.gate.failed"
   | "invoice.invoice.paid"
-  | "invoice.invoice.overdue";
+  | "invoice.invoice.overdue"
+  /** FAC-409: someone, a person or an agent, asked for the approval an approval gate needs. */
+  | "project.gate.approval_requested";
 
 /** One committed business change in the Project, as the hook receives it. */
 export interface ProjectBusinessEvent {

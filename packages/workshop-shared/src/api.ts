@@ -300,10 +300,15 @@ export type ChatTimelineHead = {
 };
 
 /**
- * What an attention item is about: a reference to one InferLab record (`inferlab.resource-ref` v1),
- * never its URL, title or excerpt. A viewer's own rights decide what is shown for it.
+ * What an attention item is about: a reference to one InferLab record, never its URL, title or
+ * excerpt. A viewer's own rights decide what is shown for it. A v1 item's target is an
+ * `inferlab.resource-ref` v1 (it carries `v: 1`); a v2 or v3 item's is the resource its committed
+ * event names, which carries no version of its own.
  */
-export type AttentionTarget = {
+export type AttentionTarget = AttentionResourceTarget | AttentionEventTarget;
+
+/** A v1 item's target (`inferlab.resource-ref` v1). */
+export type AttentionResourceTarget = {
   /** The contract version. */
   v: 1;
   /** The InferLab company the record belongs to. */
@@ -315,18 +320,40 @@ export type AttentionTarget = {
 };
 
 /**
+ * A v2 or v3 item's target: the record a committed event names (inferops
+ * `EventResourceRefSchema`; v3 adds `review/reply-draft`).
+ */
+export type AttentionEventTarget = {
+  /** The InferLab company the record belongs to. */
+  tenantId: string;
+  /** The kind of record. */
+  kind: "project/project" | "project/location" | "project/issue" | "project/gate-record" | "invoice/invoice"
+    | "crm/deal" | "crm/proposal" | "review/reply-draft";
+  /** The record's id within its kind. */
+  id: string;
+};
+
+/**
+ * Why attention is asked for. v1 has `review_requested` only; v2 (FAC-408) adds the business
+ * reasons; v3 (FAC-409) adds `review_reply_drafted` and `gate_approval_requested`.
+ */
+export type AttentionReason = "review_requested" | "project_created" | "work_item_changed" | "invoice_paid"
+  | "invoice_overdue" | "deal_stage_changed" | "lead_proposed" | "review_reply_drafted" | "gate_approval_requested";
+
+/**
  * A person's own state for one attention item. It is theirs alone and changes nothing about the
  * record itself.
  */
 export type AttentionPersonalState = "unread" | "read" | "dismissed";
 
 /**
- * One entry in a person's "Needs Attention" list (`inferlab.attention-item` v1). Returned by
- * `AuthenticatedApi.getAttentionItems()`. It holds a reference and a reason, never a preview.
+ * One entry in a person's "Needs Attention" list (`inferlab.attention-item` v1, v2 or v3, the
+ * version of the intent that raised it). Returned by `AuthenticatedApi.getAttentionItems()`. It
+ * holds a reference and a reason, never a preview.
  */
 export type AttentionItem = {
   /** The contract version. */
-  v: 1;
+  v: 1 | 2 | 3;
   /** One item per recipient, source event and reason, whichever Gadget asked. */
   itemKey: string;
   /** Whose item this is, by InferLab stable subject. */
@@ -334,7 +361,7 @@ export type AttentionItem = {
   /** The InferLab committed event the attention is about. */
   sourceEventId: string;
   /** Why attention is asked for. */
-  reason: "review_requested";
+  reason: AttentionReason;
   /** The record it is about. */
   target: AttentionTarget;
   /** The recipient's own state for it. */

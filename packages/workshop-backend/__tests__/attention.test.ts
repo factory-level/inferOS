@@ -9,12 +9,15 @@ import { makeUserStorage } from "../src/storage-schema/user-storage.js";
 import { OVERSEER_STORAGE_VERSION } from "../src/storage-schema/overseer-migrations.js";
 import { subjectAccountName } from "../src/account-subject.js";
 import { ATTENTION_LABEL_CASES } from "./attention-label-cases.js";
-import { ATTENTION_BINDING_NAME, MAX_ATTENTION_LABEL, acceptedInferWorkUrl, accountSubject, attentionItemKey,
+import { ATTENTION_BINDING_NAME, MAX_ATTENTION_LABEL, acceptedInferWorkUrl, accountSubject, attentionItemKey, requestedAttentionItems,
   cleanAttentionLabel, inferWorkOriginsFrom, parseAttentionIntent, type AttentionAuthority } from "../src/attention.js";
 import type { AttentionIntent } from "../src/attention-binding";
 // The InferLab contract fixtures, pinned from inferops (scripts/inferlab-contracts).
 import intentFixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-intent.v1.json";
 import itemFixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-item.v1.json";
+import intentV2Fixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-intent.v2.json";
+import intentV3Fixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-intent.v3.json";
+import itemV3Fixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-item.v3.json";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -36,9 +39,17 @@ const INTENT: AttentionIntent = intentFixtures.valid[0]!.value as AttentionInten
 /** A committed InferLab event, as the fake authority knows it. */
 type FakeEvent = {tenantId: string; kind: string; id: string; type: string; workspaceId: string};
 const REVIEW_EVENT_TYPE = "project.location.review_requested";
+/** The event type each reason the tests raise may cite (inferops `ATTENTION_REASON_EVENTS_V3`). */
+const EVENT_TYPE_OF: Record<string, string> = {
+  review_requested: REVIEW_EVENT_TYPE,
+  gate_approval_requested: "project.gate.approval_requested",
+};
 const eventOf = (intent: AttentionIntent): FakeEvent => ({tenantId: intent.target.tenantId,
-  kind: intent.target.kind, id: intent.target.id, type: REVIEW_EVENT_TYPE,
+  kind: intent.target.kind, id: intent.target.id, type: EVENT_TYPE_OF[intent.reason] ?? "unknown",
   workspaceId: intent.audience.workspaceId});
+/** The contract's v3 gate approval request (FAC-409). */
+const GATE_INTENT = intentV3Fixtures.valid.find(f => f.value.reason === "gate_approval_requested")!
+  .value as AttentionIntent;
 const LATER_EVENT = "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a02";
 
 /**
@@ -65,7 +76,7 @@ class FakeAuthority implements AttentionAuthority {
     let event = this.events.get(intent.sourceEventId);
     return event !== undefined && event.tenantId === intent.target.tenantId &&
       event.kind === intent.target.kind && event.id === intent.target.id &&
-      event.type === REVIEW_EVENT_TYPE && intent.reason === "review_requested" &&
+      event.type === EVENT_TYPE_OF[intent.reason] &&
       event.workspaceId === intent.audience.workspaceId;
   }
   async eligible(_intent: AttentionIntent, candidates: GatekeeperSubject[]) {
@@ -437,10 +448,117 @@ describe("the projection: private, current and durable", () => {
   });
 });
 
+describe("a pulled item is its own source (FAC-409 round 2)", () => {
+  it("survives the removal of a workspace that raised the same event: dismissed stays dismissed", async () => {
+    let authority = new FakeAuthority();
+    let fixture = await setup(authority);
+    let recipient = accountSubject(fixture.ownerName)!;
+    let request = {
+      v: 3 as const, sourceEventId: "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a07", reason: "gate_approval_requested" as const,
+      target: {tenantId: "00000000-0000-4000-8000-000000000001", kind: "project/gate-record" as const,
+        id: "00000000-0000-4000-8000-0000000005f1"},
+      createdAt: "2026-12-06T16:00:00.000Z",
+    };
+    let pulling = Object.assign(Object.create(authority) as FakeAuthority, {
+      requested: async (who: GatekeeperSubject) =>
+        subjectAccountName(who) === fixture.ownerName ? [request] : [],
+    });
+    // Pulled, then dismissed.
+    let [item] = await read(fixture.owner, pulling);
+    expect(item).toMatchObject({sourceEventId: request.sourceEventId, personal: "unread"});
+    await fixture.owner.setAttentionState(item!.itemKey, "dismissed");
+    // A Gadget in the workspace raises the same event, then the workspace is removed.
+    let [raised] = requestedAttentionItems(recipient, [request]);
+    expect(raised!.itemKey).toBe(item!.itemKey);
+    await fixture.owner.attentionRaised(fixture.workspaceId, raised!);
+    await fixture.owner.deleteWorkspace(fixture.workspaceId);
+    await evictDurableObject(fixture.owner);
+    // Still there, still dismissed, on the next read and after the pull runs again.
+    expect(await read(fixture.owner, pulling)).toEqual([{...item, personal: "dismissed"}]);
+    expect((await stored(fixture.owner)).map(r => [r.itemKey, r.workspaceIds, r.pulled]))
+      .toEqual([[item!.itemKey, [], true]]);
+  });
+
+  it("a raised item the pull later names is kept when its workspace goes", async () => {
+    let authority = new FakeAuthority();
+    let fixture = await setup(authority);
+    let recipient = accountSubject(fixture.ownerName)!;
+    let request = {
+      v: 3 as const, sourceEventId: "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a08", reason: "gate_approval_requested" as const,
+      target: {tenantId: "00000000-0000-4000-8000-000000000001", kind: "project/gate-record" as const,
+        id: "00000000-0000-4000-8000-0000000005f2"},
+      createdAt: "2026-12-06T16:00:00.000Z",
+    };
+    let [raised] = requestedAttentionItems(recipient, [request]);
+    await fixture.owner.attentionRaised(fixture.workspaceId, raised!);
+    await fixture.owner.setAttentionState(raised!.itemKey, "read");
+    let pulling = Object.assign(Object.create(authority) as FakeAuthority, {requested: async () => [request]});
+    await read(fixture.owner, pulling);
+    await fixture.owner.deleteWorkspace(fixture.workspaceId);
+    expect((await read(fixture.owner, pulling)).map(i => [i.itemKey, i.personal])).toEqual([[raised!.itemKey, "read"]]);
+  });
+});
+
+/** The major `value` parses as, or undefined when it is refused. */
+const asMajor = (value: unknown) => {
+  try {
+    return parseAttentionIntent(value).v;
+  } catch {
+    return undefined;
+  }
+};
+
 describe("the strict intent parser", () => {
   it("accepts the contract's valid intents and refuses its invalid ones", () => {
     for (let {value} of intentFixtures.valid) expect(parseAttentionIntent(value)).toEqual(value);
     for (let {value} of intentFixtures.invalid) expect(() => parseAttentionIntent(value)).toThrow();
+  });
+
+  it("takes v2 and v3 as the contract spells them (FAC-408, FAC-409)", () => {
+    for (let [major, fixtures] of [[2, intentV2Fixtures], [3, intentV3Fixtures]] as const) {
+      for (let {name, value} of fixtures.valid) expect(parseAttentionIntent(value), name).toEqual(value);
+      // An invalid case of this major is refused. One written as another major is that major's to
+      // judge (v3's "v2-shape" is a well-formed v2 intent, which the host takes): never this one.
+      for (let {name, value} of fixtures.invalid) {
+        if ((value as {v?: unknown}).v === major) expect(() => parseAttentionIntent(value), name).toThrow();
+        else expect(asMajor(value), name).not.toBe(major);
+      }
+    }
+  });
+
+  it("takes each new reason and kind only in its own major", () => {
+    // A v3 reason or kind under v2, or a v1 ref's `v` on an event target, is refused.
+    expect(() => parseAttentionIntent({...GATE_INTENT, v: 2})).toThrow(/reason/);
+    let draft = intentV3Fixtures.valid.find(f => f.value.reason === "review_reply_drafted")!.value;
+    expect(() => parseAttentionIntent({...draft, v: 2})).toThrow();
+    expect(() => parseAttentionIntent({...GATE_INTENT, target: {...GATE_INTENT.target, v: 1}})).toThrow(/target/);
+    expect(() => parseAttentionIntent({...GATE_INTENT, v: 4})).toThrow();
+  });
+});
+
+describe("a gate approval request (FAC-409)", () => {
+  it("gives each approver who can see the gate record a v3 item, keyed as InferOps keys it", async () => {
+    let authority = new FakeAuthority();
+    authority.events.set(GATE_INTENT.sourceEventId, eventOf(GATE_INTENT));
+    let fixture = await setup(authority);
+    await raise(fixture, authority, GATE_INTENT);
+    let [item] = await read(fixture.owner, authority);
+    expect(item).toMatchObject({v: 3, reason: "gate_approval_requested", target: GATE_INTENT.target,
+      sourceEventId: GATE_INTENT.sourceEventId, personal: "unread"});
+    expect(Object.keys(item!).toSorted()).toEqual(
+      ["createdAt", "itemKey", "personal", "reason", "recipient", "sourceEventId", "target", "v"]);
+    for (let {value} of itemV3Fixtures.valid) {
+      expect(attentionItemKey(value.recipient, value as never)).toBe(value.itemKey);
+    }
+  });
+
+  it("is refused when its event is a gate outcome, not an approval request", async () => {
+    let authority = new FakeAuthority();
+    authority.events.set(GATE_INTENT.sourceEventId, {...eventOf(GATE_INTENT), type: "project.gate.passed"});
+    let fixture = await setup(authority);
+    expect(await refusal(raise(fixture, authority, GATE_INTENT)))
+      .toBe("Attention refused: no committed event matches that intent.");
+    expect(await stored(fixture.owner)).toEqual([]);
   });
 });
 
@@ -569,5 +687,35 @@ describe("labels and opening (FAC-238)", () => {
   it("shows a label only when something visible is left: controls, whitespace and format characters out", () => {
     for (const [input, visible] of ATTENTION_LABEL_CASES)
       expect(cleanAttentionLabel(input), JSON.stringify(input)).toBe(visible === "" ? null : visible);
+  });
+});
+
+describe("attention InferLab says is waiting (FAC-409 round 1)", () => {
+  const recipient = {issuer: "https://auth.example.test", subject: "00000000-0000-4000-8000-000000000103"};
+  const request = {
+    v: 3, sourceEventId: "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a05", reason: "gate_approval_requested",
+    target: {tenantId: "00000000-0000-4000-8000-000000000001", kind: "project/gate-record", id: "00000000-0000-4000-8000-0000000005f1"},
+    createdAt: "2026-12-06T16:00:00.000Z",
+  };
+
+  it("becomes an unread v3 item keyed as a raise of the same event would be", () => {
+    expect(requestedAttentionItems(recipient, [request])).toEqual([{
+      v: 3, itemKey: attentionItemKey(recipient, request), recipient, sourceEventId: request.sourceEventId,
+      reason: "gate_approval_requested", target: request.target, personal: "unread", createdAt: request.createdAt,
+    }]);
+    expect(requestedAttentionItems(recipient, [])).toEqual([]);
+  });
+
+  it("refuses anything the contract doesn't spell: another reason or kind, an extra key, a bad id", () => {
+    for (const bad of [
+      {...request, reason: "review_requested"},
+      {...request, target: {...request.target, kind: "project/location"}},
+      {...request, url: "https://evil.test"},
+      {...request, sourceEventId: "not-an-id"},
+      {...request, v: 2},
+    ]) {
+      expect(() => requestedAttentionItems(recipient, [bad])).toThrow(/unreadable requested attention/);
+    }
+    expect(() => requestedAttentionItems(recipient, {requests: []})).toThrow(/unreadable/);
   });
 });

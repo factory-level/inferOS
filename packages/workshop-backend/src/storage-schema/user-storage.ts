@@ -210,7 +210,15 @@ export type ChatReadCursor = {
  * that raised it, so removing a workspace removes only what it alone raised. `personal` is the
  * user's own state; the record it refers to is never copied here.
  */
-export type AttentionItemRecord = AttentionItem & {workspaceIds: string[]};
+export type AttentionItemRecord = AttentionItem & {
+  workspaceIds: string[];
+  /**
+   * Set when the attention authority itself said the item is waiting (`requested`, FAC-409): a
+   * source of its own beside the workspaces, so removing the last raising workspace keeps it and
+   * its read state.
+   */
+  pulled?: true;
+};
 
 export type QueuedChatNotification = UserNotification & {
   /** Sequence of the timeline record where the notification's event happened. */

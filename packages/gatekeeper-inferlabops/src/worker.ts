@@ -43,7 +43,7 @@ import { DESTINATION_KEY, EVENTS_PATH, GATEKEEPER_PATH, type OperationsConfig, i
 import {
   type BusinessEvent, type BusinessEventType, EVENTS_NOT_CONFIGURED, EVENT_TYPES, type EventData,
   PROJECT_HOOK_TYPES, type ProjectEventDelivery, type ProjectEventHookTarget, type StoredEvent, businessProjectId,
-  eventHookDescription, forgetEventHooks, handleEventDelivery, isBusinessEvent, isCommittedEventV2,
+  eventHookDescription, forgetEventHooks, handleEventDelivery, isBusinessEvent, isCommittedBusinessEvent,
 } from "./events";
 import {
   ConnectFailure, INFERLAB_CLIENT_ID, InferOpsApiError, type LocationRecord, OTHER_COMPANY, type ProjectRecord,
@@ -963,10 +963,10 @@ class ProjectEventDeliveryImpl extends RpcTarget implements ProjectEventDelivery
 
 /**
  * InferOps' answer to `GET /dispatch/events/:id`, as a business event: an `inferlab.committed-event`
- * v2 of a business type, or it throws as unreadable.
+ * v2 of a business type, or v3 of a type only v3 has, or it throws as unreadable.
  */
 function businessEventOf(body: unknown): BusinessEvent {
-  if (!isCommittedEventV2(body)) throw new Error("InferOps answered an unreadable event");
+  if (!isCommittedBusinessEvent(body)) throw new Error("InferOps answered an unreadable event");
   const e = body as Record<string, unknown> & { resource: { kind: string; id: string } };
   const type = e.type as BusinessEventType;
   const data = e.data as EventData;
@@ -981,8 +981,16 @@ function businessEventOf(body: unknown): BusinessEvent {
 
 // ── Attention authority (FAC-237) ──────────────────────────────────────────────────────────────
 
-/** A target: v1's carries `v: 1`; v2's (`inferlab.attention-intent` v2, FAC-408) has none. */
+/** A target: v1's carries `v: 1`; v2's and v3's (FAC-408, FAC-409) have none. */
 type AttentionTarget = { v?: 1; tenantId: string; kind: string; id: string };
+/** An approval request InferOps says is waiting for a person (FAC-409 round 1). */
+type RequestedAttention = {
+  v: 3;
+  sourceEventId: string;
+  reason: "gate_approval_requested";
+  target: { tenantId: string; kind: "project/gate-record"; id: string };
+  createdAt: string;
+};
 type AttentionIntent = {
   target: AttentionTarget;
   audience: { kind: "permission-holders"; workspaceId: string; permission: string };
@@ -991,8 +999,8 @@ type AttentionIntent = {
 };
 
 /**
- * The committed event types each attention reason may cite (inferops `ATTENTION_REASON_EVENTS`,
- * attention v2): an intent is confirmed only by an event of one of its reason's types.
+ * The committed event types each attention reason may cite (inferops `ATTENTION_REASON_EVENTS_V3`,
+ * attention v2 and v3): an intent is confirmed only by an event of one of its reason's types.
  */
 const EVENT_TYPES_FOR_REASON: Record<string, readonly string[]> = {
   review_requested: ["project.location.review_requested"],
@@ -1002,6 +1010,9 @@ const EVENT_TYPES_FOR_REASON: Record<string, readonly string[]> = {
   invoice_overdue: ["invoice.invoice.overdue"],
   deal_stage_changed: ["crm.deal.stage_changed"],
   lead_proposed: ["crm.lead.proposed"],
+  // FAC-409: v3. Nothing publishes review.reply.drafted until FAC-406, so no event confirms that one.
+  review_reply_drafted: ["review.reply.drafted"],
+  gate_approval_requested: ["project.gate.approval_requested"],
 };
 
 /** The committed-event fields verifyEvent compares, read field by field from InferOps' answer. */
@@ -1023,8 +1034,9 @@ function committedEventOf(body: unknown): {
 
 /**
  * The InferOps read for a target this authority can see and label, of this company: a Project, a
- * Location, a work item, an invoice, or a pending CRM proposal (readable only by who may approve
- * it). A gate check or a CRM deal has no InferOps read, so nobody sees one here.
+ * Location, a work item, an invoice, a pending CRM proposal (readable only by who may approve it),
+ * or a gate record (`gate.record`, FAC-409: readable by who may read its work item and Project). A
+ * CRM deal or a review reply draft has no InferOps read, so nobody sees one here.
  */
 function recordPath(target: AttentionTarget, tenantId: string): string | null {
   const id = target.id.toLowerCase();
@@ -1034,6 +1046,7 @@ function recordPath(target: AttentionTarget, tenantId: string): string | null {
   if (target.kind === "project/issue") return `/project/issues/${id}`;
   if (target.kind === "invoice/invoice") return `/invoices/${id}`;
   if (target.kind === "crm/proposal") return `/crm/proposals/${id}`;
+  if (target.kind === "project/gate-record") return `/project/gate-records/${id}`;
   return null;
 }
 
@@ -1042,7 +1055,8 @@ const visibleText = (value: unknown): string | null => typeof value === "string"
 
 /**
  * A record's label, from InferOps' answer for `kind`: a Project's or Location's name, a work item's
- * identifier and title, an invoice's number, or a CRM proposal's operation. An answer without a
+ * identifier and title, an invoice's number, a CRM proposal's operation, or the gate an approval is
+ * asked for. An answer without a
  * usable label is unreadable and throws: not a string, or nothing visible in it (`visibleName`),
  * which the host would show as null and so read as "gone".
  */
@@ -1061,6 +1075,9 @@ function labelOf(kind: string, body: unknown): string {
     const operation = visibleText(proposal.operation);
     const resource = visibleText(proposal.resource);
     label = operation && resource ? `CRM proposal: ${operation} ${resource}` : null;
+  } else if (kind === "project/gate-record") {
+    const gate = visibleText(((record.record ?? {}) as Record<string, unknown>).gateName);
+    label = gate ? `Gate: ${gate}` : null;
   } else {
     label = visibleText(record.name);
   }
@@ -1146,7 +1163,8 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
    * Where `subject` opens `target`: the InferWork link InferLab's own resolver builds
    * (`resource.resolve`, destination `page`), asked with their OWN connection for the target's
    * address in each of their workspaces in turn. Null when they have no connection or no workspace
-   * of theirs resolves it (403/404); throws when InferOps can't answer. Never a URL from the item:
+   * of theirs resolves it (403/404); throws when InferOps can't answer. A gate record opens the Project
+ * it belongs to. Never a URL from the item:
    * only the resolver's `href`, which the host then checks against its InferWork origins. A record
    * lives in exactly one workspace, so the first workspace that resolves it is the only one.
    */
@@ -1155,10 +1173,19 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
     const account = await this.#account(subject);
     if (!account) return null;
     const config = configOrThrow(this.env);
-    if (!recordPath(target, config.tenantId)) return null;
+    const path = recordPath(target, config.tenantId);
+    if (!path) return null;
     const company = await account.company();
     for (const w of company.workspaces) {
-      const address = `inferops://${company.slug}.${w.slug}/${target.kind}/${target.id.toLowerCase()}`;
+      let address = `inferops://${company.slug}.${w.slug}/${target.kind}/${target.id.toLowerCase()}`;
+      if (target.kind === "project/gate-record") {
+        // A gate record has no page of its own: it opens its Project, read with the same rights.
+        const body = await account.readIfVisible(path, w.id);
+        if (body === null) continue;
+        const projectId = ((body as { record?: { projectId?: unknown } } | null)?.record)?.projectId;
+        if (typeof projectId !== "string" || !UUID.test(projectId.toLowerCase())) throw new Error("InferOps answered an unreadable record");
+        address = `inferops://${company.slug}.${w.slug}/project/project/${projectId.toLowerCase()}`;
+      }
       const body = await account.readIfVisible(
         `/resources/resolve?address=${encodeURIComponent(address)}&destination=page`, w.id);
       if (body === null) continue;
@@ -1175,7 +1202,7 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
    * True only when it exists and its resource is `intent.target`, its type is one `intent.reason`
    * may cite, its workspace is the audience's and its company is this deployment's. A Location's
    * review request is read through the Location's own events (v1); every other event through
-   * `GET /dispatch/events/:id` (v2, FAC-408), which answers only in its own Space. Not found or any
+   * `GET /dispatch/events/:id` (v2, FAC-408, or v3, FAC-409), which answers only in its own Space. Not found or any
    * mismatch is false; an answer InferOps can't give throws.
    */
   @skipRpcValidation()
@@ -1211,10 +1238,68 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
     const verdicts = await Promise.all(candidates.map(async candidate => {
       const account = await this.#account(candidate);
       if (!account) return false;
+      // Who an approval request is for is the gate's own rule, which InferOps decides for each
+      // person (FAC-409 round 1): never the permission the intent names, which its raiser chose.
+      if (intent.reason === "gate_approval_requested") return this.#mayApprove(account, intent.target, workspaceId);
       if (!await account.holds(intent.audience.permission, workspaceId)) return false;
       return this.#sees(account, intent.target, workspaceId);
     }));
     return candidates.filter((_, i) => verdicts[i]);
+  }
+
+  /**
+   * Whether this person may give the approval `target` (a gate record) waits for, as InferOps'
+   * `gate.record` answers it with their own token in `workspaceId`: false when they can't see the
+   * record (403/404) or it isn't a gate record; throws on an answer it can't read.
+   */
+  async #mayApprove(account: DurableObjectStub<OperationsAccount>, target: AttentionTarget, workspaceId: string): Promise<boolean> {
+    if (target.kind !== "project/gate-record") return false;
+    const path = recordPath(target, configOrThrow(this.env).tenantId);
+    if (!path) return false;
+    const body = await account.readIfVisible(path, workspaceId);
+    if (body === null) return false;
+    const may = ((body as { viewer?: { mayApprove?: unknown } } | null)?.viewer)?.mayApprove;
+    if (typeof may !== "boolean") throw new Error("InferOps answered an unreadable gate record");
+    return may;
+  }
+
+  /**
+   * The approval requests waiting for `subject` now: in each of their workspaces, the gate records
+   * InferOps' `gate.approval_requests` says they may approve, read with their OWN connection, as
+   * v3 `gate_approval_requested` attention, each citing the event the request was published as.
+   * This is how a request reaches Home with no Gadget or hook (FAC-409 round 1): InferOps decides
+   * who it is for. Nothing without a connection; a workspace that refuses (403/404) adds nothing;
+   * an answer InferOps can't give, or can't be read, throws.
+   */
+  @skipRpcValidation()
+  async requested(subject: GatekeeperSubject): Promise<RequestedAttention[]> {
+    const account = await this.#account(subject);
+    if (!account) return [];
+    const config = configOrThrow(this.env);
+    const company = await account.company();
+    const found: RequestedAttention[] = [];
+    for (const w of company.workspaces) {
+      const body = await account.readIfVisible("/project/gate-approval-requests", w.id);
+      if (body === null) continue;
+      const requests = (body as { requests?: unknown } | null)?.requests;
+      if (!Array.isArray(requests)) throw new Error("InferOps answered unreadable approval requests");
+      for (const r of requests as Record<string, unknown>[]) {
+        const recordId = typeof r?.recordId === "string" ? r.recordId.toLowerCase() : "";
+        const eventId = typeof r?.eventId === "string" ? r.eventId.toLowerCase() : "";
+        const at = typeof r?.requestedAt === "string" ? new Date(r.requestedAt) : new Date(NaN);
+        if (!UUID.test(recordId) || !UUID.test(eventId) || Number.isNaN(at.getTime())) {
+          throw new Error("InferOps answered unreadable approval requests");
+        }
+        found.push({
+          v: 3,
+          sourceEventId: eventId,
+          reason: "gate_approval_requested",
+          target: { tenantId: config.tenantId, kind: "project/gate-record", id: recordId },
+          createdAt: at.toISOString(),
+        });
+      }
+    }
+    return found;
   }
 
   @skipRpcValidation()

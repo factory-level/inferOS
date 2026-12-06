@@ -27,6 +27,7 @@
             "project/project",
             "project/location",
             "knowledge/page",
+            "crm/customer",
             "inferos/gadget",
             "inferos/blueprint"
           ]

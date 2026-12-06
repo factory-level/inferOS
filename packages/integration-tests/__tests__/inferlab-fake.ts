@@ -105,6 +105,11 @@ export class FakeInferOps {
   readonly #sessions: Session[] = [];
   /** Events InferOps committed, by id: what `verifyEvent` reads back. */
   readonly events = new Map<string, Record<string, unknown>>();
+  /**
+   * Open approval requests (FAC-409 round 1): `gate.approval_requests` lists those the owner may
+   * approve, and `gate.record` answers each one's `viewer.mayApprove`.
+   */
+  readonly approvalRequests: { recordId: string; eventId: string; gateName: string; mayApprove: boolean }[] = [];
   /** Every request, as `METHOD path`. */
   readonly requests: string[] = [];
   #tokens = new Set<string>();
@@ -167,6 +172,17 @@ export class FakeInferOps {
     if (url.pathname === `/project/locations/${LOC}`) {
       return json({ v: 1, ref: ref("project/location", LOC), project: ref("project/project", PROJECT),
         name: "Main yard", review: { status: "requested" }, revision: "4" });
+    }
+    if (url.pathname === "/project/gate-approval-requests") {
+      return json({ requests: this.approvalRequests.filter(r => r.mayApprove).map(r => ({
+        recordId: r.recordId, gateId: r.recordId, gateName: r.gateName, projectId: PROJECT, issueId: null,
+        requestedAt: "2026-12-06T20:00:00.000Z", eventId: r.eventId })) });
+    }
+    const gateRecord = /^\/project\/gate-records\/([0-9a-f-]+)$/.exec(url.pathname)?.[1];
+    if (gateRecord) {
+      const r = this.approvalRequests.find(a => a.recordId === gateRecord);
+      return r ? json({ record: { gateName: r.gateName, projectId: PROJECT, status: "waiting" },
+        viewer: { mayApprove: r.mayApprove } }) : notFound();
     }
     const event = /^\/project\/locations\/[0-9a-f-]+\/events\/([0-9a-f-]+)$/.exec(url.pathname)?.[1];
     if (event) return this.events.has(event) ? json(this.events.get(event)) : notFound();
