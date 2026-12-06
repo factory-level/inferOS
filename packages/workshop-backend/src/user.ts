@@ -1458,15 +1458,15 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let subject = accountSubject(this.storage.profile.get().id);
     if (!authority || !subject) return [];
     // What InferLab itself says is waiting for this person (FAC-409 round 1: gate approval requests
-    // they may give), stored the first time it is seen so their read state is kept. No workspace
-    // raised it, so removing a workspace never removes it; it goes when they can't see it.
+    // they may give), stored the first time it is seen so their read state is kept, and marked as
+    // pulled: a source of its own, so removing a workspace that also raised it never removes it.
     if (authority.requested) {
       let requested = requestedAttentionItems(subject, await authority.requested(subject));
       this.ctx.storage.transactionSync(() => {
         for (let item of requested) {
-          if (!this.storage.attentionItems.get(item.itemKey)) {
-            this.storage.attentionItems.put({...item, workspaceIds: []});
-          }
+          let existing = this.storage.attentionItems.get(item.itemKey);
+          if (!existing) this.storage.attentionItems.put({...item, workspaceIds: [], pulled: true});
+          else if (!existing.pulled) this.storage.attentionItems.put({...existing, pulled: true});
         }
       });
     }
@@ -1475,7 +1475,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (records.length === 0) return [];
     let visible = await authority.visible(subject, records.map(record => record.target));
     return records.filter((_, i) => visible[i] === true)
-        .map(({workspaceIds, ...item}) => item);
+        .map(({workspaceIds, pulled, ...item}) => item);
   }
 
   /** Set this user's own state for one of their attention items; an unknown key is ignored. */
@@ -1536,7 +1536,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       for (let record of Array.from(this.storage.attentionItems.list())) {
         if (!record.workspaceIds.includes(workspaceId)) continue;
         let workspaceIds = record.workspaceIds.filter(id => id !== workspaceId);
-        if (workspaceIds.length) this.storage.attentionItems.put({...record, workspaceIds});
+        // A pulled item has a source of its own (FAC-409 round 2): it stays, read state and all.
+        if (workspaceIds.length || record.pulled) this.storage.attentionItems.put({...record, workspaceIds});
         else this.storage.attentionItems.delete(record.itemKey);
       }
     });

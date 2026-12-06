@@ -448,6 +448,57 @@ describe("the projection: private, current and durable", () => {
   });
 });
 
+describe("a pulled item is its own source (FAC-409 round 2)", () => {
+  it("survives the removal of a workspace that raised the same event: dismissed stays dismissed", async () => {
+    let authority = new FakeAuthority();
+    let fixture = await setup(authority);
+    let recipient = accountSubject(fixture.ownerName)!;
+    let request = {
+      v: 3 as const, sourceEventId: "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a07", reason: "gate_approval_requested" as const,
+      target: {tenantId: "00000000-0000-4000-8000-000000000001", kind: "project/gate-record" as const,
+        id: "00000000-0000-4000-8000-0000000005f1"},
+      createdAt: "2026-12-06T16:00:00.000Z",
+    };
+    let pulling = Object.assign(Object.create(authority) as FakeAuthority, {
+      requested: async (who: GatekeeperSubject) =>
+        subjectAccountName(who) === fixture.ownerName ? [request] : [],
+    });
+    // Pulled, then dismissed.
+    let [item] = await read(fixture.owner, pulling);
+    expect(item).toMatchObject({sourceEventId: request.sourceEventId, personal: "unread"});
+    await fixture.owner.setAttentionState(item!.itemKey, "dismissed");
+    // A Gadget in the workspace raises the same event, then the workspace is removed.
+    let [raised] = requestedAttentionItems(recipient, [request]);
+    expect(raised!.itemKey).toBe(item!.itemKey);
+    await fixture.owner.attentionRaised(fixture.workspaceId, raised!);
+    await fixture.owner.deleteWorkspace(fixture.workspaceId);
+    await evictDurableObject(fixture.owner);
+    // Still there, still dismissed, on the next read and after the pull runs again.
+    expect(await read(fixture.owner, pulling)).toEqual([{...item, personal: "dismissed"}]);
+    expect((await stored(fixture.owner)).map(r => [r.itemKey, r.workspaceIds, r.pulled]))
+      .toEqual([[item!.itemKey, [], true]]);
+  });
+
+  it("a raised item the pull later names is kept when its workspace goes", async () => {
+    let authority = new FakeAuthority();
+    let fixture = await setup(authority);
+    let recipient = accountSubject(fixture.ownerName)!;
+    let request = {
+      v: 3 as const, sourceEventId: "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a08", reason: "gate_approval_requested" as const,
+      target: {tenantId: "00000000-0000-4000-8000-000000000001", kind: "project/gate-record" as const,
+        id: "00000000-0000-4000-8000-0000000005f2"},
+      createdAt: "2026-12-06T16:00:00.000Z",
+    };
+    let [raised] = requestedAttentionItems(recipient, [request]);
+    await fixture.owner.attentionRaised(fixture.workspaceId, raised!);
+    await fixture.owner.setAttentionState(raised!.itemKey, "read");
+    let pulling = Object.assign(Object.create(authority) as FakeAuthority, {requested: async () => [request]});
+    await read(fixture.owner, pulling);
+    await fixture.owner.deleteWorkspace(fixture.workspaceId);
+    expect((await read(fixture.owner, pulling)).map(i => [i.itemKey, i.personal])).toEqual([[raised!.itemKey, "read"]]);
+  });
+});
+
 /** The major `value` parses as, or undefined when it is refused. */
 const asMajor = (value: unknown) => {
   try {
