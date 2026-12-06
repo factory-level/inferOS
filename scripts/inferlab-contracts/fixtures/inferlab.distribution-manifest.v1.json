@@ -1,0 +1,942 @@
+{
+  "valid": [
+    {
+      "name": "rival-works-stable",
+      "value": {
+        "v": 1,
+        "configRevision": "1",
+        "issuer": "https://auth.inferlab.test",
+        "tenantId": "00000000-0000-4000-8000-00000000a231",
+        "tenantSlug": "rival-works-fixture",
+        "environments": [
+          {
+            "environmentId": "stable",
+            "kind": "stable",
+            "providers": {
+              "inferops": {
+                "apiOrigin": "https://api.inferlab.test"
+              },
+              "infermind": {
+                "apiOrigin": "https://mind.inferlab.test"
+              }
+            }
+          }
+        ],
+        "deployments": [
+          {
+            "applicationId": "inferwork",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-work",
+            "origin": "https://work.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "authCallbacks": ["https://work.rival-works-fixture.dist.inferlab.test/auth/callback"],
+            "foundation": {
+              "package": "@inferlab/work-core",
+              "version": "0.1.0"
+            },
+            "theme": {
+              "id": "default",
+              "version": "0.1.0"
+            },
+            "shim": {
+              "repo": "factory-level/inferwork-rival-works-fixture",
+              "commit": "5a3c0e1f00000000000000000000000000000000"
+            }
+          },
+          {
+            "applicationId": "infercrm",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-crm",
+            "origin": "https://crm.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/crm",
+                "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "connection": {
+              "credential": "secret://inferops/rival-works-fixture/stable/crm-service-key"
+            }
+          },
+          {
+            "applicationId": "inferos",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-os",
+            "origin": "https://os.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/inferos",
+                "commit": "0af551d6d9c13be206d02c9c4fa3a7643fc0665f"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "authCallbacks": [
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlab/oauth",
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlabops/oauth"
+            ],
+            "callbackDestinations": [
+              {
+                "v": 1,
+                "key": "inferos-home",
+                "tenantId": "00000000-0000-4000-8000-00000000a231",
+                "workspaceId": "00000000-0000-4000-8000-00000000a232",
+                "url": "https://os.rival-works-fixture.dist.inferlab.test/hooks/inferlab/events"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "grokbot-stable-and-preview",
+      "value": {
+        "v": 1,
+        "configRevision": "1",
+        "issuer": "https://auth.inferlab.test",
+        "tenantId": "00000000-0000-4000-8000-000000000c01",
+        "tenantSlug": "grokbot",
+        "environments": [
+          {
+            "environmentId": "stable",
+            "kind": "stable",
+            "providers": {
+              "inferops": {
+                "apiOrigin": "https://api.inferlab.test"
+              },
+              "infermind": {
+                "apiOrigin": "https://mind.inferlab.test"
+              }
+            }
+          },
+          {
+            "environmentId": "preview-fac-272",
+            "kind": "preview",
+            "providers": {
+              "inferops": {
+                "apiOrigin": "https://api.inferlab.test"
+              },
+              "infermind": {
+                "apiOrigin": "https://mind.inferlab.test"
+              }
+            },
+            "branch": "feat/fac-272-branch-environments"
+          }
+        ],
+        "deployments": [
+          {
+            "applicationId": "inferwork",
+            "environmentId": "stable",
+            "deploymentId": "dep-grokbot-work",
+            "origin": "https://work.grokbot.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "authCallbacks": ["https://work.grokbot.dist.inferlab.test/auth/callback"],
+            "foundation": {
+              "package": "@inferlab/work-core",
+              "version": "0.1.0"
+            },
+            "theme": {
+              "id": "default",
+              "version": "0.1.0"
+            },
+            "shim": {
+              "repo": "factory-level/inferwork-grokbot",
+              "commit": "5a3c0e1f00000000000000000000000000000000"
+            }
+          },
+          {
+            "applicationId": "infercrm",
+            "environmentId": "stable",
+            "deploymentId": "dep-grokbot-crm",
+            "origin": "https://crm.grokbot.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/crm",
+                "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "connection": {
+              "credential": "secret://inferops/grokbot/stable/crm-service-key"
+            },
+            "observed": {
+              "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0",
+              "reportedAt": "2026-11-16T09:00:00Z"
+            }
+          },
+          {
+            "applicationId": "inferos",
+            "environmentId": "stable",
+            "deploymentId": "dep-grokbot-os",
+            "origin": "https://os.grokbot.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/inferos",
+                "commit": "0af551d6d9c13be206d02c9c4fa3a7643fc0665f"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "authCallbacks": [
+              "https://os.grokbot.dist.inferlab.test/gatekeeper/inferlab/oauth",
+              "https://os.grokbot.dist.inferlab.test/gatekeeper/inferlabops/oauth"
+            ],
+            "callbackDestinations": [
+              {
+                "v": 1,
+                "key": "inferos-home",
+                "tenantId": "00000000-0000-4000-8000-000000000c01",
+                "workspaceId": "00000000-0000-4000-8000-000000000c11",
+                "url": "https://os.grokbot.dist.inferlab.test/hooks/inferlab/events"
+              }
+            ]
+          },
+          {
+            "applicationId": "inferwork",
+            "environmentId": "preview-fac-272",
+            "deploymentId": "dep-grokbot-work-preview-fac-272",
+            "origin": "https://work-preview-fac-272.grokbot.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "authCallbacks": [
+              "https://work-preview-fac-272.grokbot.dist.inferlab.test/auth/callback"
+            ],
+            "foundation": {
+              "package": "@inferlab/work-core",
+              "version": "0.1.0"
+            },
+            "theme": {
+              "id": "default",
+              "version": "0.1.0"
+            },
+            "shim": {
+              "repo": "factory-level/inferwork-grokbot",
+              "commit": "5a3c0e1f00000000000000000000000000000000"
+            }
+          },
+          {
+            "applicationId": "infercrm",
+            "environmentId": "preview-fac-272",
+            "deploymentId": "dep-grokbot-crm-preview-fac-272",
+            "origin": "https://crm-preview-fac-272.grokbot.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/crm",
+                "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0"
+              },
+              "channel": "preview",
+              "policy": "pinned"
+            },
+            "connection": {
+              "credential": "secret://inferops/grokbot/preview-fac-272/crm-service-key"
+            }
+          },
+          {
+            "applicationId": "inferos",
+            "environmentId": "preview-fac-272",
+            "deploymentId": "dep-grokbot-os-preview-fac-272",
+            "origin": "https://os-preview-fac-272.grokbot.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/inferos",
+                "commit": "0af551d6d9c13be206d02c9c4fa3a7643fc0665f"
+              },
+              "channel": "preview",
+              "policy": "pinned"
+            },
+            "authCallbacks": [
+              "https://os-preview-fac-272.grokbot.dist.inferlab.test/gatekeeper/inferlab/oauth",
+              "https://os-preview-fac-272.grokbot.dist.inferlab.test/gatekeeper/inferlabops/oauth"
+            ],
+            "callbackDestinations": [
+              {
+                "v": 1,
+                "key": "inferos-home",
+                "tenantId": "00000000-0000-4000-8000-000000000c01",
+                "workspaceId": "00000000-0000-4000-8000-000000000c11",
+                "url": "https://os-preview-fac-272.grokbot.dist.inferlab.test/hooks/inferlab/events"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "branch-as-environment",
+      "why": "a branch name is never an environment id",
+      "value": {
+        "v": 1,
+        "configRevision": "1",
+        "issuer": "https://auth.inferlab.test",
+        "tenantId": "00000000-0000-4000-8000-00000000a231",
+        "tenantSlug": "rival-works-fixture",
+        "environments": [
+          {
+            "environmentId": "feat/fac-272",
+            "kind": "stable",
+            "providers": {
+              "inferops": {
+                "apiOrigin": "https://api.inferlab.test"
+              },
+              "infermind": {
+                "apiOrigin": "https://mind.inferlab.test"
+              }
+            }
+          }
+        ],
+        "deployments": [
+          {
+            "applicationId": "inferwork",
+            "environmentId": "feat/fac-272",
+            "deploymentId": "dep-rival-works-fixture-work",
+            "origin": "https://work.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "authCallbacks": ["https://work.rival-works-fixture.dist.inferlab.test/auth/callback"],
+            "foundation": {
+              "package": "@inferlab/work-core",
+              "version": "0.1.0"
+            },
+            "theme": {
+              "id": "default",
+              "version": "0.1.0"
+            },
+            "shim": {
+              "repo": "factory-level/inferwork-rival-works-fixture",
+              "commit": "5a3c0e1f00000000000000000000000000000000"
+            }
+          },
+          {
+            "applicationId": "infercrm",
+            "environmentId": "feat/fac-272",
+            "deploymentId": "dep-rival-works-fixture-crm",
+            "origin": "https://crm.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/crm",
+                "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "connection": {
+              "credential": "secret://inferops/rival-works-fixture/stable/crm-service-key"
+            }
+          },
+          {
+            "applicationId": "inferos",
+            "environmentId": "feat/fac-272",
+            "deploymentId": "dep-rival-works-fixture-os",
+            "origin": "https://os.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/inferos",
+                "commit": "0af551d6d9c13be206d02c9c4fa3a7643fc0665f"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "authCallbacks": [
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlab/oauth",
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlabops/oauth"
+            ],
+            "callbackDestinations": [
+              {
+                "v": 1,
+                "key": "inferos-home",
+                "tenantId": "00000000-0000-4000-8000-00000000a231",
+                "workspaceId": "00000000-0000-4000-8000-00000000a232",
+                "url": "https://os.rival-works-fixture.dist.inferlab.test/hooks/inferlab/events"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "raw-credential",
+      "why": "a credential is a reference, never a key value",
+      "value": {
+        "v": 1,
+        "configRevision": "1",
+        "issuer": "https://auth.inferlab.test",
+        "tenantId": "00000000-0000-4000-8000-00000000a231",
+        "tenantSlug": "rival-works-fixture",
+        "environments": [
+          {
+            "environmentId": "stable",
+            "kind": "stable",
+            "providers": {
+              "inferops": {
+                "apiOrigin": "https://api.inferlab.test"
+              },
+              "infermind": {
+                "apiOrigin": "https://mind.inferlab.test"
+              }
+            }
+          }
+        ],
+        "deployments": [
+          {
+            "applicationId": "inferwork",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-work",
+            "origin": "https://work.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "authCallbacks": ["https://work.rival-works-fixture.dist.inferlab.test/auth/callback"],
+            "foundation": {
+              "package": "@inferlab/work-core",
+              "version": "0.1.0"
+            },
+            "theme": {
+              "id": "default",
+              "version": "0.1.0"
+            },
+            "shim": {
+              "repo": "factory-level/inferwork-rival-works-fixture",
+              "commit": "5a3c0e1f00000000000000000000000000000000"
+            }
+          },
+          {
+            "applicationId": "infercrm",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-crm",
+            "origin": "https://crm.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/crm",
+                "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "connection": {
+              "credential": "crm_EXAMPLE"
+            }
+          },
+          {
+            "applicationId": "inferos",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-os",
+            "origin": "https://os.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/inferos",
+                "commit": "0af551d6d9c13be206d02c9c4fa3a7643fc0665f"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "authCallbacks": [
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlab/oauth",
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlabops/oauth"
+            ],
+            "callbackDestinations": [
+              {
+                "v": 1,
+                "key": "inferos-home",
+                "tenantId": "00000000-0000-4000-8000-00000000a231",
+                "workspaceId": "00000000-0000-4000-8000-00000000a232",
+                "url": "https://os.rival-works-fixture.dist.inferlab.test/hooks/inferlab/events"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "shared-application",
+      "why": "InferOps is shared and multitenant, not a per-company deployment",
+      "value": {
+        "v": 1,
+        "configRevision": "1",
+        "issuer": "https://auth.inferlab.test",
+        "tenantId": "00000000-0000-4000-8000-00000000a231",
+        "tenantSlug": "rival-works-fixture",
+        "environments": [
+          {
+            "environmentId": "stable",
+            "kind": "stable",
+            "providers": {
+              "inferops": {
+                "apiOrigin": "https://api.inferlab.test"
+              },
+              "infermind": {
+                "apiOrigin": "https://mind.inferlab.test"
+              }
+            }
+          }
+        ],
+        "deployments": [
+          {
+            "applicationId": "inferops",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-work",
+            "origin": "https://work.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "authCallbacks": ["https://work.rival-works-fixture.dist.inferlab.test/auth/callback"],
+            "foundation": {
+              "package": "@inferlab/work-core",
+              "version": "0.1.0"
+            },
+            "theme": {
+              "id": "default",
+              "version": "0.1.0"
+            },
+            "shim": {
+              "repo": "factory-level/inferwork-rival-works-fixture",
+              "commit": "5a3c0e1f00000000000000000000000000000000"
+            }
+          },
+          {
+            "applicationId": "infercrm",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-crm",
+            "origin": "https://crm.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/crm",
+                "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "connection": {
+              "credential": "secret://inferops/rival-works-fixture/stable/crm-service-key"
+            }
+          },
+          {
+            "applicationId": "inferos",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-os",
+            "origin": "https://os.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/inferos",
+                "commit": "0af551d6d9c13be206d02c9c4fa3a7643fc0665f"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "authCallbacks": [
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlab/oauth",
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlabops/oauth"
+            ],
+            "callbackDestinations": [
+              {
+                "v": 1,
+                "key": "inferos-home",
+                "tenantId": "00000000-0000-4000-8000-00000000a231",
+                "workspaceId": "00000000-0000-4000-8000-00000000a232",
+                "url": "https://os.rival-works-fixture.dist.inferlab.test/hooks/inferlab/events"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-config-revision",
+      "why": "every manifest carries its configuration revision",
+      "value": {
+        "v": 1,
+        "issuer": "https://auth.inferlab.test",
+        "tenantId": "00000000-0000-4000-8000-00000000a231",
+        "tenantSlug": "rival-works-fixture",
+        "environments": [
+          {
+            "environmentId": "stable",
+            "kind": "stable",
+            "providers": {
+              "inferops": {
+                "apiOrigin": "https://api.inferlab.test"
+              },
+              "infermind": {
+                "apiOrigin": "https://mind.inferlab.test"
+              }
+            }
+          }
+        ],
+        "deployments": [
+          {
+            "applicationId": "inferwork",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-work",
+            "origin": "https://work.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "authCallbacks": ["https://work.rival-works-fixture.dist.inferlab.test/auth/callback"],
+            "foundation": {
+              "package": "@inferlab/work-core",
+              "version": "0.1.0"
+            },
+            "theme": {
+              "id": "default",
+              "version": "0.1.0"
+            },
+            "shim": {
+              "repo": "factory-level/inferwork-rival-works-fixture",
+              "commit": "5a3c0e1f00000000000000000000000000000000"
+            }
+          },
+          {
+            "applicationId": "infercrm",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-crm",
+            "origin": "https://crm.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/crm",
+                "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "connection": {
+              "credential": "secret://inferops/rival-works-fixture/stable/crm-service-key"
+            }
+          },
+          {
+            "applicationId": "inferos",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-os",
+            "origin": "https://os.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/inferos",
+                "commit": "0af551d6d9c13be206d02c9c4fa3a7643fc0665f"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "authCallbacks": [
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlab/oauth",
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlabops/oauth"
+            ],
+            "callbackDestinations": [
+              {
+                "v": 1,
+                "key": "inferos-home",
+                "tenantId": "00000000-0000-4000-8000-00000000a231",
+                "workspaceId": "00000000-0000-4000-8000-00000000a232",
+                "url": "https://os.rival-works-fixture.dist.inferlab.test/hooks/inferlab/events"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "callback-with-query",
+      "why": "a sign-in callback carries no query",
+      "value": {
+        "v": 1,
+        "configRevision": "1",
+        "issuer": "https://auth.inferlab.test",
+        "tenantId": "00000000-0000-4000-8000-00000000a231",
+        "tenantSlug": "rival-works-fixture",
+        "environments": [
+          {
+            "environmentId": "stable",
+            "kind": "stable",
+            "providers": {
+              "inferops": {
+                "apiOrigin": "https://api.inferlab.test"
+              },
+              "infermind": {
+                "apiOrigin": "https://mind.inferlab.test"
+              }
+            }
+          }
+        ],
+        "deployments": [
+          {
+            "applicationId": "inferwork",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-work",
+            "origin": "https://work.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "authCallbacks": [
+              "https://work.rival-works-fixture.dist.inferlab.test/auth/callback?next=//evil.example"
+            ],
+            "foundation": {
+              "package": "@inferlab/work-core",
+              "version": "0.1.0"
+            },
+            "theme": {
+              "id": "default",
+              "version": "0.1.0"
+            },
+            "shim": {
+              "repo": "factory-level/inferwork-rival-works-fixture",
+              "commit": "5a3c0e1f00000000000000000000000000000000"
+            }
+          },
+          {
+            "applicationId": "infercrm",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-crm",
+            "origin": "https://crm.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/crm",
+                "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "connection": {
+              "credential": "secret://inferops/rival-works-fixture/stable/crm-service-key"
+            }
+          },
+          {
+            "applicationId": "inferos",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-os",
+            "origin": "https://os.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/inferos",
+                "commit": "0af551d6d9c13be206d02c9c4fa3a7643fc0665f"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "authCallbacks": [
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlab/oauth",
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlabops/oauth"
+            ],
+            "callbackDestinations": [
+              {
+                "v": 1,
+                "key": "inferos-home",
+                "tenantId": "00000000-0000-4000-8000-00000000a231",
+                "workspaceId": "00000000-0000-4000-8000-00000000a232",
+                "url": "https://os.rival-works-fixture.dist.inferlab.test/hooks/inferlab/events"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "short-commit",
+      "why": "a pinned release names a full commit",
+      "value": {
+        "v": 1,
+        "configRevision": "1",
+        "issuer": "https://auth.inferlab.test",
+        "tenantId": "00000000-0000-4000-8000-00000000a231",
+        "tenantSlug": "rival-works-fixture",
+        "environments": [
+          {
+            "environmentId": "stable",
+            "kind": "stable",
+            "providers": {
+              "inferops": {
+                "apiOrigin": "https://api.inferlab.test"
+              },
+              "infermind": {
+                "apiOrigin": "https://mind.inferlab.test"
+              }
+            }
+          }
+        ],
+        "deployments": [
+          {
+            "applicationId": "inferwork",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-work",
+            "origin": "https://work.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "authCallbacks": ["https://work.rival-works-fixture.dist.inferlab.test/auth/callback"],
+            "foundation": {
+              "package": "@inferlab/work-core",
+              "version": "0.1.0"
+            },
+            "theme": {
+              "id": "default",
+              "version": "0.1.0"
+            },
+            "shim": {
+              "repo": "factory-level/inferwork-rival-works-fixture",
+              "commit": "5a3c0e1f00000000000000000000000000000000"
+            }
+          },
+          {
+            "applicationId": "infercrm",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-crm",
+            "origin": "https://crm.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/crm",
+                "commit": "c9473b82e3b4bfd5d0598bbdf7c1f36f3d2d68f0"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "connection": {
+              "credential": "secret://inferops/rival-works-fixture/stable/crm-service-key"
+            }
+          },
+          {
+            "applicationId": "inferos",
+            "environmentId": "stable",
+            "deploymentId": "dep-rival-works-fixture-os",
+            "origin": "https://os.rival-works-fixture.dist.inferlab.test",
+            "compatibility": {
+              "contractsMajor": 1,
+              "apiMajor": 1,
+              "schemaVersion": "sample"
+            },
+            "desired": {
+              "release": {
+                "source": "factory-level/inferos",
+                "commit": "0af551d6"
+              },
+              "channel": "stable",
+              "policy": "pinned"
+            },
+            "authCallbacks": [
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlab/oauth",
+              "https://os.rival-works-fixture.dist.inferlab.test/gatekeeper/inferlabops/oauth"
+            ],
+            "callbackDestinations": [
+              {
+                "v": 1,
+                "key": "inferos-home",
+                "tenantId": "00000000-0000-4000-8000-00000000a231",
+                "workspaceId": "00000000-0000-4000-8000-00000000a232",
+                "url": "https://os.rival-works-fixture.dist.inferlab.test/hooks/inferlab/events"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

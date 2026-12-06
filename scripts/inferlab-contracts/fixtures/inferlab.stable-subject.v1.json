@@ -8,6 +8,13 @@
       }
     },
     {
+      "name": "preview-issuer",
+      "value": {
+        "issuer": "http://preview-qa-demo.localhost:32510",
+        "subject": "00000000-0000-4000-8000-000000000101"
+      }
+    },
+    {
       "name": "https-issuer",
       "value": {
         "issuer": "https://auth.inferops.io",
@@ -37,6 +44,38 @@
       "why": "no credentials in an origin",
       "value": {
         "issuer": "https://user:pw@auth.inferops.io",
+        "subject": "p"
+      }
+    },
+    {
+      "name": "preview-issuer-with-path",
+      "why": "an issuer is an origin, on loopback too",
+      "value": {
+        "issuer": "http://preview-qa-demo.localhost:32510/auth",
+        "subject": "p"
+      }
+    },
+    {
+      "name": "punycode-under-localhost",
+      "why": "no punycode label, so no lookalike spelling of a loopback name",
+      "value": {
+        "issuer": "http://xn--lcalhost-3fb.localhost:8080",
+        "subject": "p"
+      }
+    },
+    {
+      "name": "localhost-prefix-elsewhere",
+      "why": "localhost as the first label of another domain is not loopback",
+      "value": {
+        "issuer": "http://localhost.evil.com",
+        "subject": "p"
+      }
+    },
+    {
+      "name": "localhost-suffix-elsewhere",
+      "why": "a name under example.com is not loopback, whatever it starts with",
+      "value": {
+        "issuer": "http://evil.localhost.example.com:8080",
         "subject": "p"
       }
     },

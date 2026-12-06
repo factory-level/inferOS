@@ -12,7 +12,7 @@ import type { GatekeeperSubject } from "@gadgets/workshop-shared/gatekeeper";
  * characters; the subject is OpenID Connect's `sub`: 1 to 255 printable ASCII characters.
  */
 export const ISSUER_PATTERN =
-  /^(?:https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?|http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?)$/;
+  /^(?:https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?|http:\/\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?)$/;
 /** The longest issuer the contract accepts. */
 export const ISSUER_MAX_LENGTH = 255;
 /** The contract's subject rule. */
