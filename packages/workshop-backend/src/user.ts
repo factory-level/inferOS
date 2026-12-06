@@ -14,7 +14,7 @@ import {
   type ChatReadCursor,
 } from "./storage-schema/user-storage.js";
 import { chatKey, chatKeyPrefix } from "./storage-schema/overseer-storage.js";
-import { acceptedInferWorkUrl, accountSubject, attentionAuthorityFrom, cleanAttentionLabel, inferWorkOriginsFrom,
+import { acceptedInferWorkUrl, accountSubject, attentionAuthorityFrom, cleanAttentionLabel, inferWorkOriginsFrom, requestedAttentionItems,
   type AttentionAuthority } from "./attention.js";
 import { subjectAccountName } from "./account-subject.js";
 
@@ -1457,6 +1457,19 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let authority = this.attentionAuthority();
     let subject = accountSubject(this.storage.profile.get().id);
     if (!authority || !subject) return [];
+    // What InferLab itself says is waiting for this person (FAC-409 round 1: gate approval requests
+    // they may give), stored the first time it is seen so their read state is kept. No workspace
+    // raised it, so removing a workspace never removes it; it goes when they can't see it.
+    if (authority.requested) {
+      let requested = requestedAttentionItems(subject, await authority.requested(subject));
+      this.ctx.storage.transactionSync(() => {
+        for (let item of requested) {
+          if (!this.storage.attentionItems.get(item.itemKey)) {
+            this.storage.attentionItems.put({...item, workspaceIds: []});
+          }
+        }
+      });
+    }
     let records = [...this.storage.attentionItems.list()]
         .toSorted((a, b) => b.createdAt.localeCompare(a.createdAt) || a.itemKey.localeCompare(b.itemKey));
     if (records.length === 0) return [];

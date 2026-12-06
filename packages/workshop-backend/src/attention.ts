@@ -172,8 +172,20 @@ export interface AttentionAuthority {
    */
   verifyEvent(workspace: {workspaceId: string; owner: GatekeeperSubject}, intent: AttentionIntent): Promise<boolean>;
 
-  /** Which of `candidates` are in `intent`'s audience and can see its target now. */
+  /**
+   * Which of `candidates` are in `intent`'s audience and can see its target now. For
+   * `gate_approval_requested` the audience is whoever InferLab says may give the gate's approval,
+   * whatever permission the intent names (FAC-409 round 1).
+   */
   eligible(intent: AttentionIntent, candidates: GatekeeperSubject[]): Promise<GatekeeperSubject[]>;
+
+  /**
+   * The attention InferLab itself says is waiting for `subject` now, read with their own rights:
+   * today, the gate approval requests they may give (FAC-409 round 1), so a request reaches Home
+   * with no Gadget raising it. Optional: an authority without it adds nothing. Throws when it
+   * can't tell.
+   */
+  requested?(subject: GatekeeperSubject): Promise<RequestedAttention[]>;
 
   /** For each of `targets`, whether `subject` can see it now. Same length and order as `targets`. */
   visible(subject: GatekeeperSubject, targets: AttentionTarget[]): Promise<boolean[]>;
@@ -192,6 +204,37 @@ export interface AttentionAuthority {
    * (`acceptedInferWorkUrl`); the destination checks access again when it is opened.
    */
   open(subject: GatekeeperSubject, target: AttentionTarget): Promise<{url: string} | null>;
+}
+
+/** One item of attention the authority itself says is waiting for a person (`requested`). */
+export type RequestedAttention = Pick<AttentionItem, "sourceEventId" | "reason" | "target" | "createdAt"> & {v: 3};
+
+const RequestedAttentionSchema = z.object({
+  v: z.literal(3),
+  sourceEventId: z.string().regex(UUID),
+  reason: z.literal("gate_approval_requested"),
+  target: eventTargetSchema(["project/gate-record"] as const),
+  createdAt: z.iso.datetime(),
+}).strict();
+
+/**
+ * The items `requested` answered for `recipient`, as unread v3 attention items keyed like a raised
+ * one (attentionItemKey), so a Gadget raising the same request yields the same item. Only what
+ * the contract spells is taken: anything else in the answer throws, as nothing is shown on a guess.
+ */
+export function requestedAttentionItems(recipient: GatekeeperSubject, answer: unknown): AttentionItem[] {
+  let parsed = z.array(RequestedAttentionSchema).safeParse(answer);
+  if (!parsed.success) throw new Error("The attention authority answered unreadable requested attention.");
+  return parsed.data.map(r => ({
+    v: 3,
+    itemKey: attentionItemKey(recipient, r),
+    recipient,
+    sourceEventId: r.sourceEventId,
+    reason: r.reason,
+    target: r.target,
+    personal: "unread",
+    createdAt: r.createdAt,
+  }));
 }
 
 /** The longest label shown for an attention item; a longer one is cut. */

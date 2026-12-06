@@ -67,6 +67,8 @@ let tokens = new Map<string, Who>();
 let refreshes = new Map<string, Who>();
 /** People whose InferOps grant was revoked since connecting. */
 let grantRevoked = new Set<Who>();
+/** The event of the one open approval request InferOps lists for the owner, if any (FAC-409 round 1). */
+let approvalRequestEvent: string | null = null;
 let malformedNextReview = false;
 let recordedDecision: unknown = null;
 const committedReviews = new Map<string, unknown>();
@@ -187,8 +189,16 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     return allowed ? Response.json({ record: { gateId: "00000000-0000-4000-8000-00000000a272", gateName: "Owner sign-off",
       kind: "approval", projectId: PROJECT, issueId: ISSUE, status: "waiting", failure: "Needs approval",
       approvalRequestedAt: "2026-12-06T16:00:00.000Z", approvalRequestedBy: null, approvedAt: null, approvedBy: null,
-      approvedRole: null } })
+      approvedRole: null },
+      // FAC-409 round 1: InferOps decides who may give the approval; here, only the owner.
+      viewer: { mayApprove: who === "owner" } })
       : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  }
+  if (path === "/project/gate-approval-requests" && method === "GET") {
+    if (!allowed) return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
+    return Response.json({ requests: who === "owner" && approvalRequestEvent ? [{ recordId: GATE_RECORD,
+      gateId: "00000000-0000-4000-8000-00000000a272", gateName: "Owner sign-off", projectId: PROJECT, issueId: ISSUE,
+      requestedAt: "2026-12-06T16:00:00.000Z", eventId: approvalRequestEvent }] : [] });
   }
   if (path === `/invoices/${INVOICE}` && method === "GET") {
     return allowed ? Response.json({ id: INVOICE, invoiceNumber: "1042", customerName: "Acme" })
@@ -272,7 +282,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
 
 beforeEach(() => {
   mcpRevoked = false; mcpWrites = 0;
-  seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set();
+  seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set(); approvalRequestEvent = null;
   malformedNextReview = false; recordedDecision = null; committedReviews.clear();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
   usedKeys = new Map(); failNextReview = false; logoutFails = false; companyAnswer = null;
@@ -303,7 +313,7 @@ const hooks = () => env.TEST_HOOKS.getByName("hooks");
 type Outcome = { value?: any; error?: string };
 const call = (key: string, method: string, ...args: unknown[]) =>
   hooks().call(key, method, ...args) as unknown as Promise<Outcome>;
-const attention = (method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open", ...args: unknown[]) =>
+const attention = (method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested", ...args: unknown[]) =>
   hooks().attention(method, ...args) as unknown as Promise<any>;
 
 let counter = 0;
@@ -1551,6 +1561,35 @@ describe("gate approval requests (FAC-409)", () => {
       grantRevoked.add("owner");
       expect(await attention("visible", ownerS, [gate])).toEqual([false]);
       expect(await attention("open", ownerS, gate)).toBeNull();
+    });
+
+    it("eligible: the gate's approvers as InferOps says, whatever permission the intent names (round 1)", async () => {
+      const ownerS = (await hooks().subjectOf((await connect("owner")).label))!;
+      const observerS = (await hooks().subjectOf((await connect("observer")).label))!;
+      const id = nextEventId();
+      // A permission both hold (location:read): still only the owner, who may approve.
+      const readOnly = { ...intent(id), audience: { ...intent(id).audience, permission: "location:read" } };
+      expect(await attention("eligible", readOnly, [ownerS, observerS])).toEqual([ownerS]);
+      // A permission neither holds here: the owner may approve, so is still told.
+      expect(await attention("eligible", intent(id), [ownerS, observerS])).toEqual([ownerS]);
+      // Another reason keeps its own rule: the permission it names, and seeing the target.
+      const other = { ...readOnly, reason: "review_reply_drafted" };
+      expect(await attention("eligible", other, [ownerS, observerS])).toEqual([ownerS, observerS]);
+    });
+
+    it("requested: the open approval requests a person may give, from each of their workspaces", async () => {
+      const ownerS = (await hooks().subjectOf((await connect("owner")).label))!;
+      const observerS = (await hooks().subjectOf((await connect("observer")).label))!;
+      expect(await attention("requested", ownerS)).toEqual([]);
+      const id = nextEventId();
+      approvalRequestEvent = id;
+      expect(await attention("requested", ownerS)).toEqual([{ v: 3, sourceEventId: id,
+        reason: "gate_approval_requested", target: gate, createdAt: "2026-12-06T16:00:00.000Z" }]);
+      expect(await attention("requested", observerS)).toEqual([]);
+      const stranger = { issuer: "https://elsewhere.test", subject: "nobody" };
+      expect(await attention("requested", stranger)).toEqual([]);
+      grantRevoked.add("owner");
+      expect(await attention("requested", ownerS)).toEqual([]);
     });
   });
 });

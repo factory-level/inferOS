@@ -226,7 +226,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   }
 
   /** The attention authority, as the Workshop's ATTENTION_AUTHORITY binding reaches it. */
-  async attention(method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open",
+  async attention(method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested",
       ...args: unknown[]): Promise<unknown> {
     const authority = new InferLabAttentionAuthority(this.ctx as unknown as ExecutionContext, this.env);
     try {

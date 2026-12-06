@@ -983,6 +983,14 @@ function businessEventOf(body: unknown): BusinessEvent {
 
 /** A target: v1's carries `v: 1`; v2's and v3's (FAC-408, FAC-409) have none. */
 type AttentionTarget = { v?: 1; tenantId: string; kind: string; id: string };
+/** An approval request InferOps says is waiting for a person (FAC-409 round 1). */
+type RequestedAttention = {
+  v: 3;
+  sourceEventId: string;
+  reason: "gate_approval_requested";
+  target: { tenantId: string; kind: "project/gate-record"; id: string };
+  createdAt: string;
+};
 type AttentionIntent = {
   target: AttentionTarget;
   audience: { kind: "permission-holders"; workspaceId: string; permission: string };
@@ -1230,10 +1238,68 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
     const verdicts = await Promise.all(candidates.map(async candidate => {
       const account = await this.#account(candidate);
       if (!account) return false;
+      // Who an approval request is for is the gate's own rule, which InferOps decides for each
+      // person (FAC-409 round 1): never the permission the intent names, which its raiser chose.
+      if (intent.reason === "gate_approval_requested") return this.#mayApprove(account, intent.target, workspaceId);
       if (!await account.holds(intent.audience.permission, workspaceId)) return false;
       return this.#sees(account, intent.target, workspaceId);
     }));
     return candidates.filter((_, i) => verdicts[i]);
+  }
+
+  /**
+   * Whether this person may give the approval `target` (a gate record) waits for, as InferOps'
+   * `gate.record` answers it with their own token in `workspaceId`: false when they can't see the
+   * record (403/404) or it isn't a gate record; throws on an answer it can't read.
+   */
+  async #mayApprove(account: DurableObjectStub<OperationsAccount>, target: AttentionTarget, workspaceId: string): Promise<boolean> {
+    if (target.kind !== "project/gate-record") return false;
+    const path = recordPath(target, configOrThrow(this.env).tenantId);
+    if (!path) return false;
+    const body = await account.readIfVisible(path, workspaceId);
+    if (body === null) return false;
+    const may = ((body as { viewer?: { mayApprove?: unknown } } | null)?.viewer)?.mayApprove;
+    if (typeof may !== "boolean") throw new Error("InferOps answered an unreadable gate record");
+    return may;
+  }
+
+  /**
+   * The approval requests waiting for `subject` now: in each of their workspaces, the gate records
+   * InferOps' `gate.approval_requests` says they may approve, read with their OWN connection, as
+   * v3 `gate_approval_requested` attention, each citing the event the request was published as.
+   * This is how a request reaches Home with no Gadget or hook (FAC-409 round 1): InferOps decides
+   * who it is for. Nothing without a connection; a workspace that refuses (403/404) adds nothing;
+   * an answer InferOps can't give, or can't be read, throws.
+   */
+  @skipRpcValidation()
+  async requested(subject: GatekeeperSubject): Promise<RequestedAttention[]> {
+    const account = await this.#account(subject);
+    if (!account) return [];
+    const config = configOrThrow(this.env);
+    const company = await account.company();
+    const found: RequestedAttention[] = [];
+    for (const w of company.workspaces) {
+      const body = await account.readIfVisible("/project/gate-approval-requests", w.id);
+      if (body === null) continue;
+      const requests = (body as { requests?: unknown } | null)?.requests;
+      if (!Array.isArray(requests)) throw new Error("InferOps answered unreadable approval requests");
+      for (const r of requests as Record<string, unknown>[]) {
+        const recordId = typeof r?.recordId === "string" ? r.recordId.toLowerCase() : "";
+        const eventId = typeof r?.eventId === "string" ? r.eventId.toLowerCase() : "";
+        const at = typeof r?.requestedAt === "string" ? new Date(r.requestedAt) : new Date(NaN);
+        if (!UUID.test(recordId) || !UUID.test(eventId) || Number.isNaN(at.getTime())) {
+          throw new Error("InferOps answered unreadable approval requests");
+        }
+        found.push({
+          v: 3,
+          sourceEventId: eventId,
+          reason: "gate_approval_requested",
+          target: { tenantId: config.tenantId, kind: "project/gate-record", id: recordId },
+          createdAt: at.toISOString(),
+        });
+      }
+    }
+    return found;
   }
 
   @skipRpcValidation()

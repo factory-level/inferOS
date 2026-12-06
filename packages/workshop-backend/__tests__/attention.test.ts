@@ -9,7 +9,7 @@ import { makeUserStorage } from "../src/storage-schema/user-storage.js";
 import { OVERSEER_STORAGE_VERSION } from "../src/storage-schema/overseer-migrations.js";
 import { subjectAccountName } from "../src/account-subject.js";
 import { ATTENTION_LABEL_CASES } from "./attention-label-cases.js";
-import { ATTENTION_BINDING_NAME, MAX_ATTENTION_LABEL, acceptedInferWorkUrl, accountSubject, attentionItemKey,
+import { ATTENTION_BINDING_NAME, MAX_ATTENTION_LABEL, acceptedInferWorkUrl, accountSubject, attentionItemKey, requestedAttentionItems,
   cleanAttentionLabel, inferWorkOriginsFrom, parseAttentionIntent, type AttentionAuthority } from "../src/attention.js";
 import type { AttentionIntent } from "../src/attention-binding";
 // The InferLab contract fixtures, pinned from inferops (scripts/inferlab-contracts).
@@ -636,5 +636,35 @@ describe("labels and opening (FAC-238)", () => {
   it("shows a label only when something visible is left: controls, whitespace and format characters out", () => {
     for (const [input, visible] of ATTENTION_LABEL_CASES)
       expect(cleanAttentionLabel(input), JSON.stringify(input)).toBe(visible === "" ? null : visible);
+  });
+});
+
+describe("attention InferLab says is waiting (FAC-409 round 1)", () => {
+  const recipient = {issuer: "https://auth.example.test", subject: "00000000-0000-4000-8000-000000000103"};
+  const request = {
+    v: 3, sourceEventId: "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a05", reason: "gate_approval_requested",
+    target: {tenantId: "00000000-0000-4000-8000-000000000001", kind: "project/gate-record", id: "00000000-0000-4000-8000-0000000005f1"},
+    createdAt: "2026-12-06T16:00:00.000Z",
+  };
+
+  it("becomes an unread v3 item keyed as a raise of the same event would be", () => {
+    expect(requestedAttentionItems(recipient, [request])).toEqual([{
+      v: 3, itemKey: attentionItemKey(recipient, request), recipient, sourceEventId: request.sourceEventId,
+      reason: "gate_approval_requested", target: request.target, personal: "unread", createdAt: request.createdAt,
+    }]);
+    expect(requestedAttentionItems(recipient, [])).toEqual([]);
+  });
+
+  it("refuses anything the contract doesn't spell: another reason or kind, an extra key, a bad id", () => {
+    for (const bad of [
+      {...request, reason: "review_requested"},
+      {...request, target: {...request.target, kind: "project/location"}},
+      {...request, url: "https://evil.test"},
+      {...request, sourceEventId: "not-an-id"},
+      {...request, v: 2},
+    ]) {
+      expect(() => requestedAttentionItems(recipient, [bad])).toThrow(/unreadable requested attention/);
+    }
+    expect(() => requestedAttentionItems(recipient, {requests: []})).toThrow(/unreadable/);
   });
 });
