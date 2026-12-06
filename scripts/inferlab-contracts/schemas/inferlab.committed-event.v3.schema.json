@@ -1,0 +1,211 @@
+{
+  "$id": "https://contracts.inferlab.dev/inferlab.committed-event.v3.schema.json",
+  "title": "inferlab.committed-event v3",
+  "description": "A committed business change, with the approval request and the drafted review reply (FAC-409). Owner: domain/ts/project.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "number",
+      "const": 3
+    },
+    "eventId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "project.location.review_requested",
+        "project.project.created",
+        "project.work_item.created",
+        "project.work_item.state_changed",
+        "project.gate.passed",
+        "project.gate.failed",
+        "invoice.invoice.paid",
+        "invoice.invoice.overdue",
+        "crm.deal.stage_changed",
+        "crm.lead.proposed",
+        "project.gate.approval_requested",
+        "review.reply.drafted"
+      ]
+    },
+    "dataVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+    },
+    "tenantId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+    },
+    "workspaceId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+    },
+    "resource": {
+      "type": "object",
+      "properties": {
+        "tenantId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "project/project",
+            "project/location",
+            "project/issue",
+            "project/gate-record",
+            "invoice/invoice",
+            "crm/deal",
+            "crm/proposal",
+            "review/reply-draft"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+        }
+      },
+      "required": [
+        "tenantId",
+        "kind",
+        "id"
+      ]
+    },
+    "resourceRevision": {
+      "type": "string",
+      "pattern": "^\\d+$"
+    },
+    "actor": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "user"
+            },
+            "subject": {
+              "type": "object",
+              "properties": {
+                "issuer": {
+                  "type": "string",
+                  "maxLength": 255,
+                  "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
+                },
+                "subject": {
+                  "type": "string",
+                  "pattern": "^[\\x21-\\x7e]{1,255}$"
+                }
+              },
+              "required": [
+                "issuer",
+                "subject"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "subject"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "service_account"
+            },
+            "subject": {
+              "type": "object",
+              "properties": {
+                "issuer": {
+                  "type": "string",
+                  "maxLength": 255,
+                  "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
+                },
+                "subject": {
+                  "type": "string",
+                  "pattern": "^[\\x21-\\x7e]{1,255}$"
+                }
+              },
+              "required": [
+                "issuer",
+                "subject"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "subject"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "system"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "causationKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,128}$"
+    },
+    "data": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][A-Za-z0-9]{0,63}$"
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string",
+            "maxLength": 256
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "v",
+    "eventId",
+    "type",
+    "dataVersion",
+    "occurredAt",
+    "tenantId",
+    "workspaceId",
+    "resource",
+    "resourceRevision",
+    "actor",
+    "causationKey",
+    "data"
+  ]
+}

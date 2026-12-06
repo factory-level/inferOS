@@ -138,3 +138,15 @@ it("counts unread, undismissed items on the sidebar badge", async () => {
   await render(() => <AttentionSummary collapsed={false} />);
   expect(container.querySelector("[aria-label='2 items need your attention']")).not.toBeNull();
 });
+
+it("names a gate approval request in plain words (attention v3, FAC-409)", async () => {
+  const gate: AttentionItem = {
+    ...item("g", "unread"), v: 3, reason: "gate_approval_requested",
+    target: { tenantId: "00000000-0000-4000-8000-000000000c01", kind: "project/gate-record", id: "rec-g" },
+  };
+  getAttentionItems.mockResolvedValue([gate]);
+  await render(() => <AttentionList />);
+  const [row] = rows();
+  expect(row?.textContent).toContain("Label g");
+  expect(row?.textContent).toContain("Approval requested");
+});

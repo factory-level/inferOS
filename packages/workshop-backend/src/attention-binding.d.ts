@@ -14,24 +14,68 @@ export interface AttentionTargetRef {
   id: string;
 }
 
+/** Who is asked: holders of `permission` in an InferLab workspace, never named people. */
+export interface AttentionAudience {
+  kind: "permission-holders";
+  /** The InferLab workspace whose permission holders are asked. */
+  workspaceId: string;
+  /** A permission such as `location:write`. */
+  permission: string;
+}
+
 /**
- * An `inferlab.attention-intent` v1. It names who should look by a rule, holders of `permission`
- * in an InferLab workspace, and never by name: there is no field for a recipient, a URL or text,
- * and an intent carrying one is refused.
+ * The record a v2 or v3 intent is about: the resource its committed event names, with no version
+ * of its own. v3 adds `review/reply-draft`.
  */
-export interface AttentionIntent {
+export interface AttentionEventTargetRef {
+  /** The company the record belongs to. */
+  tenantId: string;
+  kind: "project/project" | "project/location" | "project/issue" | "project/gate-record" | "invoice/invoice"
+    | "crm/deal" | "crm/proposal" | "review/reply-draft";
+  id: string;
+}
+
+/**
+ * An `inferlab.attention-intent` v1, v2 or v3. It names who should look by a rule, holders of
+ * `permission` in an InferLab workspace, and never by name: there is no field for a recipient, a
+ * URL or text, and an intent carrying one is refused. Each version takes only its own reasons and
+ * target kinds:
+ *
+ * - v1: `review_requested`, about a v1 resource ref (`v: 1` on the target).
+ * - v2 (FAC-408): also `project_created`, `work_item_changed`, `invoice_paid`, `invoice_overdue`,
+ *   `deal_stage_changed` and `lead_proposed`, about the record its event names.
+ * - v3 (FAC-409): also `review_reply_drafted` and `gate_approval_requested`. A gate approval
+ *   request's target is the gate record (`project/gate-record`); ask the gate's approvers by its
+ *   permission, such as `gate:approve`. Seeing the item is not approving: the approval is InferLab's.
+ */
+export type AttentionIntent = AttentionIntentV1 | AttentionIntentV2 | AttentionIntentV3;
+
+export interface AttentionIntentV1 {
   v: 1;
   /** The committed event this is about (`inferlab.committed-event` eventId). */
   sourceEventId: string;
   reason: "review_requested";
   target: AttentionTargetRef;
-  audience: {
-    kind: "permission-holders";
-    /** The InferLab workspace whose permission holders are asked. */
-    workspaceId: string;
-    /** A permission such as `location:write`. */
-    permission: string;
-  };
+  audience: AttentionAudience;
+}
+
+export interface AttentionIntentV2 {
+  v: 2;
+  /** The committed event this is about (`inferlab.committed-event` eventId). */
+  sourceEventId: string;
+  reason: "review_requested" | "project_created" | "work_item_changed" | "invoice_paid" | "invoice_overdue"
+    | "deal_stage_changed" | "lead_proposed";
+  target: AttentionEventTargetRef & {kind: Exclude<AttentionEventTargetRef["kind"], "review/reply-draft">};
+  audience: AttentionAudience;
+}
+
+export interface AttentionIntentV3 {
+  v: 3;
+  /** The committed event this is about (`inferlab.committed-event` eventId). */
+  sourceEventId: string;
+  reason: AttentionIntentV2["reason"] | "review_reply_drafted" | "gate_approval_requested";
+  target: AttentionEventTargetRef;
+  audience: AttentionAudience;
 }
 
 /** The `env.ATTENTION` binding. */

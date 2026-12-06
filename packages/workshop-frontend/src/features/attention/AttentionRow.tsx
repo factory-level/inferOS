@@ -6,8 +6,17 @@ import { formatRelativeTime } from "../../utils/formatRelativeTime";
 /** What the row knows about its label: still loading, the record's name, or no longer available. */
 export type AttentionLabel = { status: "loading" } | { status: "named"; label: string } | { status: "gone" };
 
-const REASONS: Record<AttentionItem["reason"], string> = {
+/** Each reason in plain words (attention v1 to v3). A new reason must add its words here. */
+export const REASONS: Record<AttentionItem["reason"], string> = {
   review_requested: "Review requested",
+  project_created: "Project created",
+  work_item_changed: "Work item changed",
+  invoice_paid: "Invoice paid",
+  invoice_overdue: "Invoice overdue",
+  deal_stage_changed: "Deal moved stage",
+  lead_proposed: "Lead proposed",
+  review_reply_drafted: "Review reply drafted",
+  gate_approval_requested: "Approval requested",
 };
 
 const KindIcon = ({ kind }: { kind: AttentionItem["target"]["kind"] }) => {

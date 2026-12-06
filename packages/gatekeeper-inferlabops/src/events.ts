@@ -97,7 +97,16 @@ export const BUSINESS_EVENT_KINDS = {
   "crm.deal.stage_changed": "crm/deal",
   "crm.lead.proposed": "crm/proposal",
 } as const;
-export type BusinessEventType = keyof typeof BUSINESS_EVENT_KINDS;
+
+/**
+ * The types `inferlab.committed-event` v3 adds that InferOps delivers (FAC-409), with their kinds. A
+ * v2 type still arrives as v2; only these arrive as v3. v3's `review.reply.drafted` isn't here:
+ * InferOps publishes it from FAC-406, and until then it is a contract seam with no delivery.
+ */
+export const BUSINESS_EVENT_KINDS_V3 = {
+  "project.gate.approval_requested": "project/gate-record",
+} as const;
+export type BusinessEventType = keyof typeof BUSINESS_EVENT_KINDS | keyof typeof BUSINESS_EVENT_KINDS_V3;
 
 /**
  * What a Project hook may subscribe to: the review request, and the business types about a Project.
@@ -111,6 +120,7 @@ export type BusinessEventType = keyof typeof BUSINESS_EVENT_KINDS;
 export const PROJECT_HOOK_TYPES: readonly (ProjectEventType | ProjectBusinessEventType)[] = [
   ...EVENT_TYPES, "project.project.created", "project.work_item.created", "project.work_item.state_changed",
   "project.gate.passed", "project.gate.failed", "invoice.invoice.paid", "invoice.invoice.overdue",
+  "project.gate.approval_requested",
 ];
 
 /** v2's `data`: flat camelCase keys, each a short string, a number, a boolean or null. */
@@ -175,11 +185,26 @@ export function isEventData(value: unknown): value is EventData {
  * its type is about.
  */
 export function isCommittedEventV2(value: unknown): boolean {
+  return isBusinessEventOf(value, 2, BUSINESS_EVENT_KINDS);
+}
+
+/**
+ * Whether `value` is an `inferlab.committed-event` v3 of a type only v3 has (FAC-409), as
+ * {@link isCommittedEventV2} checks v2. A v2 type sent as v3 is refused: InferOps sends it as v2.
+ */
+export function isCommittedEventV3(value: unknown): boolean {
+  return isBusinessEventOf(value, 3, BUSINESS_EVENT_KINDS_V3);
+}
+
+/** Whether `value` is a business event InferOps delivers: a v2 type as v2, or a v3 type as v3. */
+export const isCommittedBusinessEvent = (value: unknown): boolean =>
+  isCommittedEventV2(value) || isCommittedEventV3(value);
+
+function isBusinessEventOf(value: unknown, v: 2 | 3, kinds: Readonly<Record<string, string>>): boolean {
   if (!isObject(value)) return false;
   const r = value.resource;
-  const kind = typeof value.type === "string" && Object.hasOwn(BUSINESS_EVENT_KINDS, value.type)
-    ? BUSINESS_EVENT_KINDS[value.type as BusinessEventType] : undefined;
-  return value.v === 2
+  const kind = typeof value.type === "string" && Object.hasOwn(kinds, value.type) ? kinds[value.type] : undefined;
+  return value.v === v
     && matches(value.eventId, UUID)
     && kind !== undefined
     && Number.isSafeInteger(value.dataVersion) && (value.dataVersion as number) >= 1
@@ -208,7 +233,7 @@ export type LocationEvent = {
   revision: string;
 };
 
-/** An accepted business change (v2) as the driver keeps it: ids, states and dates, never names. */
+/** An accepted business change (v2 or v3) as the driver keeps it: ids, states and dates, never names. */
 export type BusinessEvent = {
   eventId: string;
   type: BusinessEventType;
@@ -286,10 +311,10 @@ export async function verifySignature(secret: string, header: string | null, bod
 export function parseEnvelope(value: unknown, expected: {
   key: string; issuer: string; tenantId: string; workspaceId: string; deliveryId: string | null;
 }): StoredEvent | { refused: "schema" | "scope" } {
-  const business = isObject(value) && isObject(value.event) && value.event.v === 2;
+  const business = isObject(value) && isObject(value.event) && (value.event.v === 2 || value.event.v === 3);
   if (!isObject(value) || value.v !== 1 || typeof value.issuer !== "string" || typeof value.destination !== "string"
       || !matches(value.tenantId, UUID) || !matches(value.workspaceId, UUID)
-      || !(business ? isCommittedEventV2(value.event) : isCommittedEvent(value.event))) {
+      || !(business ? isCommittedBusinessEvent(value.event) : isCommittedEvent(value.event))) {
     return { refused: "schema" };
   }
   const event = value.event as Record<string, unknown> & { resource: Record<string, unknown> };
@@ -425,6 +450,7 @@ const TYPE_WORDS: Record<ProjectEventType | ProjectBusinessEventType, string> = 
   "project.gate.failed": "a gate fails",
   "invoice.invoice.paid": "an invoice of the Project is paid",
   "invoice.invoice.overdue": "an invoice of the Project becomes overdue",
+  "project.gate.approval_requested": "an approval is asked for on a gate",
 };
 
 /** How the Workshop asks the user to approve a hook: by ids and types only, as descriptions are public. */

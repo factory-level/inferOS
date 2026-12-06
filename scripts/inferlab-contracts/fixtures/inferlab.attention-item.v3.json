@@ -1,0 +1,129 @@
+{
+  "valid": [
+    {
+      "name": "unread-gate-approval",
+      "value": {
+        "v": 3,
+        "itemKey": "subject~http%3A%2F%2Flocalhost%3A8080~00000000-0000-4000-8000-000000000101|6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03|gate_approval_requested",
+        "recipient": {
+          "issuer": "http://localhost:8080",
+          "subject": "00000000-0000-4000-8000-000000000101"
+        },
+        "sourceEventId": "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03",
+        "reason": "gate_approval_requested",
+        "target": {
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "project/gate-record",
+          "id": "00000000-0000-4000-8000-0000000005f1"
+        },
+        "personal": "unread",
+        "createdAt": "2026-12-06T13:00:00Z"
+      }
+    },
+    {
+      "name": "unread-overdue",
+      "value": {
+        "v": 3,
+        "itemKey": "subject~http%3A%2F%2Flocalhost%3A8080~00000000-0000-4000-8000-000000000101|6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03|invoice_overdue",
+        "recipient": {
+          "issuer": "http://localhost:8080",
+          "subject": "00000000-0000-4000-8000-000000000101"
+        },
+        "sourceEventId": "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03",
+        "reason": "invoice_overdue",
+        "target": {
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "invoice/invoice",
+          "id": "00000000-0000-4000-8000-0000000004e1"
+        },
+        "personal": "unread",
+        "createdAt": "2026-12-06T13:00:00Z"
+      }
+    },
+    {
+      "name": "dismissed-lead",
+      "value": {
+        "v": 3,
+        "itemKey": "subject~http%3A%2F%2Flocalhost%3A8080~00000000-0000-4000-8000-000000000101|6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03|lead_proposed",
+        "recipient": {
+          "issuer": "http://localhost:8080",
+          "subject": "00000000-0000-4000-8000-000000000101"
+        },
+        "sourceEventId": "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03",
+        "reason": "lead_proposed",
+        "target": {
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "crm/proposal",
+          "id": "00000000-0000-4000-8000-0000000005f1"
+        },
+        "personal": "dismissed",
+        "createdAt": "2026-12-06T13:00:00Z"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "v2-shape",
+      "why": "a v3 item says v 3",
+      "value": {
+        "v": 2,
+        "itemKey": "subject~http%3A%2F%2Flocalhost%3A8080~00000000-0000-4000-8000-000000000101|6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03|invoice_overdue",
+        "recipient": {
+          "issuer": "http://localhost:8080",
+          "subject": "00000000-0000-4000-8000-000000000101"
+        },
+        "sourceEventId": "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03",
+        "reason": "invoice_overdue",
+        "target": {
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "invoice/invoice",
+          "id": "00000000-0000-4000-8000-0000000004e1"
+        },
+        "personal": "unread",
+        "createdAt": "2026-12-06T13:00:00Z"
+      }
+    },
+    {
+      "name": "unknown-state",
+      "why": "personal state is unread, read or dismissed",
+      "value": {
+        "v": 3,
+        "itemKey": "subject~http%3A%2F%2Flocalhost%3A8080~00000000-0000-4000-8000-000000000101|6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03|invoice_overdue",
+        "recipient": {
+          "issuer": "http://localhost:8080",
+          "subject": "00000000-0000-4000-8000-000000000101"
+        },
+        "sourceEventId": "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03",
+        "reason": "invoice_overdue",
+        "target": {
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "invoice/invoice",
+          "id": "00000000-0000-4000-8000-0000000004e1"
+        },
+        "personal": "done",
+        "createdAt": "2026-12-06T13:00:00Z"
+      }
+    },
+    {
+      "name": "empty-key",
+      "why": "an item has its dedupe key",
+      "value": {
+        "v": 3,
+        "itemKey": "",
+        "recipient": {
+          "issuer": "http://localhost:8080",
+          "subject": "00000000-0000-4000-8000-000000000101"
+        },
+        "sourceEventId": "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a03",
+        "reason": "invoice_overdue",
+        "target": {
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "invoice/invoice",
+          "id": "00000000-0000-4000-8000-0000000004e1"
+        },
+        "personal": "unread",
+        "createdAt": "2026-12-06T13:00:00Z"
+      }
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 //
 // The Gadget-facing half is `env.ATTENTION` (attention-binding.d.ts), minted by the overseer's
 // binding-loopback dispatch (startGatekeeperSession, target type "attention") for an accepted
-// gadget's own code only. Its one method takes an `inferlab.attention-intent` v1: a target
+// gadget's own code only. Its one method takes an `inferlab.attention-intent` v1, v2 or v3: a target
 // *reference* and an audience *rule*, never a URL, recipient list or preview. The host:
 //
 //   1. parses the intent strictly (an extra key, such as `recipients`, `url` or `preview`, is
@@ -15,7 +15,7 @@
 //   3. offers the authority this workspace's own members (owner and build collaborators, by their
 //      stable subjects), and keeps only those it says are in the audience and can see the target
 //      now;
-//   4. hands each recipient's User DO one `inferlab.attention-item` v1, keyed by the contract's
+//   4. hands each recipient's User DO one `inferlab.attention-item` of the intent's version, keyed by the contract's
 //      attentionItemKey (recipient, source event, reason), so every Gadget observing the same
 //      event yields one item per person and a repeated raise changes nothing.
 //
@@ -44,26 +44,69 @@ export const ATTENTION_BINDING_NAME = "ATTENTION";
 /** The reasons attention may be asked for (`inferlab.attention-intent` v1). */
 export const ATTENTION_REASONS = ["review_requested"] as const;
 
+/** The reasons v2 takes (inferops `ATTENTION_REASONS_V2`, FAC-408). */
+export const ATTENTION_REASONS_V2 = [...ATTENTION_REASONS, "project_created", "work_item_changed", "invoice_paid",
+  "invoice_overdue", "deal_stage_changed", "lead_proposed"] as const;
+
+/** The reasons v3 takes (inferops `ATTENTION_REASONS_V3`, FAC-409): every v2 reason and two more. */
+export const ATTENTION_REASONS_V3 = [...ATTENTION_REASONS_V2, "review_reply_drafted", "gate_approval_requested"] as const;
+
+/** The record kinds a v2 event names (inferops `EVENT_RESOURCE_KINDS`). */
+const EVENT_RESOURCE_KINDS_V2 = ["project/project", "project/location", "project/issue", "project/gate-record",
+  "invoice/invoice", "crm/deal", "crm/proposal"] as const;
+
+/** The record kinds a v3 event names (inferops `EVENT_RESOURCE_KINDS_V3`). */
+const EVENT_RESOURCE_KINDS_V3 = [...EVENT_RESOURCE_KINDS_V2, "review/reply-draft"] as const;
+
+const RESOURCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
 const TargetSchema = z.object({
   v: z.literal(1),
   tenantId: z.string().regex(UUID),
   kind: z.enum(["project/project", "project/location", "knowledge/page", "inferos/gadget", "inferos/blueprint"]),
-  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
+  id: z.string().regex(RESOURCE_ID),
+}).strict();
+
+/** A v2 or v3 target: the record its event names, with no version key of its own. */
+const eventTargetSchema = <K extends readonly [string, ...string[]]>(kinds: K) => z.object({
+  tenantId: z.string().regex(UUID),
+  kind: z.enum(kinds),
+  id: z.string().regex(RESOURCE_ID),
+}).strict();
+
+const AudienceSchema = z.object({
+  kind: z.literal("permission-holders"),
+  workspaceId: z.string().regex(UUID),
+  permission: z.string().regex(/^[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*$/),
 }).strict();
 
 // Strict at every level: the contract has no field for recipients, URLs or text, and a key it
 // doesn't name is refused rather than silently dropped, so a Gadget can't believe it sent one.
-const IntentSchema = z.object({
-  v: z.literal(1),
-  sourceEventId: z.string().regex(UUID),
-  reason: z.enum(ATTENTION_REASONS),
-  target: TargetSchema,
-  audience: z.object({
-    kind: z.literal("permission-holders"),
-    workspaceId: z.string().regex(UUID),
-    permission: z.string().regex(/^[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*$/),
+// Each version takes only its own reasons and target kinds: a v1 or v2 intent with a v3 reason is
+// refused, as InferOps' own schemas refuse it.
+const IntentSchema = z.discriminatedUnion("v", [
+  z.object({
+    v: z.literal(1),
+    sourceEventId: z.string().regex(UUID),
+    reason: z.enum(ATTENTION_REASONS),
+    target: TargetSchema,
+    audience: AudienceSchema,
   }).strict(),
-}).strict();
+  z.object({
+    v: z.literal(2),
+    sourceEventId: z.string().regex(UUID),
+    reason: z.enum(ATTENTION_REASONS_V2),
+    target: eventTargetSchema(EVENT_RESOURCE_KINDS_V2),
+    audience: AudienceSchema,
+  }).strict(),
+  z.object({
+    v: z.literal(3),
+    sourceEventId: z.string().regex(UUID),
+    reason: z.enum(ATTENTION_REASONS_V3),
+    target: eventTargetSchema(EVENT_RESOURCE_KINDS_V3),
+    audience: AudienceSchema,
+  }).strict(),
+]);
 
 /** Parse an attention intent, refusing anything the contract doesn't spell, extra keys included. */
 export function parseAttentionIntent(value: unknown): AttentionIntent {
@@ -116,8 +159,10 @@ export interface AttentionAuthority {
    * Whether `intent` is about a real committed InferLab event. **Every authority must implement
    * this strictly**: true only when a committed event (`inferlab.committed-event`) with eventId
    * `intent.sourceEventId` exists in this deployment's company, its `resource` is `intent.target`
-   * (the same tenant, kind and id), its `type` is the event the reason names (`review_requested`:
-   * `project.location.review_requested`), and its `workspaceId` is `intent.audience.workspaceId`.
+   * (the same tenant, kind and id), its `type` is one the reason names (inferops
+   * `ATTENTION_REASON_EVENTS_V3`: `review_requested` is `project.location.review_requested`,
+   * `gate_approval_requested` is `project.gate.approval_requested`, and so on), and its
+   * `workspaceId` is `intent.audience.workspaceId`.
    * False when there is no such event or anything differs; throw when it can't tell. Read with
    * `workspace.owner`'s own InferLab rights, the same as `approves`: a workspace can cite only an
    * event its owner may see.
@@ -260,7 +305,7 @@ export class AttentionImpl extends RpcTarget implements Attention {
     let results = await Promise.allSettled([...recipients].map(name => {
       let recipient = members.get(name)!;
       return this.host.deliverAttention(name, {
-        v: 1,
+        v: parsed.v,
         itemKey: attentionItemKey(recipient, parsed),
         recipient,
         sourceEventId: parsed.sourceEventId,

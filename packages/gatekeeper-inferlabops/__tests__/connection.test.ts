@@ -14,12 +14,13 @@ import {
 import { apiRequest, exchangeCode, logout, refreshGrant } from "../src/inferops-api.js";
 import {
   BUSINESS_EVENT_KINDS, CONTRACT_PATTERNS, MAX_EVENT_BYTES, PROJECT_HOOK_TYPES, TOLERANCE_SECONDS, isCommittedEvent,
-  isCommittedEventV2, parseEnvelope,
+  isCommittedEventV2, isCommittedEventV3, BUSINESS_EVENT_KINDS_V3, parseEnvelope,
 } from "../src/events.js";
 import committedEventSchema from "../../../scripts/inferlab-contracts/schemas/inferlab.committed-event.v1.schema.json";
 import committedEventFixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.committed-event.v1.json";
 import committedEventV2Schema from "../../../scripts/inferlab-contracts/schemas/inferlab.committed-event.v2.schema.json";
 import committedEventV2Fixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.committed-event.v2.json";
+import committedEventV3Fixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.committed-event.v3.json";
 import { ISSUER_PATTERN as SIGN_IN_ISSUER_PATTERN } from "../../gatekeeper-inferlab/src/config.js";
 
 // Vite's static `import.meta.glob` (the FAC-296 source guard), which this package's worker types don't declare.
@@ -47,6 +48,7 @@ const LOC2 = "00000000-0000-4000-8000-00000000a231";
 const ISSUE = "00000000-0000-4000-8000-00000000a241";
 const INVOICE = "00000000-0000-4000-8000-00000000a251";
 const DEAL = "00000000-0000-4000-8000-00000000a261";
+const GATE_RECORD = "00000000-0000-4000-8000-00000000a271";
 
 type Who = "owner" | "observer" | "nomember" | "other";
 const PRINCIPAL: Record<Who, string> = {
@@ -181,6 +183,13 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     return allowed ? Response.json({ id: ISSUE, identifier: "PROOF-12", title: "Wire the panel", projectId: PROJECT })
       : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
   }
+  if (path === `/project/gate-records/${GATE_RECORD}` && method === "GET") {
+    return allowed ? Response.json({ record: { gateId: "00000000-0000-4000-8000-00000000a272", gateName: "Owner sign-off",
+      kind: "approval", projectId: PROJECT, issueId: ISSUE, status: "waiting", failure: "Needs approval",
+      approvalRequestedAt: "2026-12-06T16:00:00.000Z", approvalRequestedBy: null, approvedAt: null, approvedBy: null,
+      approvedRole: null } })
+      : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  }
   if (path === `/invoices/${INVOICE}` && method === "GET") {
     return allowed ? Response.json({ id: INVOICE, invoiceNumber: "1042", customerName: "Acme" })
       : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
@@ -211,6 +220,11 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
   if (path === "/resources/resolve" && method === "GET") {
     resolveCalls.push({ who, address: query.get("address") ?? "" });
     if (resolveRefused) return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+    if (query.get("address") === `inferops://acme.operations/project/project/${PROJECT}`) {
+      return reads(who) && member && query.get("destination") === "page"
+        ? Response.json({ v: 1, href: `https://work.example.test/r/project/project/${PROJECT}` })
+        : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+    }
     const m = /^inferops:\/\/acme\.([a-z]+)\/project\/location\/([0-9a-f-]+)$/.exec(query.get("address") ?? "");
     const ok = m && query.get("destination") === "page" && (
       (m[1] === "operations" && m[2] === LOC && reads(who) && member) ||
@@ -1378,9 +1392,9 @@ describe("business events (FAC-408)", () => {
 
   it("D-13: a Project hook may subscribe to exactly these types; the CRM types are accepted but never hookable", () => {
     expect(PROJECT_HOOK_TYPES.toSorted()).toEqual([
-      "invoice.invoice.overdue", "invoice.invoice.paid", "project.gate.failed", "project.gate.passed",
-      "project.location.review_requested", "project.project.created", "project.work_item.created",
-      "project.work_item.state_changed",
+      "invoice.invoice.overdue", "invoice.invoice.paid", "project.gate.approval_requested", "project.gate.failed",
+      "project.gate.passed", "project.location.review_requested", "project.project.created",
+      "project.work_item.created", "project.work_item.state_changed",
     ]);
     expect(Object.keys(BUSINESS_EVENT_KINDS)).toContain("crm.deal.stage_changed");
     expect(Object.keys(BUSINESS_EVENT_KINDS)).toContain("crm.lead.proposed");
@@ -1451,6 +1465,92 @@ describe("business events (FAC-408)", () => {
         .toEqual(["PROOF-12 Wire the panel", "Invoice 1042", null]);
       grantRevoked.add("owner");
       expect(await attention("visible", ownerS, [issue, invoice])).toEqual([false, false]);
+    });
+  });
+});
+
+/** A gate approval request (FAC-409): the one type InferOps sends as committed-event v3. */
+const approvalRequested = (eventId: string, over: Record<string, unknown> = {}) => ({
+  ...eventV2(eventId, "project.gate.approval_requested", "project/gate-record", GATE_RECORD,
+    { gateId: "00000000-0000-4000-8000-00000000a272", kind: "approval", projectId: PROJECT, workItemId: ISSUE }),
+  v: 3, ...over,
+});
+
+describe("gate approval requests (FAC-409)", () => {
+  async function subscribed(types?: string[]) {
+    await hooks().resetHook();
+    const owner = await connect("owner");
+    const key = `ev-${++eventCounter}`;
+    await hooks().open(owner.label, ADDRESS, key);
+    const bound = await hooks().subscribe(key, types);
+    return { description: bound.description?.description, error: bound.error };
+  }
+
+  it("checks v3 against the pinned fixtures: only v3's own types, and a v2 type stays v2", () => {
+    expect(Object.keys(BUSINESS_EVENT_KINDS_V3)).toEqual(["project.gate.approval_requested"]);
+    let own = 0;
+    for (const { name, value } of committedEventV3Fixtures.valid) {
+      const v3Only = Object.hasOwn(BUSINESS_EVENT_KINDS_V3, (value as { type: string }).type);
+      if (v3Only) own++;
+      expect(isCommittedEventV3(value), name).toBe(v3Only);
+    }
+    expect(own).toBeGreaterThan(0);
+    for (const { name, value } of committedEventV3Fixtures.invalid) expect(isCommittedEventV3(value), name).toBe(false);
+    const id = nextEventId();
+    expect(isCommittedEventV3(approvalRequested(id))).toBe(true);
+    expect(isCommittedEventV2(approvalRequested(id))).toBe(false);
+    expect(isCommittedEventV3({ ...approvalRequested(id), v: 2 })).toBe(false);
+    expect(isCommittedEventV3({ ...stateChanged(id), v: 3 })).toBe(false);
+    expect(isCommittedEventV3(approvalRequested(id, { resource: { tenantId: COMPANY, kind: "project/issue", id: ISSUE } })))
+      .toBe(false);
+  });
+
+  it("a hook that asked for approval requests receives its Project's, and a v2 type sent as v3 is refused", async () => {
+    const bound = await subscribed(["project.gate.approval_requested"]);
+    expect(bound.description).toMatch(/an approval is asked for on a gate in this Project/);
+    expect(await hooks().enableHook()).toBeNull();
+    const id = nextEventId();
+    expect(await deliverV2(approvalRequested(id))).toBe(202);
+    expect(await deliverV2(approvalRequested(nextEventId(), { v: 2 }))).toBe(400);
+    expect(await deliverV2({ ...stateChanged(nextEventId()), v: 3 })).toBe(400);
+    await drain();
+    const received = (await hooks().readHook()).received as { eventId: string; type: string; resource: unknown }[];
+    expect(received.map(r => [r.eventId, r.type])).toEqual([[id, "project.gate.approval_requested"]]);
+    expect(received[0]!.resource).toEqual({ kind: "project/gate-record", id: GATE_RECORD });
+  });
+
+  describe("the attention authority on a gate record", () => {
+    const gate = { tenantId: COMPANY, kind: "project/gate-record", id: GATE_RECORD };
+    const intent = (sourceEventId: string, reason = "gate_approval_requested") => ({
+      v: 3, sourceEventId, reason, target: gate,
+      audience: { kind: "permission-holders", workspaceId: WS, permission: "gate:approve" },
+    });
+
+    it("verifyEvent: true only for the approval request on that record, never its outcome", async () => {
+      const owner = await connect("owner");
+      const ws = { workspaceId: "w", owner: (await hooks().subjectOf(owner.label))! };
+      const id = nextEventId();
+      busEvents.set(id, approvalRequested(id));
+      expect(await attention("verifyEvent", ws, intent(id))).toBe(true);
+      expect(await attention("verifyEvent", ws, intent(id, "review_reply_drafted"))).toBe(false);
+      const passed = nextEventId();
+      busEvents.set(passed, eventV2(passed, "project.gate.passed", "project/gate-record", GATE_RECORD,
+        { gateId: "00000000-0000-4000-8000-00000000a272", kind: "approval", projectId: PROJECT, workItemId: ISSUE }));
+      expect(await attention("verifyEvent", ws, intent(passed))).toBe(false);
+      expect(await attention("verifyEvent", ws, { ...intent(id), target: { ...gate, id: ISSUE } })).toBe(false);
+    });
+
+    it("sees, labels and opens it with the person's own rights: the gate's name, and its Project's page", async () => {
+      const owner = await connect("owner");
+      const ownerS = (await hooks().subjectOf(owner.label))!;
+      const draft = { tenantId: COMPANY, kind: "review/reply-draft", id: GATE_RECORD };
+      expect(await attention("visible", ownerS, [gate, draft])).toEqual([true, false]);
+      expect(await attention("describe", ownerS, [gate, draft])).toEqual(["Gate: Owner sign-off", null]);
+      expect(await attention("open", ownerS, gate))
+        .toEqual({ url: `https://work.example.test/r/project/project/${PROJECT}` });
+      grantRevoked.add("owner");
+      expect(await attention("visible", ownerS, [gate])).toEqual([false]);
+      expect(await attention("open", ownerS, gate)).toBeNull();
     });
   });
 });

@@ -15,6 +15,9 @@ import type { AttentionIntent } from "../src/attention-binding";
 // The InferLab contract fixtures, pinned from inferops (scripts/inferlab-contracts).
 import intentFixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-intent.v1.json";
 import itemFixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-item.v1.json";
+import intentV2Fixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-intent.v2.json";
+import intentV3Fixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-intent.v3.json";
+import itemV3Fixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.attention-item.v3.json";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -36,9 +39,17 @@ const INTENT: AttentionIntent = intentFixtures.valid[0]!.value as AttentionInten
 /** A committed InferLab event, as the fake authority knows it. */
 type FakeEvent = {tenantId: string; kind: string; id: string; type: string; workspaceId: string};
 const REVIEW_EVENT_TYPE = "project.location.review_requested";
+/** The event type each reason the tests raise may cite (inferops `ATTENTION_REASON_EVENTS_V3`). */
+const EVENT_TYPE_OF: Record<string, string> = {
+  review_requested: REVIEW_EVENT_TYPE,
+  gate_approval_requested: "project.gate.approval_requested",
+};
 const eventOf = (intent: AttentionIntent): FakeEvent => ({tenantId: intent.target.tenantId,
-  kind: intent.target.kind, id: intent.target.id, type: REVIEW_EVENT_TYPE,
+  kind: intent.target.kind, id: intent.target.id, type: EVENT_TYPE_OF[intent.reason] ?? "unknown",
   workspaceId: intent.audience.workspaceId});
+/** The contract's v3 gate approval request (FAC-409). */
+const GATE_INTENT = intentV3Fixtures.valid.find(f => f.value.reason === "gate_approval_requested")!
+  .value as AttentionIntent;
 const LATER_EVENT = "6f1c2a8e-4b1d-4c55-9a3e-2f6d8b1e0a02";
 
 /**
@@ -65,7 +76,7 @@ class FakeAuthority implements AttentionAuthority {
     let event = this.events.get(intent.sourceEventId);
     return event !== undefined && event.tenantId === intent.target.tenantId &&
       event.kind === intent.target.kind && event.id === intent.target.id &&
-      event.type === REVIEW_EVENT_TYPE && intent.reason === "review_requested" &&
+      event.type === EVENT_TYPE_OF[intent.reason] &&
       event.workspaceId === intent.audience.workspaceId;
   }
   async eligible(_intent: AttentionIntent, candidates: GatekeeperSubject[]) {
@@ -437,10 +448,66 @@ describe("the projection: private, current and durable", () => {
   });
 });
 
+/** The major `value` parses as, or undefined when it is refused. */
+const asMajor = (value: unknown) => {
+  try {
+    return parseAttentionIntent(value).v;
+  } catch {
+    return undefined;
+  }
+};
+
 describe("the strict intent parser", () => {
   it("accepts the contract's valid intents and refuses its invalid ones", () => {
     for (let {value} of intentFixtures.valid) expect(parseAttentionIntent(value)).toEqual(value);
     for (let {value} of intentFixtures.invalid) expect(() => parseAttentionIntent(value)).toThrow();
+  });
+
+  it("takes v2 and v3 as the contract spells them (FAC-408, FAC-409)", () => {
+    for (let [major, fixtures] of [[2, intentV2Fixtures], [3, intentV3Fixtures]] as const) {
+      for (let {name, value} of fixtures.valid) expect(parseAttentionIntent(value), name).toEqual(value);
+      // An invalid case of this major is refused. One written as another major is that major's to
+      // judge (v3's "v2-shape" is a well-formed v2 intent, which the host takes): never this one.
+      for (let {name, value} of fixtures.invalid) {
+        if ((value as {v?: unknown}).v === major) expect(() => parseAttentionIntent(value), name).toThrow();
+        else expect(asMajor(value), name).not.toBe(major);
+      }
+    }
+  });
+
+  it("takes each new reason and kind only in its own major", () => {
+    // A v3 reason or kind under v2, or a v1 ref's `v` on an event target, is refused.
+    expect(() => parseAttentionIntent({...GATE_INTENT, v: 2})).toThrow(/reason/);
+    let draft = intentV3Fixtures.valid.find(f => f.value.reason === "review_reply_drafted")!.value;
+    expect(() => parseAttentionIntent({...draft, v: 2})).toThrow();
+    expect(() => parseAttentionIntent({...GATE_INTENT, target: {...GATE_INTENT.target, v: 1}})).toThrow(/target/);
+    expect(() => parseAttentionIntent({...GATE_INTENT, v: 4})).toThrow();
+  });
+});
+
+describe("a gate approval request (FAC-409)", () => {
+  it("gives each approver who can see the gate record a v3 item, keyed as InferOps keys it", async () => {
+    let authority = new FakeAuthority();
+    authority.events.set(GATE_INTENT.sourceEventId, eventOf(GATE_INTENT));
+    let fixture = await setup(authority);
+    await raise(fixture, authority, GATE_INTENT);
+    let [item] = await read(fixture.owner, authority);
+    expect(item).toMatchObject({v: 3, reason: "gate_approval_requested", target: GATE_INTENT.target,
+      sourceEventId: GATE_INTENT.sourceEventId, personal: "unread"});
+    expect(Object.keys(item!).toSorted()).toEqual(
+      ["createdAt", "itemKey", "personal", "reason", "recipient", "sourceEventId", "target", "v"]);
+    for (let {value} of itemV3Fixtures.valid) {
+      expect(attentionItemKey(value.recipient, value as never)).toBe(value.itemKey);
+    }
+  });
+
+  it("is refused when its event is a gate outcome, not an approval request", async () => {
+    let authority = new FakeAuthority();
+    authority.events.set(GATE_INTENT.sourceEventId, {...eventOf(GATE_INTENT), type: "project.gate.passed"});
+    let fixture = await setup(authority);
+    expect(await refusal(raise(fixture, authority, GATE_INTENT)))
+      .toBe("Attention refused: no committed event matches that intent.");
+    expect(await stored(fixture.owner)).toEqual([]);
   });
 });
 
