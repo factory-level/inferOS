@@ -1,7 +1,7 @@
 {
   "$id": "https://contracts.inferlab.dev/inferlab.provider-workspace.v1.schema.json",
   "title": "inferlab.provider-workspace v1",
-  "description": "A provider workspace: ids, slugs, product. Owner: domain/ts/portal.",
+  "description": "A provider Space: ids, slugs, product. Owner: domain/ts/portal.",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {

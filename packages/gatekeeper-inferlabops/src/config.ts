@@ -10,7 +10,7 @@ import { type InferLabTarget, edgeSecretOf } from "@gadgets/gatekeeper-kit/infer
 
 /** The InferLab contract's issuer rule (`inferlab.stable-subject` v1), as gatekeeper-inferlab has it. */
 export const ISSUER_PATTERN =
-  /^(?:https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?|http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?)$/;
+  /^(?:https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?|http:\/\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?)$/;
 export const ISSUER_MAX_LENGTH = 255;
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);

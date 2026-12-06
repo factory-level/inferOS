@@ -1,0 +1,32 @@
+{
+  "$id": "https://contracts.inferlab.dev/inferlab.resolve-resource-input.v1.schema.json",
+  "title": "inferlab.resolve-resource-input v1",
+  "description": "resource.resolve input: an address, a destination and the address the reader came from. Owner: lib/ts/contracts.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "address": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "destination": {
+      "type": "string",
+      "enum": [
+        "page",
+        "embed",
+        "gadget",
+        "blueprint"
+      ]
+    },
+    "from": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    }
+  },
+  "required": [
+    "address",
+    "destination"
+  ]
+}

@@ -1,7 +1,7 @@
 {
   "$id": "https://contracts.inferlab.dev/inferlab.callback-destination.v1.schema.json",
   "title": "inferlab.callback-destination v1",
-  "description": "A configured callback target, bound to one workspace. Owner: domain/ts/dispatch.",
+  "description": "A configured callback target, bound to one Space. Owner: domain/ts/dispatch.",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {

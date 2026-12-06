@@ -14,7 +14,7 @@ import {
   ProjectEventHookController as RealEventController,
 } from "../src/worker.js";
 import type { StoredEvent } from "../src/events.js";
-import type { ProjectEvent } from "../src/types.js";
+import type { ProjectBusinessEvent, ProjectEvent } from "../src/types.js";
 import { subjectIndexName } from "../src/account.js";
 
 export { default } from "../src/worker.js";
@@ -250,15 +250,15 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   #hook: HookState = { received: [], observations: [], refuse: false, failures: 0, slowMs: 0 };
 
   /** Subscribe through `key`'s session, with its facet's ctx.restore() routed back here. */
-  async subscribe(key: string): Promise<{ description?: HookDescription; error?: string }> {
+  async subscribe(key: string, types?: string[]): Promise<{ description?: HookDescription; error?: string }> {
     const facet = this.ctx.facets.get<ProjectGatekeeper>(`gk-${key}`, () => { throw new Error("no facet"); });
     await (facet as unknown as HookFacet).testRestoreThrough(this.ctx.id.toString(), key);
     this.ctx.storage.kv.delete("hookController");
     using queue = new RpcStub(new FakeQueue({ observations: [], actions: [] }, this.ctx.storage));
-    using session = await facet.startSession(queue as never) as unknown as { subscribe(h: unknown): Promise<void> } & Disposable;
+    using session = await facet.startSession(queue as never) as unknown as { subscribe(h: unknown, t?: string[]): Promise<void> } & Disposable;
     using hook = new RpcStub(new RecordingHook(this.#hook));
     try {
-      await session.subscribe(hook);
+      await session.subscribe(hook, types);
       return { description: this.ctx.storage.kv.get<HookDescription>("hookDescription")! };
     } catch (error) {
       return { error: (error as Error).message };
@@ -321,8 +321,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
 /** What the test hook and its firings recorded. */
 type HookState = {
-  received: { eventId: string; type: string; workspaceId: string; location: string; locationProject: string;
-    revision: string; projectRead: string }[];
+  /** A review request carries `location` and `locationProject`; a business change `resource` and `data`. */
+  received: {
+    eventId: string; type: string; workspaceId: string; revision: string; projectRead: string;
+    location?: string; locationProject?: string;
+    resource?: { kind: string; id: string }; dataVersion?: number; data?: Record<string, string | number | boolean | null>;
+  }[];
   observations: { title: string; subresources?: string[] }[];
   /** Refuse every firing, as the Workshop does for a disabled or deleted hook. */
   refuse: boolean;
@@ -380,13 +384,20 @@ class RecordingHook extends RpcTarget {
     super();
   }
 
-  async receiveEvent(event: ProjectEvent): Promise<void> {
+  async receiveEvent(event: ProjectEvent | ProjectBusinessEvent): Promise<void> {
     if (this.state.slowMs > 0) await new Promise(resolve => setTimeout(resolve, this.state.slowMs));
     const project = await event.project.getProject();
-    this.state.received.push({
-      eventId: event.eventId, type: event.type, workspaceId: event.workspaceId, location: event.location.name,
-      locationProject: event.location.project.id, revision: event.revision, projectRead: project.key,
-    });
+    if ("location" in event) {
+      this.state.received.push({
+        eventId: event.eventId, type: event.type, workspaceId: event.workspaceId, location: event.location.name,
+        locationProject: event.location.project.id, revision: event.revision, projectRead: project.key,
+      });
+    } else {
+      this.state.received.push({
+        eventId: event.eventId, type: event.type, workspaceId: event.workspaceId, resource: event.resource,
+        revision: event.revision, dataVersion: event.dataVersion, data: event.data, projectRead: project.key,
+      });
+    }
   }
 }
 

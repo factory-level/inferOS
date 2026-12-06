@@ -6,9 +6,10 @@
 // - Ingress, in this order, each failure a refusal: the destination key names a configured
 //   destination (its own secret); the body is at most MAX_EVENT_BYTES; the `v1` signature over the
 //   RAW bytes and their timestamp matches, in constant time, within TOLERANCE_SECONDS; only then is
-//   the body parsed and checked against `inferlab.committed-event` v1 and FAC-234's envelope; and its
-//   scope is the destination's (this deployment's company, the destination's one workspace, this
-//   InferLab's issuer, this key).
+//   the body parsed and checked against FAC-234's envelope and the event inside it:
+//   `inferlab.committed-event` v1 for a Location's review request, v2 for a business change (FAC-408);
+//   and its scope is the destination's (this deployment's company, the destination's one workspace,
+//   this InferLab's issuer, this key).
 // - Acknowledged (202) once the deployment's one ProjectEventDriver has durably recorded it: a
 //   checkpoint row on the event id and one queued delivery per enabled hook that may watch it, in
 //   one transaction. Not when a hook has run: the kit's queue delivers from the driver's alarm and
@@ -16,9 +17,13 @@
 //   nothing, so a hook fires once.
 // - A hook's scope is its binding's (the Project facet's props), captured when it subscribed. The
 //   event's own tenant and workspace only select hooks whose binding already has them.
-// - At delivery the binding's facet re-reads the Location with the connected person's own token
+// - A hook receives only the types it subscribed to: the review request unless it asked for more.
+//   A business change reaches the hooks of its own Project only; one with no Project (a CRM deal or
+//   lead) is recorded and acknowledged, and no Project hook watches it.
+// - At delivery the binding's facet re-reads with the connected person's own token
 //   (`ProjectEventDeliveryImpl` in worker.ts): a Location they can't read now, or of another
-//   Project, is never delivered. A disabled or deleted hook gets no firing (the Workshop refuses
+//   Project, is never delivered; nor is a business change whose event they can't read now
+//   (`GET /dispatch/events/:id`) or whose Project they can't read. A disabled or deleted hook gets no firing (the Workshop refuses
 //   `startHook()`, and disabling drops its queued deliveries); disconnecting drops its hooks.
 
 import { DurableObject, WorkerEntrypoint, type RpcStub, type RpcTarget } from "cloudflare:workers";
@@ -31,7 +36,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import { VENDOR_ID } from "./account";
 import { ISSUER_PATTERN, ISSUER_MAX_LENGTH, readConfig, readDestinationsState, receivesEventsFor } from "./config";
-import type { ProjectEventHook, ProjectEventType } from "./types";
+import type { ProjectBusinessEventType, ProjectEventHook, ProjectEventType } from "./types";
 
 type EventLogFields = { vendorId: string; reason: string; destinationKey: string; eventId: string; duplicate: boolean };
 const logger = createLogger<EventLogFields>({ component: "gatekeeper.inferlabops.events", vendorId: VENDOR_ID });
@@ -77,6 +82,41 @@ const CAUSATION_KEY = new RegExp(CONTRACT_PATTERNS.causationKey);
 export const EVENT_TYPES: readonly ProjectEventType[] = ["project.location.review_requested"];
 const RESOURCE_KINDS = ["project/project", "project/location", "knowledge/page", "inferos/gadget", "inferos/blueprint"];
 
+/**
+ * The business types `inferlab.committed-event` v2 adds (FAC-408), each with the one resource kind
+ * it is about (inferops `EVENT_RESOURCE_KIND_BY_TYPE`). The review request still arrives as v1.
+ */
+export const BUSINESS_EVENT_KINDS = {
+  "project.project.created": "project/project",
+  "project.work_item.created": "project/issue",
+  "project.work_item.state_changed": "project/issue",
+  "project.gate.passed": "project/gate-record",
+  "project.gate.failed": "project/gate-record",
+  "invoice.invoice.paid": "invoice/invoice",
+  "invoice.invoice.overdue": "invoice/invoice",
+  "crm.deal.stage_changed": "crm/deal",
+  "crm.lead.proposed": "crm/proposal",
+} as const;
+export type BusinessEventType = keyof typeof BUSINESS_EVENT_KINDS;
+
+/**
+ * What a Project hook may subscribe to: the review request, and the business types about a Project.
+ *
+ * FAC-408 D-13: the CRM types are left out on purpose, and an invoice event reaches a hook only when
+ * it names the hook's Project. A deal or a lead has no Project, and a hook here is bound to one
+ * Project, the only authority this gatekeeper has. Those events are accepted and acknowledged, and
+ * no hook receives them, until a Space-scoped hook binding exists (the follow-up D-13 names). The
+ * connection test pins this list.
+ */
+export const PROJECT_HOOK_TYPES: readonly (ProjectEventType | ProjectBusinessEventType)[] = [
+  ...EVENT_TYPES, "project.project.created", "project.work_item.created", "project.work_item.state_changed",
+  "project.gate.passed", "project.gate.failed", "invoice.invoice.paid", "invoice.invoice.overdue",
+];
+
+/** v2's `data`: flat camelCase keys, each a short string, a number, a boolean or null. */
+const DATA_KEY = /^[a-z][A-Za-z0-9]{0,63}$/;
+const MAX_DATA_STRING = 256;
+
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const matches = (value: unknown, pattern: RegExp): value is string =>
@@ -118,10 +158,46 @@ export function isCommittedEvent(value: unknown): boolean {
     && r.tenantId === value.tenantId;
 }
 
+/** A v2 event's `data`. */
+export type EventData = Record<string, string | number | boolean | null>;
+
+/** Whether `value` is v2's `data`: an object of flat camelCase keys with short scalar values. */
+export function isEventData(value: unknown): value is EventData {
+  if (!isObject(value)) return false;
+  return Object.entries(value).every(([key, v]) => DATA_KEY.test(key) && (
+    v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))
+    || (typeof v === "string" && v.length <= MAX_DATA_STRING)));
+}
+
+/**
+ * Whether `value` is an `inferlab.committed-event` v2 of a business type, every required field as the
+ * contract states it, and internally consistent: its resource is its tenant's, and of the one kind
+ * its type is about.
+ */
+export function isCommittedEventV2(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  const r = value.resource;
+  const kind = typeof value.type === "string" && Object.hasOwn(BUSINESS_EVENT_KINDS, value.type)
+    ? BUSINESS_EVENT_KINDS[value.type as BusinessEventType] : undefined;
+  return value.v === 2
+    && matches(value.eventId, UUID)
+    && kind !== undefined
+    && Number.isSafeInteger(value.dataVersion) && (value.dataVersion as number) >= 1
+    && matches(value.occurredAt, OCCURRED_AT)
+    && matches(value.tenantId, UUID)
+    && matches(value.workspaceId, UUID)
+    && isObject(r) && matches(r.tenantId, UUID) && r.kind === kind && matches(r.id, RESOURCE_ID)
+    && matches(value.resourceRevision, REVISION)
+    && isActor(value.actor)
+    && matches(value.causationKey, CAUSATION_KEY)
+    && isEventData(value.data)
+    && r.tenantId === value.tenantId;
+}
+
 // ── Ingress ────────────────────────────────────────────────────────────────────────────────────
 
-/** An accepted event as the driver keeps it: what a hook needs, reference-only. */
-export type StoredEvent = {
+/** An accepted review request (v1) as the driver keeps it: what a hook needs, reference-only. */
+export type LocationEvent = {
   eventId: string;
   type: ProjectEventType;
   occurredAt: string;
@@ -131,6 +207,38 @@ export type StoredEvent = {
   locationId: string;
   revision: string;
 };
+
+/** An accepted business change (v2) as the driver keeps it: ids, states and dates, never names. */
+export type BusinessEvent = {
+  eventId: string;
+  type: BusinessEventType;
+  occurredAt: string;
+  /** Lowercased, as the binding's props are. */
+  tenantId: string;
+  workspaceId: string;
+  resource: { kind: string; id: string };
+  /** The Project it is about, lowercased; null when it has none (CRM). */
+  projectId: string | null;
+  revision: string;
+  dataVersion: number;
+  data: EventData;
+};
+
+/** An accepted event. A row stored before FAC-408 is a LocationEvent, which has `locationId`. */
+export type StoredEvent = LocationEvent | BusinessEvent;
+
+/** Whether `event` is a business change rather than a review request. */
+export const isBusinessEvent = (event: StoredEvent): event is BusinessEvent => !("locationId" in event);
+
+/**
+ * The Project a business change is about: the Project itself when one was created, else its
+ * `data.projectId` (work items, gates, and an invoice linked to one). Null when it names none.
+ */
+export function businessProjectId(type: BusinessEventType, resourceId: string, data: EventData): string | null {
+  if (type === "project.project.created") return UUID.test(resourceId) ? resourceId.toLowerCase() : null;
+  const projectId = data.projectId;
+  return typeof projectId === "string" && UUID.test(projectId) ? projectId.toLowerCase() : null;
+}
 
 const encoder = new TextEncoder();
 
@@ -178,8 +286,10 @@ export async function verifySignature(secret: string, header: string | null, bod
 export function parseEnvelope(value: unknown, expected: {
   key: string; issuer: string; tenantId: string; workspaceId: string; deliveryId: string | null;
 }): StoredEvent | { refused: "schema" | "scope" } {
+  const business = isObject(value) && isObject(value.event) && value.event.v === 2;
   if (!isObject(value) || value.v !== 1 || typeof value.issuer !== "string" || typeof value.destination !== "string"
-      || !matches(value.tenantId, UUID) || !matches(value.workspaceId, UUID) || !isCommittedEvent(value.event)) {
+      || !matches(value.tenantId, UUID) || !matches(value.workspaceId, UUID)
+      || !(business ? isCommittedEventV2(value.event) : isCommittedEvent(value.event))) {
     return { refused: "schema" };
   }
   const event = value.event as Record<string, unknown> & { resource: Record<string, unknown> };
@@ -192,6 +302,17 @@ export function parseEnvelope(value: unknown, expected: {
   if (!inScope) return { refused: "scope" };
   // The delivery header names the event; a mismatch is a request nobody signed as such.
   if (expected.deliveryId !== event.eventId) return { refused: "schema" };
+  if (business) {
+    const type = event.type as BusinessEventType;
+    const data = event.data as EventData;
+    const id = event.resource.id as string;
+    return {
+      eventId: (event.eventId as string).toLowerCase(), type, occurredAt: event.occurredAt as string, tenantId,
+      workspaceId, resource: { kind: event.resource.kind as string, id: UUID.test(id) ? id.toLowerCase() : id },
+      projectId: businessProjectId(type, id, data), revision: event.resourceRevision as string,
+      dataVersion: event.dataVersion as number, data,
+    };
+  }
   // The one v1 type is about a Location; anything else under it is not one this hook can describe.
   if (event.resource.kind !== "project/location" || !UUID.test(event.resource.id as string)) {
     return { refused: "schema" };
@@ -283,7 +404,8 @@ export type ProjectEventDelivery = HookDelivery<ProjectEventHookTarget, StoredEv
  * and the connection it was bound through, whose disconnecting drops it.
  */
 export type EventRegistration = {
-  accountId: string; tenantId: string; workspaceId: string; projectId: string; types: ProjectEventType[];
+  accountId: string; tenantId: string; workspaceId: string; projectId: string;
+  types: (ProjectEventType | ProjectBusinessEventType)[];
 };
 
 /** Everything a hook needs once enabled, captured when the facet binds it. */
@@ -293,11 +415,24 @@ export type ProjectEventHookProps = EventRegistration & { key: string; delivery:
 export const EVENTS_NOT_CONFIGURED = "This deployment receives no InferOps events for this workspace.";
 const DISCONNECTED = "This InferLab operations connection has been disconnected.";
 
-/** How the Workshop asks the user to approve a hook: by ids only, as descriptions are public. */
-export const eventHookDescription = (projectId: string): HookDescription => ({
+/** What each hook type is, in the words the approval prompt uses. */
+const TYPE_WORDS: Record<ProjectEventType | ProjectBusinessEventType, string> = {
+  "project.location.review_requested": "a review is requested for a Location",
+  "project.project.created": "the Project is created",
+  "project.work_item.created": "a work item is created",
+  "project.work_item.state_changed": "a work item changes State",
+  "project.gate.passed": "a gate passes",
+  "project.gate.failed": "a gate fails",
+  "invoice.invoice.paid": "an invoice of the Project is paid",
+  "invoice.invoice.overdue": "an invoice of the Project becomes overdue",
+};
+
+/** How the Workshop asks the user to approve a hook: by ids and types only, as descriptions are public. */
+export const eventHookDescription = (projectId: string,
+    types: readonly (ProjectEventType | ProjectBusinessEventType)[] = EVENT_TYPES): HookDescription => ({
   title: `Watch InferOps Project ${projectId}`,
-  description: "Call this hook when a review is requested for a Location of this Project that the " +
-    "connected person can read, letting it read the Location and the Project as them.",
+  description: `Call this hook when ${types.map(t => TYPE_WORDS[t]).join(", or when ")} in this Project, ` +
+    "for what the connected person can read, letting it read the Project as them.",
 });
 
 /**
@@ -411,10 +546,15 @@ export class ProjectEventDriver extends DurableObject<Cloudflare.Env> {
   }
 }
 
-/** Whether a hook may watch `event`: its binding's company and workspace, and a type it asked for. */
+/**
+ * Whether a hook may watch `event`: its binding's company and workspace, a type it asked for, and,
+ * for a business change, its binding's own Project. A review request's Project is checked when it
+ * is delivered, by re-reading the Location.
+ */
 export function watches(registration: EventRegistration, event: StoredEvent): boolean {
   return registration.tenantId === event.tenantId && registration.workspaceId === event.workspaceId
-    && registration.types.includes(event.type);
+    && (registration.types as string[]).includes(event.type)
+    && (!isBusinessEvent(event) || event.projectId === registration.projectId);
 }
 
 /** Drop the hooks of connection `accountId`, which is disconnecting (`OperationsUser.revoke()`). */

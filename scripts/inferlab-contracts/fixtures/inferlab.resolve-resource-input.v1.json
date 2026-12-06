@@ -1,0 +1,34 @@
+{
+  "valid": [
+    {
+      "name": "page",
+      "value": {
+        "address": "inferops://acme.knowledge/knowledge/page/00000000-0000-4000-8000-0000000003c1",
+        "destination": "page"
+      }
+    },
+    {
+      "name": "embed-with-from",
+      "value": {
+        "address": "inferops://acme.operations/project/project/00000000-0000-4000-8000-000000000201",
+        "destination": "embed",
+        "from": "inferops://acme.knowledge/knowledge/page/00000000-0000-4000-8000-0000000003c1"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown-destination",
+      "why": "destinations are a closed set",
+      "value": {
+        "address": "inferops://acme.operations/project/project/00000000-0000-4000-8000-000000000201",
+        "destination": "redirect"
+      }
+    },
+    {
+      "name": "empty-address",
+      "why": "an address is required",
+      "value": { "address": "", "destination": "page" }
+    }
+  ]
+}

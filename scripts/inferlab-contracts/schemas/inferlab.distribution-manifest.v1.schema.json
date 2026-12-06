@@ -1,0 +1,550 @@
+{
+  "$id": "https://contracts.inferlab.dev/inferlab.distribution-manifest.v1.schema.json",
+  "title": "inferlab.distribution-manifest v1",
+  "description": "One company's tenant-bound distribution per environment: deployments, origins, callbacks, releases and secret references. Owner: lib/ts/contracts.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "v": {
+      "type": "number",
+      "const": 1
+    },
+    "configRevision": {
+      "type": "string",
+      "pattern": "^\\d+$"
+    },
+    "issuer": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
+    },
+    "tenantId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+    },
+    "tenantSlug": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "environments": {
+      "minItems": 1,
+      "maxItems": 20,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "environmentId": {
+            "type": "string",
+            "maxLength": 48,
+            "pattern": "^(?:stable|preview-[a-z0-9]+(?:-[a-z0-9]+)*)$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "stable",
+              "preview"
+            ]
+          },
+          "branch": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "providers": {
+            "type": "object",
+            "properties": {
+              "inferops": {
+                "type": "object",
+                "properties": {
+                  "apiOrigin": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
+                  }
+                },
+                "required": [
+                  "apiOrigin"
+                ]
+              },
+              "infermind": {
+                "type": "object",
+                "properties": {
+                  "apiOrigin": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
+                  }
+                },
+                "required": [
+                  "apiOrigin"
+                ]
+              }
+            },
+            "required": [
+              "inferops",
+              "infermind"
+            ]
+          }
+        },
+        "required": [
+          "environmentId",
+          "kind",
+          "providers"
+        ]
+      }
+    },
+    "deployments": {
+      "minItems": 1,
+      "maxItems": 60,
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "applicationId": {
+                "type": "string",
+                "const": "inferwork"
+              },
+              "environmentId": {
+                "type": "string",
+                "maxLength": 48,
+                "pattern": "^(?:stable|preview-[a-z0-9]+(?:-[a-z0-9]+)*)$"
+              },
+              "deploymentId": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^dep-[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "origin": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
+              },
+              "compatibility": {
+                "type": "object",
+                "properties": {
+                  "contractsMajor": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "apiMajor": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "schemaVersion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "contractsMajor",
+                  "apiMajor",
+                  "schemaVersion"
+                ]
+              },
+              "authCallbacks": {
+                "minItems": 1,
+                "maxItems": 8,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)\\/[A-Za-z0-9._~/-]*$"
+                }
+              },
+              "foundation": {
+                "type": "object",
+                "properties": {
+                  "package": {
+                    "type": "string",
+                    "const": "@inferlab/work-core"
+                  },
+                  "version": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+                  }
+                },
+                "required": [
+                  "package",
+                  "version"
+                ]
+              },
+              "theme": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                  },
+                  "version": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+                  }
+                },
+                "required": [
+                  "id",
+                  "version"
+                ]
+              },
+              "shim": {
+                "type": "object",
+                "properties": {
+                  "repo": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9-]+\\/[a-z0-9._-]+$"
+                  },
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$"
+                  },
+                  "path": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "pattern": "^[a-z0-9._-]+(?:\\/[a-z0-9._-]+)*$"
+                  }
+                },
+                "required": [
+                  "repo",
+                  "commit"
+                ]
+              }
+            },
+            "required": [
+              "applicationId",
+              "environmentId",
+              "deploymentId",
+              "origin",
+              "compatibility",
+              "authCallbacks",
+              "foundation",
+              "theme",
+              "shim"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "applicationId": {
+                "type": "string",
+                "const": "infercrm"
+              },
+              "environmentId": {
+                "type": "string",
+                "maxLength": 48,
+                "pattern": "^(?:stable|preview-[a-z0-9]+(?:-[a-z0-9]+)*)$"
+              },
+              "deploymentId": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^dep-[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "origin": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
+              },
+              "compatibility": {
+                "type": "object",
+                "properties": {
+                  "contractsMajor": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "apiMajor": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "schemaVersion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "contractsMajor",
+                  "apiMajor",
+                  "schemaVersion"
+                ]
+              },
+              "desired": {
+                "type": "object",
+                "properties": {
+                  "release": {
+                    "type": "object",
+                    "properties": {
+                      "source": {
+                        "type": "string",
+                        "enum": [
+                          "factory-level/inferos",
+                          "factory-level/crm"
+                        ]
+                      },
+                      "commit": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{40}$"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "commit"
+                    ]
+                  },
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "stable",
+                      "preview"
+                    ]
+                  },
+                  "policy": {
+                    "type": "string",
+                    "enum": [
+                      "pinned",
+                      "follow-channel"
+                    ]
+                  }
+                },
+                "required": [
+                  "release",
+                  "channel",
+                  "policy"
+                ]
+              },
+              "observed": {
+                "type": "object",
+                "properties": {
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$"
+                  },
+                  "reportedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                  }
+                },
+                "required": [
+                  "commit",
+                  "reportedAt"
+                ]
+              },
+              "connection": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "pattern": "^secret:\\/\\/[a-z0-9-]+\\/[a-z0-9]+(?:-[a-z0-9]+)*\\/(?:stable|preview-[a-z0-9]+(?:-[a-z0-9]+)*)\\/[a-z0-9]+(?:-[a-z0-9]+)*$"
+                  }
+                },
+                "required": [
+                  "credential"
+                ]
+              }
+            },
+            "required": [
+              "applicationId",
+              "environmentId",
+              "deploymentId",
+              "origin",
+              "compatibility",
+              "desired",
+              "connection"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "applicationId": {
+                "type": "string",
+                "const": "inferos"
+              },
+              "environmentId": {
+                "type": "string",
+                "maxLength": 48,
+                "pattern": "^(?:stable|preview-[a-z0-9]+(?:-[a-z0-9]+)*)$"
+              },
+              "deploymentId": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^dep-[a-z0-9]+(?:-[a-z0-9]+)*$"
+              },
+              "origin": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
+              },
+              "compatibility": {
+                "type": "object",
+                "properties": {
+                  "contractsMajor": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "apiMajor": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "schemaVersion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "contractsMajor",
+                  "apiMajor",
+                  "schemaVersion"
+                ]
+              },
+              "desired": {
+                "type": "object",
+                "properties": {
+                  "release": {
+                    "type": "object",
+                    "properties": {
+                      "source": {
+                        "type": "string",
+                        "enum": [
+                          "factory-level/inferos",
+                          "factory-level/crm"
+                        ]
+                      },
+                      "commit": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{40}$"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "commit"
+                    ]
+                  },
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "stable",
+                      "preview"
+                    ]
+                  },
+                  "policy": {
+                    "type": "string",
+                    "enum": [
+                      "pinned",
+                      "follow-channel"
+                    ]
+                  }
+                },
+                "required": [
+                  "release",
+                  "channel",
+                  "policy"
+                ]
+              },
+              "observed": {
+                "type": "object",
+                "properties": {
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$"
+                  },
+                  "reportedAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+                  }
+                },
+                "required": [
+                  "commit",
+                  "reportedAt"
+                ]
+              },
+              "authCallbacks": {
+                "minItems": 1,
+                "maxItems": 8,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)\\/[A-Za-z0-9._~/-]*$"
+                }
+              },
+              "callbackDestinations": {
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "v": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "key": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]{1,62}$"
+                    },
+                    "tenantId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "workspaceId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "url": {
+                      "type": "string",
+                      "maxLength": 2048,
+                      "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)\\/[A-Za-z0-9._~/-]*$"
+                    }
+                  },
+                  "required": [
+                    "v",
+                    "key",
+                    "tenantId",
+                    "workspaceId",
+                    "url"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "applicationId",
+              "environmentId",
+              "deploymentId",
+              "origin",
+              "compatibility",
+              "desired",
+              "authCallbacks",
+              "callbackDestinations"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "v",
+    "configRevision",
+    "issuer",
+    "tenantId",
+    "tenantSlug",
+    "environments",
+    "deployments"
+  ]
+}

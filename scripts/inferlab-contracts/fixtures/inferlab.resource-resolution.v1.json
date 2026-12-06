@@ -1,0 +1,78 @@
+{
+  "valid": [
+    {
+      "name": "page-with-back",
+      "value": {
+        "v": 1,
+        "descriptor": {
+          "v": 1,
+          "ref": {
+            "v": 1,
+            "tenantId": "00000000-0000-4000-8000-000000000001",
+            "kind": "knowledge/page",
+            "id": "00000000-0000-4000-8000-0000000003c1"
+          },
+          "label": "Reviewing a location",
+          "destinations": ["page"]
+        },
+        "destination": "page",
+        "href": "https://infermind.io/knowledge/ref?ref=inferops%3A%2F%2Facme.knowledge%2Fknowledge%2Fpage%2F00000000-0000-4000-8000-0000000003c1",
+        "back": {
+          "descriptor": {
+            "v": 1,
+            "ref": {
+              "v": 1,
+              "tenantId": "00000000-0000-4000-8000-000000000001",
+              "kind": "knowledge/page",
+              "id": "00000000-0000-4000-8000-0000000003c2"
+            },
+            "label": "Field procedures",
+            "destinations": ["page"]
+          },
+          "href": "https://infermind.io/knowledge/ref?ref=inferops%3A%2F%2Facme.knowledge%2Fknowledge%2Fpage%2F00000000-0000-4000-8000-0000000003c2"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown-major",
+      "why": "a major this build doesn't know is refused",
+      "value": {
+        "v": 2,
+        "descriptor": {
+          "v": 1,
+          "ref": {
+            "v": 1,
+            "tenantId": "00000000-0000-4000-8000-000000000001",
+            "kind": "knowledge/page",
+            "id": "00000000-0000-4000-8000-0000000003c1"
+          },
+          "label": "Reviewing a location",
+          "destinations": ["page"]
+        },
+        "destination": "page",
+        "href": "https://infermind.io/knowledge/ref?ref=x"
+      }
+    },
+    {
+      "name": "no-href",
+      "why": "a resolution always carries its link",
+      "value": {
+        "v": 1,
+        "descriptor": {
+          "v": 1,
+          "ref": {
+            "v": 1,
+            "tenantId": "00000000-0000-4000-8000-000000000001",
+            "kind": "knowledge/page",
+            "id": "00000000-0000-4000-8000-0000000003c1"
+          },
+          "label": "Reviewing a location",
+          "destinations": ["page"]
+        },
+        "destination": "page"
+      }
+    }
+  ]
+}

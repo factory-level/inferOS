@@ -1,7 +1,7 @@
 {
   "$id": "https://contracts.inferlab.dev/inferlab.workspace-grant.v1.schema.json",
   "title": "inferlab.workspace-grant v1",
-  "description": "What a person may do in one workspace, as read. Owner: domain/ts/portal.",
+  "description": "What a person may do in one Space, as read. Owner: domain/ts/portal.",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
@@ -15,7 +15,7 @@
         "issuer": {
           "type": "string",
           "maxLength": 255,
-          "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
+          "pattern": "^(?:https:\\/\\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:(?:(?!xn--)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*localhost|127\\.0\\.0\\.1|\\[::1\\])(?::\\d{1,5})?)$"
         },
         "subject": {
           "type": "string",
