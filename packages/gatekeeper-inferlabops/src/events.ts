@@ -99,7 +99,15 @@ export const BUSINESS_EVENT_KINDS = {
 } as const;
 export type BusinessEventType = keyof typeof BUSINESS_EVENT_KINDS;
 
-/** What a Project hook may subscribe to: the review request, and the business types about a Project. */
+/**
+ * What a Project hook may subscribe to: the review request, and the business types about a Project.
+ *
+ * FAC-408 D-13: the CRM types are left out on purpose, and an invoice event reaches a hook only when
+ * it names the hook's Project. A deal or a lead has no Project, and a hook here is bound to one
+ * Project, the only authority this gatekeeper has. Those events are accepted and acknowledged, and
+ * no hook receives them, until a Space-scoped hook binding exists (the follow-up D-13 names). The
+ * connection test pins this list.
+ */
 export const PROJECT_HOOK_TYPES: readonly (ProjectEventType | ProjectBusinessEventType)[] = [
   ...EVENT_TYPES, "project.project.created", "project.work_item.created", "project.work_item.state_changed",
   "project.gate.passed", "project.gate.failed", "invoice.invoice.paid", "invoice.invoice.overdue",

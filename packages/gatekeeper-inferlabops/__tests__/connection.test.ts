@@ -13,7 +13,8 @@ import {
 } from "../src/config.js";
 import { apiRequest, exchangeCode, logout, refreshGrant } from "../src/inferops-api.js";
 import {
-  CONTRACT_PATTERNS, MAX_EVENT_BYTES, TOLERANCE_SECONDS, isCommittedEvent, isCommittedEventV2, parseEnvelope,
+  BUSINESS_EVENT_KINDS, CONTRACT_PATTERNS, MAX_EVENT_BYTES, PROJECT_HOOK_TYPES, TOLERANCE_SECONDS, isCommittedEvent,
+  isCommittedEventV2, parseEnvelope,
 } from "../src/events.js";
 import committedEventSchema from "../../../scripts/inferlab-contracts/schemas/inferlab.committed-event.v1.schema.json";
 import committedEventFixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.committed-event.v1.json";
@@ -1373,6 +1374,35 @@ describe("business events (FAC-408)", () => {
     await drain();
     expect((await hooks().readHook()).received).toEqual([]);
     expect((await hooks().readHook()).observations).toEqual([]);
+  });
+
+  it("D-13: a Project hook may subscribe to exactly these types; the CRM types are accepted but never hookable", () => {
+    expect(PROJECT_HOOK_TYPES.toSorted()).toEqual([
+      "invoice.invoice.overdue", "invoice.invoice.paid", "project.gate.failed", "project.gate.passed",
+      "project.location.review_requested", "project.project.created", "project.work_item.created",
+      "project.work_item.state_changed",
+    ]);
+    expect(Object.keys(BUSINESS_EVENT_KINDS)).toContain("crm.deal.stage_changed");
+    expect(Object.keys(BUSINESS_EVENT_KINDS)).toContain("crm.lead.proposed");
+    expect(PROJECT_HOOK_TYPES).not.toContain("crm.deal.stage_changed");
+    expect(PROJECT_HOOK_TYPES).not.toContain("crm.lead.proposed");
+  });
+
+  it("D-13: a CRM deal and an invoice with no project are acknowledged, and no hook receives them", async () => {
+    await subscribed([...PROJECT_HOOK_TYPES]);
+    expect(await hooks().enableHook()).toBeNull();
+    const deal = nextEventId();
+    const unprojected = nextEventId();
+    expect(await deliverV2(dealWon(deal))).toBe(202);
+    expect(await deliverV2(eventV2(unprojected, "invoice.invoice.paid", "invoice/invoice", INVOICE,
+      { projectId: null, workItemId: null }))).toBe(202);
+    // The control: this Project's paid invoice, delivered after them, is the only one received.
+    const paid = nextEventId();
+    expect(await deliverV2(invoicePaid(paid))).toBe(202);
+    await drain();
+    expect((await hooks().readHook()).received.map((r: { eventId: string }) => r.eventId)).toEqual([paid]);
+    // Acknowledged once: the same id again is a duplicate, so InferOps doesn't retry it.
+    expect(await deliverV2(dealWon(deal))).toBe(202);
   });
 
   it("refuses a subscription to types it doesn't list, before the user is asked", async () => {
