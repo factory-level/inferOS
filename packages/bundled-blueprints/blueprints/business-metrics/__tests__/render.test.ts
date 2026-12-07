@@ -56,6 +56,17 @@ describe("Business Metrics rendering: the states with no figures", () => {
     expect(body.querySelector("[role=status].empty")).not.toBeNull();
     expect(body.querySelector("section, table")).toBeNull();
   });
+
+  it.each([
+    ["work finished in the period", { ...EMPTY, now: { ...EMPTY.now, completed: 2 } }],
+    ["work finished in the baseline", { ...EMPTY, baseline: { ...EMPTY.baseline, cancelled: 1 } }],
+    ["a project's own gate waiting", { ...EMPTY, gates: { ...EMPTY.gates, waiting: 1 } }],
+    ["a project's own gate failed", { ...EMPTY, gates: { ...EMPTY.gates, failed: 1 } }],
+  ])("with no work now but %s, draws the figures rather than calling the Space empty", (_name, raw) => {
+    renderView(body, ready(raw));
+    expect(body.querySelector(".empty")).toBeNull();
+    expect(sections()).toEqual(["work", "period", "gates"]);
+  });
 });
 
 describe("Business Metrics rendering: the figures", () => {
