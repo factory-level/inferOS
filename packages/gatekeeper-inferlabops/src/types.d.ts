@@ -299,6 +299,11 @@ export interface SpaceEvent {
   occurredAt: string;
   /** The InferOps Space it was committed in. */
   workspaceId: string;
+  /**
+   * The company the Space belongs to: the `tenantId` of an attention target about `resource`
+   * (`env.ATTENTION`, intent v2). Always the connection's own company.
+   */
+  tenantId: string;
   /** The record it is about: `invoice/invoice` or `crm/deal`. */
   resource: { kind: string; id: string };
   revision: Revision;
