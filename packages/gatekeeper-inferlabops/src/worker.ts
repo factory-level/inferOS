@@ -61,7 +61,8 @@ import { reviewReceiptOf } from "./review-receipt";
 import { visibleName } from "./label";
 
 import { INFERCRM_RESOURCE, INFERLAB_MCP_RESOURCE, inferlabMcpEndpoint, parseInferlabMcpResource } from "./mcp-resource";
-import type { InferlabMcpProps } from "./mcp";
+import { type InferlabMcpProps, shareableToolsOf } from "./mcp";
+import { isValidToolName } from "@gadgets/mcp-shared/client";
 export { InferlabMcpGatekeeper } from "./mcp";
 export { OperationsAccount, SubjectIndex };
 export { ProjectEventDriver, ProjectEventHookController } from "./events";
@@ -298,7 +299,7 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
       const space = company.workspaces.find(w => w.slug === mcp.spaceSlug);
       if (company.slug !== mcp.companySlug || !space) throw named("NotFound", "You do not hold that Space in this company.");
       const props: InferlabMcpProps = {
-        accountId: this.ctx.props.accountId, endpoint: inferlabMcpEndpoint(this.env),
+        accountId: this.ctx.props.accountId, tenantId: company.tenantId, endpoint: inferlabMcpEndpoint(this.env),
         connectionGeneration: (await account.getCredentials()).generation,
         workspaceId: space.id, resourceUrl: url, scope: mcp.scope, product: mcp.product,
       };
@@ -389,7 +390,9 @@ export interface OperationsVerifierApi extends GatekeeperUserVerifier {
 type Reported =
   | { kind: "project"; tenantId: string; workspaceId: string; id: string }
   | { kind: "location"; tenantId: string; workspaceId: string; id: string }
-  | { kind: "event"; tenantId: string; workspaceId: string; id: string };
+  | { kind: "event"; tenantId: string; workspaceId: string; id: string }
+  /** One named tool of an InferLab MCP binding (FAC-413); its id is the tool's name. */
+  | { kind: "mcp-tool"; tenantId: string; workspaceId: string; id: string };
 
 function projectSubresource(p: { tenantId: string; workspaceId: string; projectId: string }): string {
   return formatSubresourceId({ fragments: [
@@ -422,8 +425,14 @@ export function parseReported(id: string): Reported {
   }
   const [tenant, workspace, item, extra] = parsed.fragments;
   if (parsed.namespace !== undefined || extra || tenant?.name !== "tenant" || workspace?.name !== "workspace" ||
-      (item?.name !== "project" && item?.name !== "location" && item?.name !== "event") ||
-      !UUID.test(tenant.id) || !UUID.test(workspace.id) || !UUID.test(item.id)) throw refused();
+      !UUID.test(tenant.id) || !UUID.test(workspace.id)) throw refused();
+  if (item?.name === "mcp-tool") {
+    if (!isValidToolName(item.id)) throw refused();
+    return { kind: item.name, tenantId: tenant.id, workspaceId: workspace.id, id: item.id };
+  }
+  if ((item?.name !== "project" && item?.name !== "location" && item?.name !== "event") || !UUID.test(item.id)) {
+    throw refused();
+  }
   return { kind: item.name, tenantId: tenant.id, workspaceId: workspace.id, id: item.id };
 }
 
@@ -436,18 +445,43 @@ export class OperationsVerifier extends WorkerEntrypoint<Cloudflare.Env, Verifie
    * an event id that InferOps answers the event to them (`event:read`), all in the id's workspace and
    * company. A 200 is yes; a 403 or 404, or another company, is a
    * definite no. An outage or a session InferLab has ended throws: access can't be determined.
+   *
+   * An MCP tool id (FAC-413) is yes only when this person holds the Space and their own InferOps
+   * MCP listing there includes the tool as shareable (`isShareableTool`). One listing per Space.
    */
   async canReadAll(subresources: string[]): Promise<boolean[]> {
     const account = accountStub(this.ctx, this.ctx.props.accountId);
     const identity = await account.identity();
     if (!identity) return subresources.map(() => false);
-    return Promise.all(subresources.map(async id => {
-      const r = parseReported(id);
+    const reported = subresources.map(parseReported);
+    const shareable = await this.#shareableTools(account, identity.tenantId,
+      reported.filter(r => r.kind === "mcp-tool"));
+    return Promise.all(reported.map(async r => {
       if (r.tenantId !== identity.tenantId) return false;
+      if (r.kind === "mcp-tool") return shareable.get(r.workspaceId)?.has(r.id) ?? false;
       const path = r.kind === "project" ? `/project/projects/${r.id}`
         : r.kind === "location" ? `/project/locations/${r.id}` : `/dispatch/events/${r.id}`;
       return account.canRead(path, r.workspaceId);
     }));
+  }
+
+  /** Per Space this person holds, the asked-about tools their own listing shares. */
+  async #shareableTools(account: ReturnType<typeof accountStub>, tenantId: string, tools: Reported[])
+      : Promise<Map<string, Set<string>>> {
+    const bySpace = new Map<string, string[]>();
+    // Another company's ids are already answered no by `canReadAll`; only held Spaces are listed.
+    for (const t of tools) bySpace.set(t.workspaceId, [...(bySpace.get(t.workspaceId) ?? []), t.id]);
+    const result = new Map<string, Set<string>>();
+    if (bySpace.size === 0) return result;
+    const company = await account.company();
+    if (company.tenantId !== tenantId) return result;
+    const held = new Set(company.workspaces.map(space => space.id));
+    const { creds } = await account.getCredentials();
+    const endpoint = inferlabMcpEndpoint(this.env);
+    await Promise.all([...bySpace].filter(([space]) => held.has(space)).map(async ([space, names]) => {
+      result.set(space, await shareableToolsOf(this.env, endpoint, creds.token, space, names));
+    }));
+    return result;
   }
 }
 
