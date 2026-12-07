@@ -1363,7 +1363,7 @@ class SpaceEventDeliveryImpl extends RpcTarget implements ProjectEventDelivery {
     const hook = callback as unknown as RpcStub<SpaceEventHook>;
     await hook.receiveEvent({
       eventId: current.eventId, type, occurredAt: current.occurredAt, workspaceId: current.workspaceId,
-      resource: current.resource, revision: current.revision, dataVersion: current.dataVersion, data: current.data,
+      tenantId: current.tenantId, resource: current.resource, revision: current.revision, dataVersion: current.dataVersion, data: current.data,
       record, space,
     } satisfies SpaceEvent);
   }

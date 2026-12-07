@@ -406,6 +406,8 @@ type HookState = {
     eventId: string; type: string; workspaceId: string; revision: string; projectRead: string;
     location?: string; locationProject?: string;
     resource?: { kind: string; id: string }; dataVersion?: number; data?: Record<string, string | number | boolean | null>;
+    /** A Space Hook's: the connection's company, an attention target's tenantId. */
+    tenantId?: string;
     /** A Space Hook's: the record InferOps answered the Space connection at delivery. */
     record?: Record<string, string | number | boolean | null>;
   }[];
@@ -474,8 +476,8 @@ class RecordingHook extends RpcTarget {
       // A Space Hook reads back through the Space connection it was given.
       const summary = await event.space.getBusinessSummary();
       this.state.received.push({
-        eventId: event.eventId, type: event.type, workspaceId: event.workspaceId, resource: event.resource,
-        revision: event.revision, dataVersion: event.dataVersion, data: event.data,
+        eventId: event.eventId, type: event.type, workspaceId: event.workspaceId, tenantId: event.tenantId,
+        resource: event.resource, revision: event.revision, dataVersion: event.dataVersion, data: event.data,
         record: event.record as Record<string, string | number | boolean | null>,
         projectRead: String(summary.label),
       });

@@ -2706,6 +2706,8 @@ describe("Space connections (FAC-408 D-13)", () => {
       ]);
       expect(received[0]!.record).toEqual({ id: INVOICE, invoiceNumber: "1042", status: "overdue" });
       expect(received[0]!.data).toEqual({ dueDate: "2026-12-01", projectId: null, workItemId: null });
+      // The connection's company, so a gadget can name the invoice as an attention target (FAC-421).
+      expect(received.map(r => r.tenantId)).toEqual([COMPANY, COMPANY]);
       for (const path of [`/dispatch/events/${overdue}`, `/invoices/${INVOICE}`, `/dispatch/events/${deal}`, `/crm/deals/${DEAL}`]) {
         const read = seen.find(r => r.path === path)!;
         expect(read.headers.authorization, path).toMatch(/\.space\./);
