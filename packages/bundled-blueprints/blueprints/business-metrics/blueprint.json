@@ -1,0 +1,30 @@
+{
+  "$comment": "FAC-412. The SPACE binding names the InferLab operations gatekeeper's read-only Space connection (packages/gatekeeper-inferlabops, vendor id inferlabops, FAC-408 D-13), never its company-wide connection. The installer picks their own Space; nothing is bound until they do.",
+  "blueprintId": "inferlab.business-metrics",
+  "title": "Business Metrics",
+  "description": "Shows how one InferOps Space's business is doing: work by state group and template, gates, and this period against a baseline, with money, reviews and CRM when InferOps has them.",
+  "output": {
+    "id": "business-metrics",
+    "noun": "Business Metrics",
+    "plural": "Business Metrics",
+    "icon": "chartBar"
+  },
+  "author": {
+    "type": "user",
+    "name": "InferLab",
+    "id": "agent@inferlab.local"
+  },
+  "revision": 1,
+  "created": "2026-12-07T00:00:00.000Z",
+  "version": 1,
+  "lastUpdated": "2026-12-07T00:00:00.000Z",
+  "bindings": {
+    "SPACE": {
+      "title": "InferOps Space",
+      "description": "Connect the InferOps Space whose business summary this shows. You confirm the read-only connection in InferLab, under Settings, Connected apps.",
+      "type": "gatekeeper",
+      "gatekeeperName": "inferlabops",
+      "typeUrlPattern": "inferops://*.*/space"
+    }
+  }
+}
