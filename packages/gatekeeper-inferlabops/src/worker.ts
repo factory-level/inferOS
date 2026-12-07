@@ -76,6 +76,9 @@ export { InferlabMcpGatekeeper } from "./mcp";
 export { OperationsAccount, SubjectIndex };
 export { ProjectEventDriver, ProjectEventHookController } from "./events";
 
+/** Added to the refusal when InferLab didn't confirm ending the session it opened. */
+const OTHER_COMPANY_NOT_ENDED = "InferLab didn't confirm ending the session it opened; sign out of InferLab, or it may stay live until it expires.";
+
 const logger = createLogger<{ vendorId: string }>({ component: "gatekeeper.inferlabops", vendorId: VENDOR_ID });
 
 const CALLBACK_KEY = "callback";
@@ -187,9 +190,12 @@ export class ConnectAttempt extends DurableObject<Cloudflare.Env> {
       const { grant, identity } = await exchangeCode(inferLabTarget(config), code, flow.codeVerifier, flow.redirectUri);
       if (identity.tenantId !== config.tenantId) {
         // InferOps already refuses this (ADR 0009 T6); a second check costs nothing.
-        await logout(inferLabTarget(config), grant.refreshToken);
-        logger.warn("InferLab session from another company refused", { event: "inferlabops.other_company" });
-        throw new ConnectFailure(OTHER_COMPANY);
+        // No account exists to keep this session for a retry, so an unconfirmed end is told, not hidden.
+        const ended = await logout(inferLabTarget(config), grant.refreshToken);
+        logger.warn(ended ? "InferLab session from another company refused"
+          : "InferLab session from another company refused; InferLab didn't confirm ending it",
+          { event: "inferlabops.other_company" });
+        throw new ConnectFailure(ended ? OTHER_COMPANY : `${OTHER_COMPANY} ${OTHER_COMPANY_NOT_ENDED}`);
       }
       const accountId = this.ctx.exports.OperationsAccount.newUniqueId();
       await this.ctx.exports.OperationsAccount.get(accountId).install(grant, identity, callback);

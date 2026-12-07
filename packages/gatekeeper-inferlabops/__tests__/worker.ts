@@ -42,6 +42,12 @@ export class FakeCallback extends WorkerEntrypoint<Cloudflare.Env, { label: stri
     implements Pick<GatekeeperConnectCallback, "complete" | "credentialsExpired" | "reconnectComplete"> {
   /** As the Workshop's: records the stage; the test commits it, as the Workshop does after its owner check. */
   async reconnectComplete(stageId: string): Promise<ConnectHandoff> {
+    // A test can hold the hand-off (same isolate), to land a disconnect while the Workshop answers.
+    const hold = globalThis as { reconnectHold?: Promise<void>; reconnectHeld?: boolean };
+    if (hold.reconnectHold) {
+      hold.reconnectHeld = true;
+      await hold.reconnectHold;
+    }
     if (failReconnect.delete(this.ctx.props.label)) throw new Error("The Workshop couldn't stage it.");
     staged.set(this.ctx.props.label, [...staged.get(this.ctx.props.label) ?? [], stageId]);
     return { targetOrigin: "http://localhost:8787", ticket: "r".repeat(64) };

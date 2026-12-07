@@ -79,8 +79,15 @@ function spaceTokenClaims(token: string): { sub?: unknown; scn?: { id?: unknown;
   }
 }
 
-/** A failure whose message is safe to show the person connecting. */
-export class SpaceConnectFailure extends Error {}
+/**
+ * A failure whose message is safe to show the person connecting. `unused` is a session InferLab
+ * issued that won't be kept: the caller ends it, and keeps it to retry until InferLab confirms.
+ */
+export class SpaceConnectFailure extends Error {
+  constructor(message: string, readonly unused?: SpaceGrant) {
+    super(message);
+  }
+}
 
 function fetchInit(init: RequestInit): RequestInit {
   return { ...init, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) };
@@ -112,8 +119,7 @@ export async function exchangeSpaceCode(origin: InferLabOriginLike, input: {
       || typeof c.id !== "string" || !UUID.test(c.id) || typeof c.tenantId !== "string" || !UUID.test(c.tenantId)
       || typeof c.spaceId !== "string" || !UUID.test(c.spaceId)
       || typeof c.scopeVersion !== "number" || !Number.isInteger(c.scopeVersion) || c.scopeVersion < 1) {
-    await endUnused(origin, parsed.refreshToken);
-    throw new SpaceConnectFailure("InferLab returned an incomplete response.");
+    throw new SpaceConnectFailure("InferLab returned an incomplete response.", unusedOf(parsed));
   }
   // Who confirmed it: the response's `principalId` when InferOps names it, else the person the token
   // was minted for. Either way it must name one person, and the token must be this connection's.
@@ -127,8 +133,7 @@ export async function exchangeSpaceCode(origin: InferLabOriginLike, input: {
       || !scn || typeof scn !== "object"
       || typeof scn.id !== "string" || scn.id.toLowerCase() !== c.id.toLowerCase()
       || typeof scn.ws !== "string" || scn.ws.toLowerCase() !== c.spaceId.toLowerCase()) {
-    await endUnused(origin, parsed.refreshToken);
-    throw new SpaceConnectFailure("InferLab returned an incomplete response.");
+    throw new SpaceConnectFailure("InferLab returned an incomplete response.", unusedOf(parsed));
   }
   return {
     grant: { accessToken: parsed.token, refreshToken: parsed.refreshToken, accessExpiresAt: tokenExpiry(parsed.token) },
@@ -137,9 +142,11 @@ export async function exchangeSpaceCode(origin: InferLabOriginLike, input: {
   };
 }
 
-/** Ends a session this server got but will not keep. Best effort: the refusal is what the person sees. */
-async function endUnused(origin: InferLabOriginLike, refreshToken: unknown): Promise<void> {
-  if (typeof refreshToken === "string" && refreshToken) await signOutSpace(origin, refreshToken);
+/** The session a refused response still carries, for the caller to end, or undefined when it has none. */
+function unusedOf(parsed: { token?: unknown; refreshToken?: unknown }): SpaceGrant | undefined {
+  if (typeof parsed.refreshToken !== "string" || !parsed.refreshToken) return undefined;
+  return { accessToken: typeof parsed.token === "string" ? parsed.token : "", refreshToken: parsed.refreshToken,
+    accessExpiresAt: 0 };
 }
 
 /** The refresh's verdict: new tokens, or `ended` when InferOps confirmed the connection gone (401). */

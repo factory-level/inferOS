@@ -88,6 +88,8 @@ let resolveCalls: { who: Who | null; address: string }[] = [];
 let resolveRefused = false;
 /** Make `/auth/logout` fail. */
 let logoutFails = false;
+/** The next company-wide exchange names another company (InferOps refuses this itself; the gatekeeper checks again). */
+let tokenOtherCompany = false;
 /** A company id `/auth/company` answers instead of the person's own. */
 let companyAnswer: string | null = null;
 let mcpRevoked = false;
@@ -159,7 +161,9 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     const person = code.replace(/^code-/, "") as Who;
     if (person === "other") return Response.json({ error: "company_not_this_deployment" }, { status: 403 });
     const t = mint(person);
-    return Response.json({ ...t, user: { id: PRINCIPAL[person], tenantId: person === ("elsewhere" as Who) ? OTHER_COMPANY : COMPANY } });
+    const elsewhere = tokenOtherCompany;
+    tokenOtherCompany = false;
+    return Response.json({ ...t, user: { id: PRINCIPAL[person], tenantId: elsewhere ? OTHER_COMPANY : COMPANY } });
   }
   if (path === "/auth/refresh") {
     const rt = (body as { refreshToken?: string }).refreshToken ?? "";
@@ -337,6 +341,8 @@ const CRM_DEAL = "Deal_123";
 const CRM_UUIDISH_DEAL = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
 /** How the next exchanged Space token's claims are bent, to test what the gatekeeper accepts. */
 let spaceClaimsBend: "none" | "no-sub" | "other-connection" | "no-scn" = "none";
+/** The next Space exchange answers a connection without its scope version: a malformed response. */
+let spaceNoScopeVersion = false;
 /** Refuse (403) a Space connection's invoice and deal reads only; its event reads still pass. */
 let refuseSpaceResource = false;
 /** Answer the Space connection's next read 401, so the gatekeeper refreshes. */
@@ -397,8 +403,10 @@ function spaceAnswer(method: string, path: string, bearer: string, headers: Reco
     spaceConnections.set(id, { who: issued.who, spaceId: issued.spaceId, revoked: false });
     const bend = spaceClaimsBend;
     spaceClaimsBend = "none";
+    const scopeVersion = spaceNoScopeVersion ? undefined : 1;
+    spaceNoScopeVersion = false;
     return Response.json({ ...mintSpace(id, bend), connection: { id, tenantId: COMPANY, spaceId: issued.spaceId,
-      scopeVersion: 1, reads: [], events: [] } });
+      scopeVersion, reads: [], events: [] } });
   })();
   if (path === "/auth/space-connection/refresh" && method === "POST") {
     const rt = (body as { refreshToken?: string }).refreshToken ?? "";
@@ -453,9 +461,9 @@ beforeEach(() => {
   seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set(); approvalRequestEvent = null;
   malformedNextReview = false; recordedDecision = null; committedReviews.clear();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
-  usedKeys = new Map(); failNextReview = false; logoutFails = false; companyAnswer = null;
+  usedKeys = new Map(); failNextReview = false; logoutFails = false; tokenOtherCompany = false; companyAnswer = null;
   resolveCalls = []; resolveRefused = false; busEvents = new Map();
-  spaceCodes = new Map(); spaceTokens = new Map(); spaceRefreshes = new Map(); spaceConnections = new Map(); holds = [];
+  spaceCodes = new Map(); spaceTokens = new Map(); spaceRefreshes = new Map(); spaceConnections = new Map(); holds = []; spaceNoScopeVersion = false;
   spaceClaimsBend = "none"; refuseSpaceResource = false; spaceUnauthorizedOnce = false; holdSpaceRefresh = null; spaceSignOutFails = false;
   vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.url);
@@ -624,6 +632,20 @@ describe("connecting", () => {
     expect(page.status).toBe(502);
     expect(await page.text()).toMatch(/belongs to another company/);
     expect(await hooks().received(label)).toBeNull();
+  });
+
+  it("ends a session naming another company, and says so when InferLab doesn't confirm ending it", async () => {
+    for (const fails of [false, true]) {
+      logoutFails = fails;
+      tokenOtherCompany = true;
+      const { page, label } = await connect("owner");
+      expect(page.status).toBe(502);
+      const text = await page.text();
+      expect(text).toMatch(/belongs to another company/);
+      expect(/confirm ending the session it opened/.test(text), `logout fails: ${fails}`).toBe(fails);
+      expect(seen.filter(r => r.path === "/auth/logout")).toHaveLength(fails ? 2 : 1);
+      expect(await hooks().received(label)).toBeNull();
+    }
   });
 });
 
@@ -2424,6 +2446,77 @@ describe("Space connections (FAC-408 D-13)", () => {
     await first;
     expect(await disconnecting).toBeNull();
     expect([...spaceConnections.values()].every(c => c.revoked)).toBe(true);
+  });
+
+  /**
+   * One refusal after the exchange, landing while a disconnect waits on it, with InferLab not
+   * confirming the sign-out. The disconnect must report it; a later one must end it.
+   */
+  async function refusalDuringDisconnect(
+      refuse: "hand-off" | "another person" | "incomplete response" | "malformed connection") {
+    const { label } = await connect("owner");
+    const accountId = await hooks().accountIdOf(label);
+    expect((await hooks().spaceConfigurator(label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const url = new URL((await hooks().ensureResources(label, [SPACE_PATTERN])).url!);
+    const code = `space-code-${++codes}`;
+    spaceCodes.set(code, { who: refuse === "another person" ? "observer" : "owner",
+      challenge: url.searchParams.get("code_challenge")!, used: false,
+      redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!,
+      spaceId: url.searchParams.get("space")! });
+    if (refuse === "incomplete response") spaceClaimsBend = "no-scn";
+    if (refuse === "malformed connection") spaceNoScopeVersion = true;
+    if (refuse === "hand-off") await hooks().failNextReconnect(label);
+    // Hold the step just before the refusal, so the disconnect is waiting on it when it lands.
+    let releaseHandoff = () => {};
+    const releaseExchange = refuse === "hand-off" ? () => {} : holdNext("POST /auth/space-connection/token");
+    if (refuse === "hand-off") {
+      (globalThis as { reconnectHold?: Promise<void> }).reconnectHold = new Promise<void>(r => { releaseHandoff = r; });
+    }
+    const page = getSpace(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    const hold = globalThis as { reconnectHold?: Promise<void>; reconnectHeld?: boolean };
+    if (refuse === "hand-off") await until(() => hold.reconnectHeld === true);
+    else await until(() => seen.some(r => r.path === "/auth/space-connection/token"));
+    spaceSignOutFails = true;
+    const disconnecting = hooks().revokeOutcome(label);
+    for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 10));
+    releaseExchange();
+    releaseHandoff();
+    delete hold.reconnectHold;
+    delete hold.reconnectHeld;
+    expect((await page).status, refuse).toBe(502);
+    const made = [...spaceConnections.values()].at(-1)!;
+    expect(await disconnecting, refuse).toMatch(/Connected apps/);
+    expect(made.revoked, refuse).toBe(false);
+    spaceSignOutFails = false;
+    expect(await revokeAgain(accountId), refuse).toBeNull();
+    expect(made.revoked, refuse).toBe(true);
+  }
+
+  it("a hand-off the Workshop refuses during a disconnect: an unconfirmed end is reported, then retried", async () => {
+    await refusalDuringDisconnect("hand-off");
+  });
+
+  it("another person's confirmation refused during a disconnect: an unconfirmed end is reported, then retried", async () => {
+    await refusalDuringDisconnect("another person");
+  });
+
+  it("an incomplete response refused during a disconnect: an unconfirmed end is reported, then retried", async () => {
+    await refusalDuringDisconnect("incomplete response");
+  });
+
+  it("a malformed connection refused during a disconnect: an unconfirmed end is reported, then retried", async () => {
+    await refusalDuringDisconnect("malformed connection");
+  });
+
+  it("a refused connection InferLab doesn't confirm ending is kept for the next disconnect, outside one too", async () => {
+    const { label } = await connect("owner");
+    spaceSignOutFails = true;
+    await hooks().failNextReconnect(label);
+    const leg = await handoff(label);
+    expect(leg.page.status).toBe(502);
+    const made = [...spaceConnections.values()].at(-1)!;
+    expect(made.revoked).toBe(false);
+    expect(await hooks().revokeOutcome(label)).toMatch(/Connected apps/);
   });
 
   it("overlapping disconnects share one outcome: neither reports success while the other can't end a connection", async () => {

@@ -56,6 +56,9 @@ type SpaceRecord = { connection: SpaceConnectionInfo; sealed: Sealed; at: number
 /** The connection is gone: InferOps refused its refresh, or it was never made or was removed. */
 export const SPACE_CONNECTION_ENDED = "This Space connection has ended. Connect the Space again from the Workshop.";
 
+/** A key for a refused session whose response named no connection this server accepted. */
+const UNNAMED_CONNECTION = (): SpaceConnectionInfo => ({ id: crypto.randomUUID(), tenantId: "", spaceId: "",
+  scopeVersion: 0, principalId: "" });
 const DISCONNECTED_WHILE_CONNECTING = "This connection was disconnected while the Space was connecting. Connect it again.";
 const spaceEnded = () => Object.assign(new Error(SPACE_CONNECTION_ENDED), { name: "ConnectionExpired" });
 
@@ -313,7 +316,7 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
   async #completeSpace(attempt: SpaceAttempt, code: string, callback: Fetcher<GatekeeperConnectCallback>)
       : Promise<{ handoff: ConnectHandoff } | { error: string }> {
     await this.#pruneStages();
-    let unkept: SpaceGrant | null = null;
+    let unkept: { grant: SpaceGrant; connection: SpaceConnectionInfo } | null = null;
     try {
       // Everything that can refuse without InferLab is settled first, so no exchange happens for it.
       const space = this.#spaceConfig();
@@ -323,7 +326,7 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
         code, codeVerifier: attempt.codeVerifier, redirectUri: attempt.redirectUri, state: attempt.state,
       });
       // From here, until it is staged, any failure ends this session in InferLab (below).
-      unkept = grant;
+      unkept = { grant, connection };
       if (connection.tenantId !== own.tenantId || connection.spaceId !== attempt.spaceId) {
         throw new SpaceConnectFailure("InferLab connected another Space or company than the one chosen. Try again.");
       }
@@ -351,7 +354,13 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
         throw error;
       }
     } catch (error) {
-      if (unkept) await signOutSpace(originOrThrow(this.env), unkept.refreshToken);
+      // A session InferLab issued and this won't keep is ended, or kept to retry until InferLab
+      // confirms: a disconnect waiting on this then reports it, and a later one retries it.
+      if (unkept) await this.#endOrKeepGrant(unkept.connection, unkept.grant);
+      else if (error instanceof SpaceConnectFailure && error.unused) {
+        // The response was refused, so nothing in it names the connection: a fresh key holds it.
+        await this.#endOrKeepGrant(UNNAMED_CONNECTION(), error.unused);
+      }
       if (error instanceof SpaceConnectFailure) return { error: error.message };
       return { error: "Connecting the Space failed. Close this window and try again." };
     }
@@ -510,6 +519,13 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
   /** Ends a connection this account no longer uses; one InferLab doesn't confirm ending is kept as unended. */
   async #endOrKeep(record: SpaceRecord): Promise<void> {
     if (!await this.#signOutRecord(record)) this.ctx.storage.kv.put(SPACE_UNENDED + record.connection.id, record);
+  }
+
+  /** Ends a session never recorded; one InferLab doesn't confirm ending is sealed and kept as unended. */
+  async #endOrKeepGrant(connection: SpaceConnectionInfo, grant: SpaceGrant): Promise<void> {
+    if (await signOutSpace(originOrThrow(this.env), grant.refreshToken)) return;
+    const sealed = await seal(this.#spaceConfig().key, grant, this.#bound(connection.id));
+    this.ctx.storage.kv.put(SPACE_UNENDED + connection.id, { connection, sealed, at: Date.now() } satisfies SpaceRecord);
   }
 
   async #signOutRecord(record: SpaceRecord): Promise<boolean> {
