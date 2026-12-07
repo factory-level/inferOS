@@ -110,7 +110,12 @@ const MCP_TOOLS: FakeTool[] = [
   { name: "read_wiki", product: "infermind", lensScoped: true, bounded: false, readOnly: true, who: ["owner", "observer"] },
   { name: "write_section", product: "infermind", lensScoped: true, bounded: false, who: ["owner"] },
   { name: "issue_list", product: "inferops", lensScoped: false, bounded: true, readOnly: true, who: ["owner", "observer"] },
-  { name: "project_list", product: "inferops", lensScoped: false, bounded: true, readOnly: true, who: ["owner", "observer"] },
+  { name: "project_read", product: "inferops", lensScoped: false, bounded: true, readOnly: true, who: ["owner", "observer"] },
+  // InferOps leaves project_list out of its reviewed list (in a company's own database it reads
+  // with the caller's whole permission set), so it states false and a binding naming it is owner-only.
+  // The facts here mirror InferOps' RESULT_BOUNDED_TOOLS (app/ts/inferlab-mcp/src/tool-meta.ts);
+  // a change to that list is reviewed there, and these fixtures follow it.
+  { name: "project_list", product: "inferops", lensScoped: false, bounded: false, readOnly: true, who: ["owner", "observer"] },
   { name: "issue_update", product: "inferops", lensScoped: false, bounded: false, who: ["owner"] },
   { name: "widget_search", product: "inferops", lensScoped: true, bounded: false, readOnly: true, who: ["owner", "observer"] },
   // Round 1's probe: listed by a collaborator who can't read invoices or issues, and shaped by them.
@@ -1799,7 +1804,7 @@ describe("sharing an MCP app's reads with a collaborator (FAC-413)", () => {
   });
 
   it("admits for an app using only tools whose result depends only on their declared permission", async () => {
-    const subresources = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list&tool=project_list", "share-r1a");
+    const subresources = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list&tool=project_read", "share-r1a");
     const observer = await connect("observer");
     expect(await hooks().verify("share-r1a", [observer.label], subresources)).toEqual([observer.label]);
   });
@@ -1814,6 +1819,14 @@ describe("sharing an MCP app's reads with a collaborator (FAC-413)", () => {
     // One such tool beside a bounded one admits nobody either.
     const both = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list&tool=crm_customer_get", "share-r1c");
     expect(await hooks().verify("share-r1c", [observer.label], both)).toEqual([]);
+  });
+
+  it("round 1: a tool InferOps leaves out of its reviewed list (project_list) is owner-only", async () => {
+    const observer = await connect("observer");
+    const alone = await readAsOwner("inferlab-mcp://acme.operations/#tool=project_list", "share-r1h", "project_list");
+    expect(await hooks().verify("share-r1h", [observer.label], alone)).toEqual([]);
+    const both = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list&tool=project_list", "share-r1i");
+    expect(await hooks().verify("share-r1i", [observer.label], both)).toEqual([]);
   });
 
   it("round 1: a bounded claim never outweighs lens scope or the product", async () => {
