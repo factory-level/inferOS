@@ -56,6 +56,7 @@ type SpaceRecord = { connection: SpaceConnectionInfo; sealed: Sealed; at: number
 /** The connection is gone: InferOps refused its refresh, or it was never made or was removed. */
 export const SPACE_CONNECTION_ENDED = "This Space connection has ended. Connect the Space again from the Workshop.";
 
+const DISCONNECTED_WHILE_CONNECTING = "This connection was disconnected while the Space was connecting. Connect it again.";
 const spaceEnded = () => Object.assign(new Error(SPACE_CONNECTION_ENDED), { name: "ConnectionExpired" });
 
 /** What a facet or verifier gets for one call: a short-lived token and whose it is. */
@@ -184,14 +185,27 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
    * nothing can read with it again, then drops it from its person's subject index.
    */
   async revoke(): Promise<void> {
+    // Overlapping disconnects share one: a second never reports success while the first is still
+    // ending something, and both report what it couldn't end.
+    this.#disconnecting ??= this.#disconnect().finally(() => { this.#disconnecting = null; });
+    return this.#disconnecting;
+  }
+
+  /** The disconnect `revoke` runs, once at a time. */
+  #disconnecting: Promise<void> | null = null;
+
+  async #disconnect(): Promise<void> {
     const current = this.#coordinator.stored();
     const identity = this.ctx.storage.kv.get<Identity>(IDENTITY_KEY);
-    // A refresh in flight rotates the tokens: signing out the old ones would then end nothing
-    // (InferOps answers a retired token as signed out). So every refresh settles first, and its
-    // record, with the current tokens, is what gets captured.
-    while (this.#refreshing.size > 0) await Promise.allSettled(this.#refreshing.values());
+    // A refresh rotates the tokens: signing out the old ones would then end nothing (InferOps answers
+    // a retired token as signed out). So everything running (refreshes, exchanges, commits, pruning)
+    // settles first, and writes what it got to storage, where it is captured below. New refreshes and
+    // exchanges are refused from now until this disconnect ends.
+    while (this.#refreshing.size > 0 || this.#pending.size > 0) {
+      await Promise.allSettled([...this.#refreshing.values(), ...this.#pending]);
+    }
     // Every Space connection (FAC-408 D-13), staged one, and one an earlier disconnect couldn't end.
-    // Captured and deleted with nothing awaited between, so no refresh can start on them after.
+    // Captured and deleted with nothing awaited between.
     const spaces = [SPACE_CONN, SPACE_STAGE, SPACE_UNENDED].flatMap(prefix =>
       [...this.ctx.storage.kv.list<SpaceRecord>({ prefix })].map(([, record]) => record));
     this.#coordinator.clear();
@@ -292,6 +306,12 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
     if (attempt.expiresAt <= Date.now()) return null;
     const callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>(CALLBACK_KEY);
     if (!callback) return null;
+    if (this.#disconnecting) return { error: DISCONNECTED_WHILE_CONNECTING };
+    return this.#track(() => this.#completeSpace(attempt, code, callback));
+  }
+
+  async #completeSpace(attempt: SpaceAttempt, code: string, callback: Fetcher<GatekeeperConnectCallback>)
+      : Promise<{ handoff: ConnectHandoff } | { error: string }> {
     await this.#pruneStages();
     let unkept: SpaceGrant | null = null;
     try {
@@ -316,9 +336,13 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
           "Sign in to InferLab as yourself, then connect the Space again.");
       }
       const stageId = crypto.randomUUID();
-      this.ctx.storage.kv.put(SPACE_STAGE + stageId, {
+      const staged = {
         connection, sealed: await seal(space.key, grant, this.#bound(connection.id)), at: Date.now(),
-      } satisfies SpaceRecord);
+      } satisfies SpaceRecord;
+      this.ctx.storage.kv.put(SPACE_STAGE + stageId, staged);
+      // A disconnect began while this exchanged: it waits for this, captures the stage, ends it and
+      // reports it. Nothing is handed to the Workshop to commit.
+      if (this.#disconnecting) return { error: DISCONNECTED_WHILE_CONNECTING };
       try {
         return { handoff: await callback.reconnectComplete(stageId) };
       } catch (error) {
@@ -337,13 +361,15 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
    * Ends staged connections the person never confirmed: past SPACE_STAGE_MS they can't be committed,
    * so each is signed out and deleted. One that InferLab doesn't confirm ending is kept as unended.
    */
-  async #pruneStages(): Promise<void> {
-    const cutoff = Date.now() - SPACE_STAGE_MS;
-    for (const [key, record] of this.ctx.storage.kv.list<SpaceRecord>({ prefix: SPACE_STAGE })) {
-      if (record.at >= cutoff) continue;
-      this.ctx.storage.kv.delete(key);
-      await this.#endOrKeep(record);
-    }
+  #pruneStages(): Promise<void> {
+    return this.#track(async () => {
+      const cutoff = Date.now() - SPACE_STAGE_MS;
+      for (const [key, record] of this.ctx.storage.kv.list<SpaceRecord>({ prefix: SPACE_STAGE })) {
+        if (record.at >= cutoff) continue;
+        this.ctx.storage.kv.delete(key);
+        await this.#endOrKeep(record);
+      }
+    });
   }
 
   /** Whether `stageId` is a staged Space connection of this account. */
@@ -356,6 +382,10 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
    * so a Space has one connection here. Refuses an unknown or stale stage.
    */
   async commitSpaceConnection(stageId: string): Promise<void> {
+    return this.#track(() => this.#commitSpace(stageId));
+  }
+
+  async #commitSpace(stageId: string): Promise<void> {
     const staged = this.ctx.storage.kv.get<SpaceRecord>(SPACE_STAGE + stageId);
     this.ctx.storage.kv.delete(SPACE_STAGE + stageId);
     if (!staged) throw new Error("That Space connection was not staged here.");
@@ -419,10 +449,25 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
   /** One refresh at a time per connection: a second caller waits for the first's tokens (D-9). */
   #refreshing = new Map<string, Promise<SpaceGrant>>();
 
+  /** Space work that can produce or end a grant (exchanges, commits, pruning): a disconnect waits for it. */
+  #pending = new Set<Promise<unknown>>();
+
+  #track<T>(work: () => Promise<T>): Promise<T> {
+    const running = work();
+    this.#pending.add(running);
+    void running.then(() => this.#pending.delete(running), () => this.#pending.delete(running));
+    return running;
+  }
+
   #refreshSpace(record: SpaceRecord, current: SpaceGrant): Promise<SpaceGrant> {
     const id = record.connection.id;
     const running = this.#refreshing.get(id);
     if (running) return running;
+    // A read that began before a disconnect never starts a refresh during or after it: the disconnect
+    // may already have captured the tokens a refresh would retire.
+    if (this.#disconnecting || this.ctx.storage.kv.get(SPACE_CONN + id) === undefined) {
+      return Promise.reject(spaceEnded());
+    }
     const next = (async () => {
       const refreshed = await refreshSpaceGrant(originOrThrow(this.env), current);
       if (refreshed === "ended") {
@@ -430,8 +475,8 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
         throw spaceEnded();
       }
       const sealed = await seal(this.#spaceConfig().key, refreshed, this.#bound(id));
-      // Disconnected, or replaced, while InferLab answered: the record is gone, so these new tokens
-      // are ended, never written back where a deleted connection would come alive again.
+      // Replaced while InferLab answered: the record is gone, so these new tokens are ended, never
+      // written back where a deleted connection would come alive again.
       if (this.ctx.storage.kv.get(SPACE_CONN + id) === undefined) {
         if (!await signOutSpace(originOrThrow(this.env), refreshed.refreshToken)) {
           this.ctx.storage.kv.put(SPACE_UNENDED + id, { ...record, sealed } satisfies SpaceRecord);

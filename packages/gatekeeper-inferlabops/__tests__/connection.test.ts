@@ -345,6 +345,17 @@ let spaceUnauthorizedOnce = false;
 let holdSpaceRefresh: Promise<void> | null = null;
 /** InferLab doesn't confirm ending a Space connection (an outage at sign-out). */
 let spaceSignOutFails = false;
+/** Calls held until released: the next call whose `METHOD path` starts with a key waits for its release. */
+let holds: [string, Promise<void>][] = [];
+function holdNext(key: string): () => void {
+  let release!: () => void;
+  holds.push([key, new Promise<void>(r => { release = r; })]);
+  return release;
+}
+/** Waits, a little at a time, until `ready` holds (or gives up, and the caller's expectation says so). */
+async function until(ready: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !ready(); i++) await new Promise(r => setTimeout(r, 5));
+}
 
 /** A space_connection token as InferOps signs it: `sub` the person, `scn` the connection and Space. */
 function spaceJwt(connectionId: string, bend: typeof spaceClaimsBend = "none"): string {
@@ -444,7 +455,7 @@ beforeEach(() => {
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
   usedKeys = new Map(); failNextReview = false; logoutFails = false; companyAnswer = null;
   resolveCalls = []; resolveRefused = false; busEvents = new Map();
-  spaceCodes = new Map(); spaceTokens = new Map(); spaceRefreshes = new Map(); spaceConnections = new Map();
+  spaceCodes = new Map(); spaceTokens = new Map(); spaceRefreshes = new Map(); spaceConnections = new Map(); holds = [];
   spaceClaimsBend = "none"; refuseSpaceResource = false; spaceUnauthorizedOnce = false; holdSpaceRefresh = null; spaceSignOutFails = false;
   vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.url);
@@ -455,9 +466,14 @@ beforeEach(() => {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     seen.push({ method: init?.method ?? "GET", path: url.pathname, headers, body });
     const bearer = headers.authorization?.replace(/^Bearer /, "") ?? "";
-    const spaced = spaceAnswer(init?.method ?? "GET", url.pathname, bearer, headers, body);
-    if (spaced) return spaced;
-    return answer(init?.method ?? "GET", url.pathname, url.searchParams, tokens.get(bearer) ?? null, headers, body);
+    const respond = () => spaceAnswer(init?.method ?? "GET", url.pathname, bearer, headers, body)
+      ?? answer(init?.method ?? "GET", url.pathname, url.searchParams, tokens.get(bearer) ?? null, headers, body);
+    const held = holds.findIndex(([key]) => `${init?.method ?? "GET"} ${url.pathname}`.startsWith(key));
+    if (held >= 0) {
+      const [[, wait]] = holds.splice(held, 1);
+      return wait.then(respond);
+    }
+    return respond();
   });
 });
 
@@ -2324,6 +2340,119 @@ describe("Space connections (FAC-408 D-13)", () => {
     expect(await hooks().revokeOutcome(label)).toBeNull();
     expect(first.revoked).toBe(true);
   });
+
+  it("a read that began before a disconnect never refreshes after it started", async () => {
+    const { label } = await connected();
+    await hooks().open(label, SPACE_ADDRESS, "sp-pending");
+    const connection = [...spaceConnections.values()].at(-1)!;
+    // The read is on the wire before the disconnect, and answers 401 only once it has started.
+    const releaseRead = holdNext("GET /metrics/business-summary");
+    spaceUnauthorizedOnce = true;
+    const reading = call("sp-pending", "getBusinessSummary").catch(() => null);
+    await until(() => seen.some(r => r.path === "/metrics/business-summary"));
+    // The disconnect has captured the tokens and is signing the company-wide session out.
+    const releaseLogout = holdNext("POST /auth/logout");
+    const disconnecting = hooks().revokeOutcome(label);
+    await until(() => seen.some(r => r.path === "/auth/logout"));
+    releaseRead();
+    await reading;
+    // No refresh: one now would retire the very tokens the disconnect is about to end.
+    expect(seen.filter(r => r.path === "/auth/space-connection/refresh")).toEqual([]);
+    releaseLogout();
+    expect(await disconnecting).toBeNull();
+    expect(connection.revoked).toBe(true);
+  });
+
+  it("a disconnect during a Space exchange waits for it, then ends what it made, and reports what it couldn't", async () => {
+    const { label } = await connect("owner");
+    const accountId = await hooks().accountIdOf(label);
+    const account = env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId));
+    expect((await hooks().spaceConfigurator(label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const url = new URL((await hooks().ensureResources(label, [SPACE_PATTERN])).url!);
+    const code = `space-code-${++codes}`;
+    spaceCodes.set(code, { who: "owner", challenge: url.searchParams.get("code_challenge")!, used: false,
+      redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!,
+      spaceId: url.searchParams.get("space")! });
+    const releaseExchange = holdNext("POST /auth/space-connection/token");
+    const page = getSpace(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    await until(() => seen.some(r => r.path === "/auth/space-connection/token"));
+    let settled = false;
+    const disconnecting = hooks().revokeOutcome(label).finally(() => { settled = true; });
+    for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 10));
+    // It can't finish while the exchange may still return a live session it would never see.
+    expect(settled).toBe(false);
+    spaceSignOutFails = true;
+    releaseExchange();
+    // The person is told; nothing is handed to the Workshop to commit.
+    const answered = await (await page).text();
+    expect(answered).toMatch(/disconnected while the Space was connecting/);
+    // The session that exchange made is the disconnect's to end; InferLab doesn't confirm, so it says so.
+    expect(await disconnecting).toMatch(/Connected apps/);
+    const [madeId, made] = [...spaceConnections.entries()].at(-1)!;
+    expect(made.revoked).toBe(false);
+    const keys = await runInDurableObject(account, (_i, state) => [...state.storage.kv.list()].map(([k]) => k));
+    expect(keys.filter(k => k.startsWith("space-stage:") || k.startsWith("space-conn:"))).toEqual([]);
+    expect(keys).toContain(`space-unended:${madeId}`);
+    spaceSignOutFails = false;
+    expect(await revokeAgain(accountId)).toBeNull();
+    expect(made.revoked).toBe(true);
+  });
+
+  it("a callback that arrives while a disconnect is under way exchanges nothing", async () => {
+    const { label } = await connect("owner");
+    expect((await hooks().spaceConfigurator(label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    // Two hand-offs begun; the first's exchange is held, so the disconnect is still waiting on it
+    // when the second's callback arrives.
+    const legs = [];
+    for (let i = 0; i < 2; i++) {
+      const url = new URL((await hooks().ensureResources(label, [SPACE_PATTERN])).url!);
+      const code = `space-code-${++codes}`;
+      spaceCodes.set(code, { who: "owner", challenge: url.searchParams.get("code_challenge")!, used: false,
+        redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!,
+        spaceId: url.searchParams.get("space")! });
+      legs.push(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    }
+    const releaseExchange = holdNext("POST /auth/space-connection/token");
+    const first = getSpace(legs[0]!);
+    await until(() => seen.some(r => r.path === "/auth/space-connection/token"));
+    const disconnecting = hooks().revokeOutcome(label);
+    for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 10));
+    const second = await getSpace(legs[1]!);
+    expect(await second.text()).toMatch(/disconnected while the Space was connecting/);
+    expect(seen.filter(r => r.path === "/auth/space-connection/token")).toHaveLength(1);
+    releaseExchange();
+    await first;
+    expect(await disconnecting).toBeNull();
+    expect([...spaceConnections.values()].every(c => c.revoked)).toBe(true);
+  });
+
+  it("overlapping disconnects share one outcome: neither reports success while the other can't end a connection", async () => {
+    const { label } = await connected();
+    const accountId = await hooks().accountIdOf(label);
+    spaceSignOutFails = true;
+    // The first has captured and deleted everything, and waits on InferLab to end the Space
+    // connection, when the second arrives to an empty account.
+    const releaseSignOut = holdNext("POST /auth/sign-out");
+    const first = hooks().revokeOutcome(label);
+    await until(() => seen.some(r => r.path === "/auth/sign-out"));
+    const second = revokeAgain(accountId);
+    for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 10));
+    releaseSignOut();
+    expect(await first).toMatch(/Connected apps/);
+    expect(await second).toMatch(/Connected apps/);
+  });
+
+  it("a disconnect after an earlier one finished starts afresh, and retries what that one couldn't end", async () => {
+    const { label } = await connected();
+    const accountId = await hooks().accountIdOf(label);
+    const connection = [...spaceConnections.values()].at(-1)!;
+    spaceSignOutFails = true;
+    expect(await hooks().revokeOutcome(label)).toMatch(/Connected apps/);
+    spaceSignOutFails = false;
+    expect(await revokeAgain(accountId)).toBeNull();
+    expect(connection.revoked).toBe(true);
+  });
+
 
   it("a connection replaced while it refreshes ends its new tokens, or keeps them to retry; never writes them back", async () => {
     const { label } = await connect("owner");
