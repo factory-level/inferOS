@@ -20,9 +20,12 @@ export const wrangler = DEFAULT_GATEKEEPER_WRANGLER;
  * ConnectAttempt: one short-lived connect. OperationsAccount: one person's tokens. SubjectIndex:
  * which connection is whose, for the attention authority. ProjectGatekeeper: one Project facet.
  * ProjectEventDriver (v2, FAC-236): the deployment's one receiver of InferOps events and their hooks.
+ * SpaceGatekeeper (v4, FAC-408 D-13): one Space facet, read through the person's own Space
+ * connection. Optional: only with INFERLAB_APP_ORIGIN and the secret INFERLAB_SPACE_CONNECTION_KEY.
  */
 export const migrations: DurableObjectMigration[] = [
   { tag: "v1", new_sqlite_classes: ["ConnectAttempt", "OperationsAccount", "SubjectIndex", "ProjectGatekeeper"] },
   { tag: "v2", new_sqlite_classes: ["ProjectEventDriver"] },
   { tag: "v3", new_sqlite_classes: ["InferlabMcpGatekeeper"] },
+  { tag: "v4", new_sqlite_classes: ["SpaceGatekeeper"] },
 ];

@@ -39,20 +39,29 @@ import type {
   ResourceDescription, SupportedResource, VendorDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
 import { type CallCredentials, OperationsAccount, SubjectIndex, VENDOR_ID, isDefiniteNo, subjectIndexName } from "./account";
-import { DESTINATION_KEY, EVENTS_PATH, GATEKEEPER_PATH, type OperationsConfig, inferLabTarget, readConfig, receivesEventsFor, redirectUriFor } from "./config";
+import {
+  DESTINATION_KEY, EVENTS_PATH, GATEKEEPER_PATH, type OperationsConfig, SPACE_CONNECTION_PATH, inferLabTarget, readConfig,
+  readSpaceConfig, receivesEventsFor, redirectUriFor, spaceRedirectUriFor,
+} from "./config";
 import {
   type BusinessEvent, type BusinessEventType, EVENTS_NOT_CONFIGURED, EVENT_TYPES, type EventData,
   PROJECT_HOOK_TYPES, type ProjectEventDelivery, type ProjectEventHookTarget, type StoredEvent, businessProjectId,
   eventHookDescription, forgetEventHooks, handleEventDelivery, isBusinessEvent, isCommittedBusinessEvent,
+  spaceHookDescription,
 } from "./events";
 import {
   ConnectFailure, INFERLAB_CLIENT_ID, InferOpsApiError, type LocationRecord, OTHER_COMPANY, type ProjectRecord,
   apiRequest, exchangeCode, locationOf, locationPageOf, logout, projectOf,
 } from "./inferops-api";
 import type {
-  Location, LocationPage, Project, ProjectBusinessEvent, ProjectBusinessEventType, ProjectEvent, ProjectEventType,
-  ProjectSession, ReviewRequest, LocationReviewDecision,
+  InferOpsRecord, Location, LocationPage, Project, ProjectBusinessEvent, ProjectBusinessEventType, ProjectEvent,
+  ProjectEventType, ProjectSession, ReviewRequest, LocationReviewDecision, SpaceEvent, SpaceEventHook, SpaceSession,
 } from "./types";
+import {
+  SPACE_HOOK_TYPES, SPACE_RESOURCE, SPACE_RESOURCE_PATH, type SpaceHookType, parseSpaceAddress,
+  CRM_ID,
+} from "./space-connection";
+import SPACE_CONFIGURATOR_HTML from "./generated/space-configurator-ui.txt";
 import MCP_CONFIGURATOR_HTML from "./generated/mcp-configurator-ui.txt";
 import PROJECT_CONFIGURATOR_HTML from "./generated/project-configurator-ui.txt";
 import TYPES_CODE from "./types.txt";
@@ -66,6 +75,9 @@ import { isValidToolName } from "@gadgets/mcp-shared/client";
 export { InferlabMcpGatekeeper } from "./mcp";
 export { OperationsAccount, SubjectIndex };
 export { ProjectEventDriver, ProjectEventHookController } from "./events";
+
+/** Added to the refusal when InferLab didn't confirm ending the session it opened. */
+const OTHER_COMPANY_NOT_ENDED = "InferLab didn't confirm ending the session it opened; sign out of InferLab, or it may stay live until it expires.";
 
 const logger = createLogger<{ vendorId: string }>({ component: "gatekeeper.inferlabops", vendorId: VENDOR_ID });
 
@@ -178,9 +190,12 @@ export class ConnectAttempt extends DurableObject<Cloudflare.Env> {
       const { grant, identity } = await exchangeCode(inferLabTarget(config), code, flow.codeVerifier, flow.redirectUri);
       if (identity.tenantId !== config.tenantId) {
         // InferOps already refuses this (ADR 0009 T6); a second check costs nothing.
-        await logout(inferLabTarget(config), grant.refreshToken);
-        logger.warn("InferLab session from another company refused", { event: "inferlabops.other_company" });
-        throw new ConnectFailure(OTHER_COMPANY);
+        // No account exists to keep this session for a retry, so an unconfirmed end is told, not hidden.
+        const ended = await logout(inferLabTarget(config), grant.refreshToken);
+        logger.warn(ended ? "InferLab session from another company refused"
+          : "InferLab session from another company refused; InferLab didn't confirm ending it",
+          { event: "inferlabops.other_company" });
+        throw new ConnectFailure(ended ? OTHER_COMPANY : `${OTHER_COMPANY} ${OTHER_COMPANY_NOT_ENDED}`);
       }
       const accountId = this.ctx.exports.OperationsAccount.newUniqueId();
       await this.ctx.exports.OperationsAccount.get(accountId).install(grant, identity, callback);
@@ -234,12 +249,18 @@ export class GatekeeperVendor extends WorkerEntrypoint<Cloudflare.Env> implement
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return [INFERLAB_MCP_RESOURCE, INFERCRM_RESOURCE, PROJECT_RESOURCE];
+    return supportedResources(this.env);
   }
 
   async getTypeScriptTypes(): Promise<string> {
     return TYPES_CODE;
   }
+}
+
+/** Every resource kind; the Space only where Space connections are configured (FAC-408 D-13). */
+function supportedResources(env: Cloudflare.Env): SupportedResource[] {
+  const resources = [INFERLAB_MCP_RESOURCE, INFERCRM_RESOURCE, PROJECT_RESOURCE];
+  return "off" in readSpaceConfig(env) ? resources : [...resources, SPACE_RESOURCE];
 }
 
 // ── The person's account ────────────────────────────────────────────────────────────────────────
@@ -282,7 +303,7 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
   }
 
   async getSupportedResources(): Promise<SupportedResource[]> {
-    return [INFERLAB_MCP_RESOURCE, INFERCRM_RESOURCE, PROJECT_RESOURCE];
+    return supportedResources(this.env);
   }
 
   /**
@@ -305,6 +326,8 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
       };
       return { class: this.ctx.exports.InferlabMcpGatekeeper({ props }), resource: mcp.product === "infercrm" ? INFERCRM_RESOURCE : INFERLAB_MCP_RESOURCE };
     }
+    const spaceAddress = parseSpaceAddress(url);
+    if (spaceAddress) return this.#spaceGatekeeper(spaceAddress);
     const address = parseProjectAddress(url);
     if (!address) throw new Error("That isn't an InferOps Project address (inferops://<company>.<space>/project/project/<id>).");
     const account = accountStub(this.ctx, this.ctx.props.accountId);
@@ -326,7 +349,36 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
     return { class: this.ctx.exports.ProjectGatekeeper({ props }), resource: PROJECT_RESOURCE };
   }
 
+  /**
+   * A Space binding (FAC-408 D-13): the company and Space checked with the person's company-wide
+   * access, then their committed Space connection to it, which every read of the binding uses.
+   * Without one, connect it from the configurator first: InferLab asks the person to confirm it.
+   */
+  async #spaceGatekeeper(address: { tenantSlug: string; spaceSlug: string })
+      : Promise<{ class: DurableObjectClass<Gatekeeper<unknown>>; resource: SupportedResource }> {
+    const space = readSpaceConfig(this.env);
+    if ("off" in space) throw new Error(space.off);
+    const account = accountStub(this.ctx, this.ctx.props.accountId);
+    const company = await account.company();
+    if (company.slug !== address.tenantSlug) throw named("NotFound", "That Space isn't in your company.");
+    const workspace = company.workspaces.find(w => w.slug === address.spaceSlug);
+    if (!workspace) throw named("NotFound", "You don't hold that Space.");
+    const connectionId = await account.spaceConnectionFor(workspace.id);
+    if (!connectionId) throw new Error("Connect this Space in InferLab first: use Connect in InferLab in the configurator.");
+    const props: SpaceProps = {
+      accountId: this.ctx.props.accountId, tenantId: company.tenantId, tenantSlug: company.slug,
+      workspaceId: workspace.id, workspaceSlug: workspace.slug, connectionId,
+    };
+    return { class: this.ctx.exports.SpaceGatekeeper({ props }), resource: SPACE_RESOURCE };
+  }
+
   async startResourceConfigurator(resourceUrlPattern: string): Promise<ResourceConfiguratorFrame> {
+    if (resourceUrlPattern === SPACE_RESOURCE.urlPattern) {
+      const space = readSpaceConfig(this.env);
+      if ("off" in space) throw new Error(space.off);
+      return { iframeHtml: SPACE_CONFIGURATOR_HTML,
+        ui: new RpcStub(new SpaceConfiguratorUI(this.env, this.ctx.exports, this.ctx.props.accountId)) };
+    }
     if (resourceUrlPattern === INFERLAB_MCP_RESOURCE.urlPattern || resourceUrlPattern === INFERCRM_RESOURCE.urlPattern) {
       return { iframeHtml: MCP_CONFIGURATOR_HTML, ui: new RpcStub(new InferlabMcpConfigurator(resourceUrlPattern === INFERCRM_RESOURCE.urlPattern ? "infercrm" : "inferlab")) };
     }
@@ -351,8 +403,15 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
     throw new Error("Disconnect InferLab operations, then connect it again.");
   }
 
-  async commitReconnect(_stageId: string): Promise<void> {
-    throw new Error("Disconnect InferLab operations, then connect it again.");
+  /**
+   * Commits a Space connection the person confirmed in InferLab (FAC-408 D-13): the Workshop calls
+   * this once it has checked that the browser that finished the hand-off is the account's owner.
+   * Any other stage is a reconnect, which v1 doesn't do.
+   */
+  async commitReconnect(stageId: string): Promise<void> {
+    const account = accountStub(this.ctx, this.ctx.props.accountId);
+    if (!await account.hasSpaceStage(stageId)) throw new Error("Disconnect InferLab operations, then connect it again.");
+    await account.commitSpaceConnection(stageId);
   }
 
   async getAuthenticatedEmail(): Promise<string | null> {
@@ -373,8 +432,16 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
     return this.ctx.exports.OperationsVerifier({ props: { accountId: this.ctx.props.accountId } });
   }
 
-  async ensureResources(_resourceUrlPatterns: string[]): Promise<{ url?: string }> {
-    return {};
+  /**
+   * A Space binding needs the person's own confirm in InferLab: for the Space the configurator chose,
+   * the InferLab hand-off's URL, which the Workshop opens as a pop-up. Nothing when the account
+   * already holds a connection to it, or for any other resource.
+   */
+  async ensureResources(resourceUrlPatterns: string[]): Promise<{ url?: string }> {
+    if (!resourceUrlPatterns.includes(SPACE_RESOURCE.urlPattern)) return {};
+    const config = configOrThrow(this.env);
+    const url = await accountStub(this.ctx, this.ctx.props.accountId).beginSpaceHandoff(spaceRedirectUriFor(config));
+    return url ? { url } : {};
   }
 }
 
@@ -1013,6 +1080,295 @@ function businessEventOf(body: unknown): BusinessEvent {
   };
 }
 
+// ── A Space, read-only, through its own Space connection (FAC-408 D-13) ───────────────────────
+
+type SpaceProps = {
+  accountId: string; tenantId: string; tenantSlug: string; workspaceId: string; workspaceSlug: string;
+  /** The committed Space connection whose own token every read and every delivery uses. */
+  connectionId: string;
+};
+
+/** The Space subresource every Space read and delivery reports. Only the owner is ever admitted. */
+function spaceSubresource(p: { tenantId: string; workspaceId: string }): string {
+  return formatSubresourceId({ fragments: [
+    { name: "tenant", id: p.tenantId }, { name: "workspace", id: p.workspaceId }, { name: "space", id: p.workspaceId },
+  ] });
+}
+
+const SPACE_ENDED = "This Space connection has ended, or was revoked in InferLab. Connect the Space again from the Workshop.";
+
+/** The Space configurator's capability: the address's shape, this account's connection to it, and the choice. */
+class SpaceConfiguratorUI extends RpcTarget {
+  constructor(private readonly env: Cloudflare.Env, private readonly exports: Cloudflare.Exports,
+              private readonly accountId: string) { super(); }
+
+  async resourceUrl(address: string | null | undefined): Promise<string> {
+    const parsed = typeof address === "string" ? parseSpaceAddress(address.trim()) : null;
+    if (!parsed) throw new Error("That isn't an InferOps Space address.");
+    return `inferops://${parsed.tenantSlug}.${parsed.spaceSlug}/space`;
+  }
+
+  async status(address: string | null | undefined): Promise<{ state: "connected" | "needsConnection" }> {
+    const { account, space } = await this.#space(address);
+    return { state: await account.spaceConnectionFor(space.id) ? "connected" : "needsConnection" };
+  }
+
+  async choose(address: string | null | undefined): Promise<void> {
+    const { account, space } = await this.#space(address);
+    await account.chooseSpace(space.id);
+  }
+
+  /** The Space the address names, checked with the person's company-wide access: theirs, in their company. */
+  async #space(address: string | null | undefined) {
+    const parsed = typeof address === "string" ? parseSpaceAddress(address.trim()) : null;
+    if (!parsed) throw new Error("That isn't an InferOps Space address.");
+    const account = this.exports.OperationsAccount.get(this.exports.OperationsAccount.idFromString(this.accountId));
+    const company = await account.company();
+    const space = company.workspaces.find(w => w.slug === parsed.spaceSlug);
+    if (company.slug !== parsed.tenantSlug || !space) throw named("NotFound", "You don't hold that Space in your company.");
+    return { account, space };
+  }
+}
+
+/** What a Space session or a Space Hook delivery reaches InferOps through: the connection's reads only. */
+type SpaceAccess = {
+  props: SpaceProps;
+  read<T>(path: string, parse: (value: unknown) => T): Promise<T>;
+  subscribe(queue: RpcStub<ApprovalQueue>, hook: RpcStub<SpaceEventHook>, types: unknown): Promise<void>;
+};
+
+/**
+ * One Space binding. Owner-only: the connection is the person's own confirm in InferLab, so no
+ * observer or collaborator is ever admitted. It holds no token: each read asks the person's
+ * OperationsAccount, which calls InferOps with the connection's token.
+ */
+@validateRpc()
+export class SpaceGatekeeper extends DurableObject<Cloudflare.Env, SpaceProps> implements Gatekeeper<SpaceSession> {
+  async describe(): Promise<ResourceDescription> {
+    const p = this.ctx.props;
+    return {
+      url: `inferops://${p.tenantSlug}.${p.workspaceSlug}/space`,
+      title: "InferOps Space (read-only)",
+      snippet: `Space ${p.workspaceSlug}: business summary, invoices and CRM deals`,
+      suggestedBindingName: "INFEROPS_SPACE",
+      tsType: "SpaceSession",
+      hookTsType: "SpaceEventHook",
+    };
+  }
+
+  async getTypeScriptTypes(): Promise<string> {
+    return TYPES_CODE;
+  }
+
+  async getAutoApprovableActions(): Promise<ActionKind[]> {
+    return [];
+  }
+
+  @skipRpcValidation()
+  async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<SpaceSession> {
+    return new SpaceSessionImpl(approvalQueue.dup(), this.#access());
+  }
+
+  #access(): SpaceAccess {
+    return {
+      props: this.ctx.props,
+      read: (path, parse) => this.#read(path, parse),
+      subscribe: (queue, hook, types) => this.#subscribe(queue, hook, types),
+    };
+  }
+
+  /** One read with the Space connection's own token, as the error a Gadget is documented to see. */
+  async #read<T>(path: string, parse: (value: unknown) => T): Promise<T> {
+    const p = this.ctx.props;
+    // Unwrapped by hand: RPC's mapped type turns `unknown` into `never`.
+    const outcome = await accountStub(this.ctx, p.accountId).spaceRead(p.connectionId, path) as
+      { body: unknown } | { refused: 403 | 404 } | { ended: true };
+    if ("ended" in outcome) throw named("ConnectionExpired", SPACE_ENDED);
+    if ("refused" in outcome) {
+      throw outcome.refused === 404 ? named("NotFound", "Not found.")
+        : named("Forbidden", "This Space connection doesn't allow this.");
+    }
+    return parse(outcome.body);
+  }
+
+  /**
+   * Bind a Space Hook through the Workshop, which keeps it disabled until the user enables it. It is
+   * matched by this Space and its types alone, with no Project, and carries this binding's connection.
+   */
+  async #subscribe(queue: RpcStub<ApprovalQueue>, hook: RpcStub<SpaceEventHook>, requested: unknown): Promise<void> {
+    const p = this.ctx.props;
+    const types = spaceHookTypesOf(requested);
+    if (!receivesEventsFor(this.env, p.workspaceId)) throw new Error(EVENTS_NOT_CONFIGURED);
+    // Refuses before the user is asked if the connection can't read the Space now.
+    await this.#read("/metrics/business-summary", value => value);
+    using delivery: RpcStub<ProjectEventDelivery> = await this.ctx.restore({ kind: "space-events" });
+    const controller = this.ctx.exports.ProjectEventHookController({ props: {
+      key: crypto.randomUUID(), accountId: p.accountId, tenantId: p.tenantId, workspaceId: p.workspaceId,
+      projectId: "", scope: "space", connectionId: p.connectionId, types, delivery,
+    } });
+    // @ts-expect-error Workers widens the controller's hook type across bindHook RPC.
+    await queue.bindHook(controller, hook, spaceHookDescription(p.workspaceId, types));
+  }
+
+  /** The target of a Space Hook's delivery stub, minted by `#subscribe`. */
+  [restore](_params: { kind: "space-events" }): ProjectEventDelivery {
+    return new SpaceEventDeliveryImpl(this.#access());
+  }
+
+  @skipRpcValidation()
+  async applyAction(actionId: number, _cache?: unknown): Promise<void> {
+    throw new Error(`Unknown action: ${actionId}`);
+  }
+
+  async rejectAction(_actionId: number): Promise<void> {}
+
+  async revertAction(_actionId: number): Promise<{ message: string; canRetry: boolean }> {
+    return { message: "A Space connection only reads.", canRetry: false };
+  }
+
+  async getHistoricalSubresources(): Promise<string[]> {
+    return [];
+  }
+
+  /** Owner-only: nobody else is admitted to what this connection read. */
+  async verifyObserverAccess(_observers: { id: string; verifier: Fetcher<GatekeeperUserVerifier> }[],
+                             _subresources: string[]): Promise<{ allowedObserverIds: string[] }> {
+    return { allowedObserverIds: [] };
+  }
+
+  async addObserver(_id: string, _verifier: Fetcher<GatekeeperUserVerifier>): Promise<void> {
+    throw new Error("A Space connection is used only by the person who made it.");
+  }
+
+  async removeObserver(_id: string): Promise<void> {}
+}
+
+/** An InferOps answer a Gadget receives as is, read-only: a JSON object, or it is unreadable. */
+function recordOf(value: unknown): InferOpsRecord {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new InferOpsApiError(502, null, "InferOps returned a malformed record.");
+  return value as InferOpsRecord;
+}
+
+class SpaceSessionImpl extends RpcTarget implements SpaceSession {
+  readonly #queue: RpcStub<ApprovalQueue>;
+  readonly #gk: SpaceAccess;
+
+  constructor(queue: RpcStub<ApprovalQueue>, gk: SpaceAccess) {
+    super();
+    this.#queue = queue;
+    this.#gk = gk;
+  }
+
+  [Symbol.dispose](): void {
+    this.#queue[Symbol.dispose]();
+  }
+
+  async #observe(title: string, description: string): Promise<void> {
+    await this.#queue.authorizeObservation({
+      title, description, containsRestrictedData: true, subresources: [spaceSubresource(this.#gk.props)],
+    });
+  }
+
+  async getBusinessSummary(): Promise<InferOpsRecord> {
+    const summary = await this.#gk.read("/metrics/business-summary", recordOf);
+    await this.#observe("Read an InferOps Space summary", `Read the business summary of Space ${this.#gk.props.workspaceSlug}.`);
+    return summary;
+  }
+
+  async listInvoices(): Promise<InferOpsRecord> {
+    const invoices = await this.#gk.read("/invoices", recordOf);
+    await this.#observe("Listed InferOps invoices", `Listed the invoices of Space ${this.#gk.props.workspaceSlug}.`);
+    return invoices;
+  }
+
+  async getInvoice(invoiceId: string): Promise<InferOpsRecord> {
+    const id = invoiceId.toLowerCase();
+    if (!UUID.test(id)) throw named("NotFound", "Not found.");
+    const invoice = await this.#gk.read(`/invoices/${id}`, recordOf);
+    await this.#observe("Read an InferOps invoice", `Read invoice ${id}.`);
+    return invoice;
+  }
+
+  async getDeal(dealId: string): Promise<InferOpsRecord> {
+    // A CRM id as InferOps takes it (`CrmIdSchema`): case-sensitive, so kept verbatim.
+    const id = dealId;
+    if (typeof id !== "string" || !CRM_ID.test(id)) throw named("NotFound", "Not found.");
+    const deal = await this.#gk.read(`/crm/deals/${id}`, recordOf);
+    await this.#observe("Read an InferOps CRM deal", `Read deal ${id}.`);
+    return deal;
+  }
+
+  async subscribe(hook: RpcStub<SpaceEventHook>, types?: SpaceHookType[]): Promise<void> {
+    await this.#gk.subscribe(this.#queue, hook, types);
+  }
+}
+
+/** The types a Space Hook asked for: all of them when it named none, else each distinct one it may watch. */
+function spaceHookTypesOf(requested: unknown): SpaceHookType[] {
+  if (requested === undefined) return [...SPACE_HOOK_TYPES];
+  const allowed = SPACE_HOOK_TYPES as readonly unknown[];
+  if (!Array.isArray(requested) || requested.length === 0 || !requested.every(t => allowed.includes(t))) {
+    throw new TypeError(`types must name at least one of: ${SPACE_HOOK_TYPES.join(", ")}.`);
+  }
+  return [...new Set(requested as SpaceHookType[])];
+}
+
+/**
+ * A Space Hook's delivery: the event and its record re-read now with the Space connection's own
+ * token. InferOps answers them only in its Space, only for its version's events and reads, and
+ * only while the person may still hold the connection. Anything it refuses, or a connection that
+ * has ended, drops the delivery and logs it as refused; the hook never receives the stored copy.
+ */
+@validateRpc()
+class SpaceEventDeliveryImpl extends RpcTarget implements ProjectEventDelivery {
+  readonly #gk: SpaceAccess;
+
+  constructor(gk: SpaceAccess) {
+    super();
+    this.#gk = gk;
+  }
+
+  async deliver(callback: RpcStub<ProjectEventHookTarget>, approvalQueue: RpcStub<ApprovalQueue>,
+                event: StoredEvent): Promise<void> {
+    const p = this.#gk.props;
+    if (event.tenantId !== p.tenantId || event.workspaceId !== p.workspaceId || !isBusinessEvent(event)
+        || !(SPACE_HOOK_TYPES as readonly string[]).includes(event.type)) return;
+    const type = event.type as SpaceHookType;
+    let current: BusinessEvent;
+    let record: InferOpsRecord;
+    try {
+      current = await this.#gk.read(`/dispatch/events/${event.eventId}`, businessEventOf);
+      if (current.eventId !== event.eventId || current.type !== event.type || current.tenantId !== p.tenantId
+          || current.workspaceId !== p.workspaceId || current.resource.kind !== event.resource.kind
+          || current.resource.id !== event.resource.id) {
+        logger.warn("refused a Space Hook delivery: InferOps answered another event", { event: "events.delivery.refused" });
+        return;
+      }
+      record = await this.#gk.read(SPACE_RESOURCE_PATH[type](current.resource.id), recordOf);
+    } catch (error) {
+      if (UNDISCLOSED.has((error as Error).name)) {
+        logger.info(`refused a Space Hook delivery: ${(error as Error).name}`, { event: "events.delivery.refused" });
+        return;
+      }
+      throw error;
+    }
+    await approvalQueue.authorizeObservation({
+      title: "Received an InferOps event",
+      description: `A change in Space ${p.workspaceSlug}: ${current.type}.`,
+      containsRestrictedData: true,
+      subresources: [spaceSubresource(p)],
+    });
+    // Owns its queue: released when receiveEvent() returns.
+    using space = new SpaceSessionImpl(approvalQueue.dup(), this.#gk);
+    const hook = callback as unknown as RpcStub<SpaceEventHook>;
+    await hook.receiveEvent({
+      eventId: current.eventId, type, occurredAt: current.occurredAt, workspaceId: current.workspaceId,
+      resource: current.resource, revision: current.revision, dataVersion: current.dataVersion, data: current.data,
+      record, space,
+    } satisfies SpaceEvent);
+  }
+}
+
 // ── Attention authority (FAC-237) ──────────────────────────────────────────────────────────────
 
 /** A target: v1's carries `v: 1`; v2's and v3's (FAC-408, FAC-409) have none. */
@@ -1375,6 +1731,22 @@ function parseState(state: string): { attemptId: string; oauthNonce: string } | 
   return { attemptId, oauthNonce };
 }
 
+/** A Space connection's `state`: `<account id>.<nonce>`, both as this gatekeeper made them. */
+function parseSpaceState(state: string): { accountId: string; nonce: string } | null {
+  const [accountId, nonce, extra] = state.split(".");
+  if (extra !== undefined || !accountId || !/^[0-9a-f]{64}$/.test(accountId) || !nonce || !HEX_64.test(nonce)) return null;
+  return { accountId, nonce };
+}
+
+/** The account a `state` names, or null when it isn't one of this namespace's ids. */
+function accountFor(ctx: ExecutionContext, accountId: string) {
+  try {
+    return ctx.exports.OperationsAccount.get(ctx.exports.OperationsAccount.idFromString(accountId));
+  } catch {
+    return null;
+  }
+}
+
 export default {
   /**
    * The two browser legs under BASE_URL: `/<attempt>/<nonce>` sends the browser to InferLab's
@@ -1418,6 +1790,20 @@ export default {
       // The account chooser stays: the person picks which account (and company) to connect.
       authorize.searchParams.set("prompt", "select_account");
       return Response.redirect(authorize.toString(), 302);
+    }
+
+    // A Space connection's confirm (FAC-408 D-13): InferLab's Connected apps sends the one-time code
+    // here, with `state` naming the account and the attempt's nonce.
+    if (segments.length === 1 && segments[0] === SPACE_CONNECTION_PATH) {
+      const states = url.searchParams.getAll("state");
+      const codes = url.searchParams.getAll("code");
+      const parsed = states.length === 1 ? parseSpaceState(states[0]!) : null;
+      const stub = parsed ? accountFor(ctx, parsed.accountId) : null;
+      if (!parsed || !stub || codes.length !== 1 || url.searchParams.getAll("error").length > 0) return invalidLink();
+      const result = await stub.completeSpaceConnection(parsed.nonce, codes[0]!);
+      if (!result) return invalidLink();
+      if ("error" in result) return htmlResponse(errorPageHtml("The Space wasn't connected", result.error), 502);
+      return htmlResponse(connectHandoffPageHtml(result.handoff));
     }
 
     if (segments.length === 1 && segments[0] === "oauth") {

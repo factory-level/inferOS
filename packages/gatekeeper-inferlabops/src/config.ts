@@ -177,3 +177,48 @@ export function readDestinations(env: EventsEnv): Map<string, EventDestination> 
 /** Whether some destination carries `workspaceId`'s events: what a hook on it needs to fire. */
 export const receivesEventsFor = (env: EventsEnv, workspaceId: string): boolean =>
   [...readDestinations(env).values()].some(d => d.workspaceId === workspaceId.toLowerCase());
+
+// ── Space connection (FAC-408 D-13, inferops ADR 0047) ─────────────────────────────────────────
+
+/**
+ * The path InferOps delivers a Space connection's one-time code to: inferops
+ * `SPACE_CONNECTION_CALLBACK_PATH`, beside this gatekeeper's sign-in callback.
+ */
+export const SPACE_CONNECTION_PATH = "space-connection";
+export const SPACE_CONNECTION_CALLBACK_PATH = `${GATEKEEPER_PATH}/${SPACE_CONNECTION_PATH}`;
+
+/** The settings the Space connection reads, on top of the connection's own. */
+export type SpaceEnv = { INFERLAB_APP_ORIGIN?: string; INFERLAB_SPACE_CONNECTION_KEY?: string };
+
+/** What the Space connection runs with. */
+export type SpaceConfig = {
+  /** The InferLab client's origin, whose Settings → Connected apps confirms a connection. */
+  appOrigin: string;
+  /** The raw AES-256-GCM key the connection's tokens are encrypted with at rest. */
+  key: Uint8Array;
+};
+
+export const SPACE_NOT_CONFIGURED = {
+  appOrigin: "Space connections are off: INFERLAB_APP_ORIGIN is missing or isn't an https origin " +
+    "(or an http loopback origin for local development).",
+  key: "Space connections are off: INFERLAB_SPACE_CONNECTION_KEY is missing or isn't 32 bytes of base64.",
+} as const;
+
+/** The Space connection's settings, or why it is off. The Project binding never depends on them. */
+export function readSpaceConfig(env: SpaceEnv): SpaceConfig | { off: string } {
+  const appOrigin = parseOrigin(env.INFERLAB_APP_ORIGIN);
+  if (!appOrigin) return { off: SPACE_NOT_CONFIGURED.appOrigin };
+  const raw = env.INFERLAB_SPACE_CONNECTION_KEY?.trim() ?? "";
+  let key: Uint8Array;
+  try {
+    key = Uint8Array.from(atob(raw), c => c.charCodeAt(0));
+  } catch {
+    return { off: SPACE_NOT_CONFIGURED.key };
+  }
+  if (key.length !== 32) return { off: SPACE_NOT_CONFIGURED.key };
+  return { appOrigin, key };
+}
+
+/** The exact redirect URI InferOps must accept for a Space connection's code. */
+export const spaceRedirectUriFor = (config: OperationsConfig): string =>
+  `${config.baseUrl}/${SPACE_CONNECTION_PATH}`;

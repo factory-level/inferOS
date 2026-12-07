@@ -11,14 +11,17 @@ import type {
 import {
   GatekeeperVendor as RealVendor, InferLabAttentionAuthority as RealAttention,
   OperationsUser as RealUser, OperationsVerifier as RealVerifier, ProjectGatekeeper,
-  ProjectEventHookController as RealEventController,
+  ProjectEventHookController as RealEventController, SpaceGatekeeper,
 } from "../src/worker.js";
 import type { StoredEvent } from "../src/events.js";
-import type { ProjectBusinessEvent, ProjectEvent } from "../src/types.js";
+import type { ProjectBusinessEvent, ProjectEvent, SpaceEvent } from "../src/types.js";
+import { SPACE_RESOURCE } from "../src/space-connection.js";
 import { subjectIndexName } from "../src/account.js";
 
 export { default } from "../src/worker.js";
-export { InferlabMcpGatekeeper, ConnectAttempt, OperationsAccount, ProjectEventDriver, ProjectGatekeeper, SubjectIndex } from "../src/worker.js";
+export {
+  InferlabMcpGatekeeper, ConnectAttempt, OperationsAccount, ProjectEventDriver, ProjectGatekeeper, SpaceGatekeeper, SubjectIndex,
+} from "../src/worker.js";
 
 export class GatekeeperVendor extends RealVendor {}
 export class OperationsUser extends RealUser {}
@@ -29,8 +32,27 @@ export class ProjectEventHookController extends RealEventController {}
 /** The accounts the fake Workshop received, by attempt label: their account ids. */
 const received = new Map<string, string>();
 
+/** The Space connections each account's callback was told are staged (FAC-408 D-13), by label. */
+const staged = new Map<string, string[]>();
+
+/** Labels whose next `reconnectComplete` throws, as a Workshop that can't stage the hand-off would. */
+const failReconnect = new Set<string>();
+
 export class FakeCallback extends WorkerEntrypoint<Cloudflare.Env, { label: string }>
-    implements Pick<GatekeeperConnectCallback, "complete" | "credentialsExpired"> {
+    implements Pick<GatekeeperConnectCallback, "complete" | "credentialsExpired" | "reconnectComplete"> {
+  /** As the Workshop's: records the stage; the test commits it, as the Workshop does after its owner check. */
+  async reconnectComplete(stageId: string): Promise<ConnectHandoff> {
+    // A test can hold the hand-off (same isolate), to land a disconnect while the Workshop answers.
+    const hold = globalThis as { reconnectHold?: Promise<void>; reconnectHeld?: boolean };
+    if (hold.reconnectHold) {
+      hold.reconnectHeld = true;
+      await hold.reconnectHold;
+    }
+    if (failReconnect.delete(this.ctx.props.label)) throw new Error("The Workshop couldn't stage it.");
+    staged.set(this.ctx.props.label, [...staged.get(this.ctx.props.label) ?? [], stageId]);
+    return { targetOrigin: "http://localhost:8787", ticket: "r".repeat(64) };
+  }
+
   async complete(account: Fetcher<GatekeeperUser>): Promise<ConnectHandoff> {
     // The account id is the user entrypoint's only prop; the test reaches it through describe().
     const subject = await (account as unknown as Fetcher<RealUser>).getAuthenticatedSubject();
@@ -121,6 +143,51 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     const callback = this.#exports.FakeCallback({ props: { label } });
     const stub = this.env.CONNECT_ATTEMPT.get(this.env.CONNECT_ATTEMPT.idFromString(attemptId));
     await stub.start(callback as unknown as Fetcher<GatekeeperConnectCallback>, nonce);
+  }
+
+  // ── Space connections (FAC-408 D-13) ─────────────────────────────────────────────────────────
+
+  /** One call on the Space configurator's capability, as the frame makes it. */
+  async spaceConfigurator(label: string, method: "choose" | "status" | "resourceUrl", address: string)
+      : Promise<{ value?: { state: string } | string | null; error?: string }> {
+    const account = await this.#account(label);
+    try {
+      const frame = await account.startResourceConfigurator(SPACE_RESOURCE.urlPattern);
+      const ui = frame.ui as unknown as Record<string, (a: string) => Promise<{ state: string } | string | undefined>>;
+      return { value: await ui[method]!(address) ?? null };
+    } catch (error) {
+      return { error: `${(error as Error).name}: ${(error as Error).message}` };
+    }
+  }
+
+  async ensureResources(label: string, patterns: string[]): Promise<{ url?: string; error?: string }> {
+    try {
+      return await (await this.#account(label)).ensureResources(patterns);
+    } catch (error) {
+      return { error: (error as Error).message };
+    }
+  }
+
+  /** The Workshop's commit after its owner check; the error message, or null. */
+  async commitReconnect(label: string, stageId: string): Promise<string | null> {
+    try {
+      await (await this.#account(label)).commitReconnect(stageId);
+      return null;
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
+
+  async failNextReconnect(label: string): Promise<void> {
+    failReconnect.add(label);
+  }
+
+  async stagedFor(label: string): Promise<string[]> {
+    return staged.get(label) ?? [];
+  }
+
+  async accountIdOf(label: string): Promise<string> {
+    return this.#accountId(label);
   }
 
   async received(label: string): Promise<string | null> {
@@ -225,6 +292,16 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     await (await this.#account(label)).revoke();
   }
 
+  /** Disconnects, as the Workshop does; the error it reports, or null. */
+  async revokeOutcome(label: string): Promise<string | null> {
+    try {
+      await (await this.#account(label)).revoke();
+      return null;
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
+
   /** The attention authority, as the Workshop's ATTENTION_AUTHORITY binding reaches it. */
   async attention(method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested",
       ...args: unknown[]): Promise<unknown> {
@@ -247,7 +324,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   // One hook at a time: subscribing through a session stores the controller it binds; enabling
   // hands it an initiator whose firings reach `startHook()` here, delivering to a RecordingHook.
 
-  #hook: HookState = { received: [], observations: [], refuse: false, failures: 0, slowMs: 0 };
+  #hook: HookState = { arrived: [], received: [], observations: [], refuse: false, failures: 0, slowMs: 0 };
 
   /** Subscribe through `key`'s session, with its facet's ctx.restore() routed back here. */
   async subscribe(key: string, types?: string[]): Promise<{ description?: HookDescription; error?: string }> {
@@ -300,11 +377,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     Object.assign(this.#hook, behavior);
   }
 
-  readHook(): Pick<HookState, "received" | "observations"> {
-    return { received: this.#hook.received, observations: this.#hook.observations };
+  readHook(): Pick<HookState, "arrived" | "received" | "observations"> {
+    return { arrived: this.#hook.arrived, received: this.#hook.received, observations: this.#hook.observations };
   }
 
   resetHook(): void {
+    this.#hook.arrived.length = 0;
     this.#hook.received.length = 0;
     this.#hook.observations.length = 0;
     this.#hook.refuse = false;
@@ -321,11 +399,15 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
 /** What the test hook and its firings recorded. */
 type HookState = {
+  /** Every event that reached the hook, with what record, before the hook reads anything. */
+  arrived: { eventId: string; record?: Record<string, string | number | boolean | null> }[];
   /** A review request carries `location` and `locationProject`; a business change `resource` and `data`. */
   received: {
     eventId: string; type: string; workspaceId: string; revision: string; projectRead: string;
     location?: string; locationProject?: string;
     resource?: { kind: string; id: string }; dataVersion?: number; data?: Record<string, string | number | boolean | null>;
+    /** A Space Hook's: the record InferOps answered the Space connection at delivery. */
+    record?: Record<string, string | number | boolean | null>;
   }[];
   observations: { title: string; subresources?: string[] }[];
   /** Refuse every firing, as the Workshop does for a disabled or deleted hook. */
@@ -384,8 +466,21 @@ class RecordingHook extends RpcTarget {
     super();
   }
 
-  async receiveEvent(event: ProjectEvent | ProjectBusinessEvent): Promise<void> {
+  async receiveEvent(event: ProjectEvent | ProjectBusinessEvent | SpaceEvent): Promise<void> {
+    this.state.arrived.push({ eventId: event.eventId,
+      ...("record" in event ? { record: event.record as Record<string, string | number | boolean | null> } : {}) });
     if (this.state.slowMs > 0) await new Promise(resolve => setTimeout(resolve, this.state.slowMs));
+    if ("space" in event) {
+      // A Space Hook reads back through the Space connection it was given.
+      const summary = await event.space.getBusinessSummary();
+      this.state.received.push({
+        eventId: event.eventId, type: event.type, workspaceId: event.workspaceId, resource: event.resource,
+        revision: event.revision, dataVersion: event.dataVersion, data: event.data,
+        record: event.record as Record<string, string | number | boolean | null>,
+        projectRead: String(summary.label),
+      });
+      return;
+    }
     const project = await event.project.getProject();
     if ("location" in event) {
       this.state.received.push({
@@ -419,4 +514,11 @@ facetPrototype.testRestoreThrough = async function(hooks, key) {
 /** Deliver through the target the facet's `[restore]()` returns for a hook's delivery stub. */
 facetPrototype.testDeliver = function(callback, queue, event) {
   return (this as unknown as typeof facetPrototype)[restore]({ kind: "project-events" }).deliver(callback, queue, event);
+};
+
+// The Space facet (FAC-408 D-13) routes its hooks the same way, through its own `[restore]`.
+const spacePrototype = SpaceGatekeeper.prototype as unknown as typeof facetPrototype;
+spacePrototype.testRestoreThrough = facetPrototype.testRestoreThrough;
+spacePrototype.testDeliver = function(callback, queue, event) {
+  return (this as unknown as typeof facetPrototype)[restore]({ kind: "space-events" }).deliver(callback, queue, event);
 };

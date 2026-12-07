@@ -88,6 +88,8 @@ let resolveCalls: { who: Who | null; address: string }[] = [];
 let resolveRefused = false;
 /** Make `/auth/logout` fail. */
 let logoutFails = false;
+/** The next company-wide exchange names another company (InferOps refuses this itself; the gatekeeper checks again). */
+let tokenOtherCompany = false;
 /** A company id `/auth/company` answers instead of the person's own. */
 let companyAnswer: string | null = null;
 let mcpRevoked = false;
@@ -159,7 +161,9 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     const person = code.replace(/^code-/, "") as Who;
     if (person === "other") return Response.json({ error: "company_not_this_deployment" }, { status: 403 });
     const t = mint(person);
-    return Response.json({ ...t, user: { id: PRINCIPAL[person], tenantId: person === ("elsewhere" as Who) ? OTHER_COMPANY : COMPANY } });
+    const elsewhere = tokenOtherCompany;
+    tokenOtherCompany = false;
+    return Response.json({ ...t, user: { id: PRINCIPAL[person], tenantId: elsewhere ? OTHER_COMPANY : COMPANY } });
   }
   if (path === "/auth/refresh") {
     const rt = (body as { refreshToken?: string }).refreshToken ?? "";
@@ -321,13 +325,146 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
   return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
 }
 
+// ── The fake InferOps' Space connection (FAC-408 D-13, inferops ADR 0047) ──────────────────────
+type SpaceCode = { who: Who; challenge: string; redirectUri: string; state: string; spaceId: string; used: boolean };
+/** Codes InferLab's Connected apps issued when the person confirmed, by code. */
+let spaceCodes = new Map<string, SpaceCode>();
+/** Each connection: whose, which Space, and whether it was revoked in Settings. */
+let spaceConnections = new Map<string, { who: Who; spaceId: string; revoked: boolean }>();
+let spaceTokens = new Map<string, string>();
+let spaceRefreshes = new Map<string, string>();
+const SPACE_READS = [/^\/metrics\/business-summary$/, /^\/invoices$/, /^\/invoices\/[0-9a-f-]{36}$/,
+  /^\/crm\/deals\/[A-Za-z0-9_-]{1,128}$/, /^\/dispatch\/events\/[0-9a-f-]{36}$/];
+/** A CRM deal whose id is a CRM id, not a UUID (inferops `CrmIdSchema` is case-sensitive). */
+const CRM_DEAL = "Deal_123";
+/** A CRM id that happens to look like a UUID, in capitals: still a CRM id, so never lowercased. */
+const CRM_UUIDISH_DEAL = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+/** How the next exchanged Space token's claims are bent, to test what the gatekeeper accepts. */
+let spaceClaimsBend: "none" | "no-sub" | "other-connection" | "no-scn" = "none";
+/** The next Space exchange answers a connection without its scope version: a malformed response. */
+let spaceNoScopeVersion = false;
+/** Refuse (403) a Space connection's invoice and deal reads only; its event reads still pass. */
+let refuseSpaceResource = false;
+/** Answer the Space connection's next read 401, so the gatekeeper refreshes. */
+let spaceUnauthorizedOnce = false;
+/** When set, a Space refresh rotates the tokens, then waits on this before answering. */
+let holdSpaceRefresh: Promise<void> | null = null;
+/** InferLab doesn't confirm ending a Space connection (an outage at sign-out). */
+let spaceSignOutFails = false;
+/** Calls held until released: the next call whose `METHOD path` starts with a key waits for its release. */
+let holds: [string, Promise<void>][] = [];
+function holdNext(key: string): () => void {
+  let release!: () => void;
+  holds.push([key, new Promise<void>(r => { release = r; })]);
+  return release;
+}
+/** Waits, a little at a time, until `ready` holds (or gives up, and the caller's expectation says so). */
+async function until(ready: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !ready(); i++) await new Promise(r => setTimeout(r, 5));
+}
+
+/** A space_connection token as InferOps signs it: `sub` the person, `scn` the connection and Space. */
+function spaceJwt(connectionId: string, bend: typeof spaceClaimsBend = "none"): string {
+  const c = spaceConnections.get(connectionId)!;
+  const claims: Record<string, unknown> = { exp: Math.floor(Date.now() / 1000) + 900,
+    sub: PRINCIPAL[c.who], scn: { id: connectionId, ws: c.spaceId } };
+  if (bend === "no-sub") delete claims.sub;
+  if (bend === "other-connection") claims.scn = { id: crypto.randomUUID(), ws: c.spaceId };
+  if (bend === "no-scn") delete claims.scn;
+  return `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`;
+}
+
+function mintSpace(connectionId: string, bend: typeof spaceClaimsBend = "none"): { token: string; refreshToken: string } {
+  const n = ++minted;
+  const token = `${spaceJwt(connectionId, bend)}.space.${n}`;
+  const refreshToken = `iexr_space_${n}`;
+  spaceTokens.set(token, connectionId);
+  spaceRefreshes.set(refreshToken, connectionId);
+  return { token, refreshToken };
+}
+
+async function s256(verifier: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  return btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** InferOps' answer to a Space connection's call, or null when it isn't one. */
+function spaceAnswer(method: string, path: string, bearer: string, headers: Record<string, string>,
+                     body: unknown): Response | Promise<Response> | null {
+  if (path === "/auth/space-connection/token" && method === "POST") return (async () => {
+    const b = body as { clientId: string; code: string; codeVerifier: string; redirectUri: string; state: string };
+    const issued = spaceCodes.get(b.code);
+    if (!issued || issued.used || b.clientId !== "inferos" || b.redirectUri !== issued.redirectUri
+        || b.state !== issued.state || await s256(b.codeVerifier) !== issued.challenge) {
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    }
+    issued.used = true;
+    const id = crypto.randomUUID();
+    spaceConnections.set(id, { who: issued.who, spaceId: issued.spaceId, revoked: false });
+    const bend = spaceClaimsBend;
+    spaceClaimsBend = "none";
+    const scopeVersion = spaceNoScopeVersion ? undefined : 1;
+    spaceNoScopeVersion = false;
+    return Response.json({ ...mintSpace(id, bend), connection: { id, tenantId: COMPANY, spaceId: issued.spaceId,
+      scopeVersion, reads: [], events: [] } });
+  })();
+  if (path === "/auth/space-connection/refresh" && method === "POST") {
+    const rt = (body as { refreshToken?: string }).refreshToken ?? "";
+    const id = spaceRefreshes.get(rt);
+    if (!id || spaceConnections.get(id)?.revoked) return Response.json({ error: "invalid_grant" }, { status: 401 });
+    spaceRefreshes.delete(rt);
+    const rotated = mintSpace(id);
+    const held = holdSpaceRefresh;
+    return held ? held.then(() => Response.json(rotated)) : Response.json(rotated);
+  }
+  if (path === "/auth/sign-out" && method === "POST" && spaceSignOutFails
+      && ((body as { refreshToken?: string }).refreshToken ?? "").startsWith("iexr_space_")) {
+    return Response.json({ error: "unavailable" }, { status: 503 });
+  }
+  if (path === "/auth/sign-out" && method === "POST") {
+    // As InferOps: only the current refresh token ends the session; a retired one answers 204 and ends nothing.
+    const id = spaceRefreshes.get((body as { refreshToken?: string }).refreshToken ?? "");
+    if (id) spaceConnections.get(id)!.revoked = true;
+    return new Response(null, { status: 204 });
+  }
+  const id = spaceTokens.get(bearer);
+  if (id === undefined) return null;
+  const connection = spaceConnections.get(id)!;
+  const ws = headers["x-workspace-id"];
+  // The connection's ceiling: GET only, its own Space, its version's reads, while it is live.
+  if (connection.revoked || method !== "GET" || ws !== connection.spaceId || !SPACE_READS.some(r => r.test(path))
+      || grantRevoked.has(connection.who)) {
+    return Response.json({ error: { code: "SESSION_CEILING", reason: "connection" } }, { status: 403 });
+  }
+  if (spaceUnauthorizedOnce) {
+    spaceUnauthorizedOnce = false;
+    return Response.json({ error: { code: "UNAUTHENTICATED" } }, { status: 401 });
+  }
+  if (refuseSpaceResource && (path.startsWith("/invoices/") || path.startsWith("/crm/deals/"))) {
+    return Response.json({ error: { code: "FORBIDDEN" } }, { status: 403 });
+  }
+  if (path === "/metrics/business-summary") return Response.json({ label: "Acme summary", overdueInvoices: 1 });
+  if (path === "/invoices") return Response.json({ invoices: [{ id: INVOICE, invoiceNumber: "1042" }] });
+  if (path === `/invoices/${INVOICE}`) return Response.json({ id: INVOICE, invoiceNumber: "1042", status: "overdue" });
+  if (path === `/crm/deals/${DEAL}`) return Response.json({ id: DEAL, stageId: "won" });
+  if (path === `/crm/deals/${CRM_DEAL}`) return Response.json({ id: CRM_DEAL, stageId: "won" });
+  if (path === `/crm/deals/${CRM_UUIDISH_DEAL}`) return Response.json({ id: CRM_UUIDISH_DEAL, stageId: "won" });
+  if (path.startsWith("/dispatch/events/")) {
+    const event = busEvents.get(path.slice("/dispatch/events/".length));
+    return event ? Response.json(event) : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  }
+  return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+}
+
 beforeEach(() => {
   mcpRevoked = false; mcpWrites = 0; mcpNoMeta = false; mcpOutage = false;
   seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set(); approvalRequestEvent = null;
   malformedNextReview = false; recordedDecision = null; committedReviews.clear();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
-  usedKeys = new Map(); failNextReview = false; logoutFails = false; companyAnswer = null;
+  usedKeys = new Map(); failNextReview = false; logoutFails = false; tokenOtherCompany = false; companyAnswer = null;
   resolveCalls = []; resolveRefused = false; busEvents = new Map();
+  spaceCodes = new Map(); spaceTokens = new Map(); spaceRefreshes = new Map(); spaceConnections = new Map(); holds = []; spaceNoScopeVersion = false;
+  spaceClaimsBend = "none"; refuseSpaceResource = false; spaceUnauthorizedOnce = false; holdSpaceRefresh = null; spaceSignOutFails = false;
   vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     if (url.origin !== ORIGIN) throw new Error(`unexpected fetch to ${url.origin}`);
@@ -337,7 +474,14 @@ beforeEach(() => {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     seen.push({ method: init?.method ?? "GET", path: url.pathname, headers, body });
     const bearer = headers.authorization?.replace(/^Bearer /, "") ?? "";
-    return answer(init?.method ?? "GET", url.pathname, url.searchParams, tokens.get(bearer) ?? null, headers, body);
+    const respond = () => spaceAnswer(init?.method ?? "GET", url.pathname, bearer, headers, body)
+      ?? answer(init?.method ?? "GET", url.pathname, url.searchParams, tokens.get(bearer) ?? null, headers, body);
+    const held = holds.findIndex(([key]) => `${init?.method ?? "GET"} ${url.pathname}`.startsWith(key));
+    if (held >= 0) {
+      const [[, wait]] = holds.splice(held, 1);
+      return wait.then(respond);
+    }
+    return respond();
   });
 });
 
@@ -488,6 +632,20 @@ describe("connecting", () => {
     expect(page.status).toBe(502);
     expect(await page.text()).toMatch(/belongs to another company/);
     expect(await hooks().received(label)).toBeNull();
+  });
+
+  it("ends a session naming another company, and says so when InferLab doesn't confirm ending it", async () => {
+    for (const fails of [false, true]) {
+      logoutFails = fails;
+      tokenOtherCompany = true;
+      const { page, label } = await connect("owner");
+      expect(page.status).toBe(502);
+      const text = await page.text();
+      expect(text).toMatch(/belongs to another company/);
+      expect(/confirm ending the session it opened/.test(text), `logout fails: ${fails}`).toBe(fails);
+      expect(seen.filter(r => r.path === "/auth/logout")).toHaveLength(fails ? 2 : 1);
+      expect(await hooks().received(label)).toBeNull();
+    }
   });
 });
 
@@ -1919,5 +2077,761 @@ describe("requestReviewWithReceipt", () => {
     const posts = seen.filter(s => s.method === "POST" && s.path.endsWith("/review-request"));
     expect(posts).toHaveLength(2);
     expect(posts[0]!.headers["x-idempotency-key"]).toBe(posts[1]!.headers["x-idempotency-key"]);
+  });
+});
+
+// ── A Space connection, read-only (FAC-408 D-13) ───────────────────────────────────────────────
+describe("Space connections (FAC-408 D-13)", () => {
+  const SPACE_ADDRESS = "inferops://acme.operations/space";
+  const SPACE_PATTERN = "inferops://*.*/space";
+  const spaceCtx = { exports: { ConnectAttempt: env.CONNECT_ATTEMPT, OperationsAccount: env.OPERATIONS_ACCOUNT } } as
+    unknown as Parameters<typeof worker.fetch>[2];
+  const getSpace = (url: string) => worker.fetch(new Request(url, { redirect: "manual" }), env as Env, spaceCtx);
+  let codes = 0;
+
+  /**
+   * The owner chooses the Space in the configurator and asks for it; InferLab's Connected apps (the
+   * fake) issues a code for what the hand-off URL carried, as a person confirming would; the browser
+   * returns to the callback. Returns what each leg saw; nothing is committed.
+   */
+  async function handoff(label: string, who: Who = "owner") {
+    expect((await hooks().spaceConfigurator(label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const ensured = await hooks().ensureResources(label, [SPACE_PATTERN]);
+    const url = new URL(ensured.url!);
+    const code = `space-code-${++codes}`;
+    spaceCodes.set(code, { who, challenge: url.searchParams.get("code_challenge")!, used: false,
+      redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!,
+      spaceId: url.searchParams.get("space")! });
+    const before = (await hooks().stagedFor(label)).length;
+    const page = await getSpace(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    const stages = await hooks().stagedFor(label);
+    return { url, code, page, stageId: stages.length > before ? stages.at(-1)! : null };
+  }
+
+  /**
+   * A later disconnect of an account a disconnect already emptied: the Workshop keeps the account's
+   * stub, so it calls the account directly. The error it reports, or null.
+   */
+  async function revokeAgain(accountId: string): Promise<string | null> {
+    return runInDurableObject(env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId)),
+      (instance: { revoke(): Promise<void> }) => instance.revoke().then(() => null, (e: Error) => e.message));
+  }
+
+  /** The owner, connected company-wide, then to the Space, committed. */
+  async function connected() {
+    const owner = await connect("owner");
+    const leg = await handoff(owner.label);
+    expect(await hooks().commitReconnect(owner.label, leg.stageId!)).toBeNull();
+    return { label: owner.label, ...leg };
+  }
+
+  it("is offered only where it is configured, and its picker accepts exactly the addresses the server binds", async () => {
+    const { readSpaceConfig, SPACE_NOT_CONFIGURED } = await import("../src/config.js");
+    const { parseSpaceAddress } = await import("../src/space-connection.js");
+    expect(readSpaceConfig({})).toEqual({ off: SPACE_NOT_CONFIGURED.appOrigin });
+    expect(readSpaceConfig({ INFERLAB_APP_ORIGIN: "http://localhost:3000", INFERLAB_SPACE_CONNECTION_KEY: btoa("short") }))
+      .toEqual({ off: SPACE_NOT_CONFIGURED.key });
+    const source = await import("../src/configurator/space-configurator-ui.js");
+    const spec = source.default as unknown as { isReady(c: { values: { address: string; connected?: string } }): boolean };
+    for (const address of [SPACE_ADDRESS, "inferops://acme.field/space", "inferops://ACME.operations/space",
+      "inferops://acme.operations/space/x", `inferops://acme.operations/project/project/${PROJECT}`, ""]) {
+      expect(spec.isReady({ values: { address, connected: "yes" } }), address).toBe(parseSpaceAddress(address) !== null);
+      // Never ready before the connection is confirmed.
+      expect(spec.isReady({ values: { address } })).toBe(false);
+    }
+  });
+
+  it("hands off to InferLab's confirm with PKCE, exchanges on the back channel, and stays unusable until committed", async () => {
+    const owner = await connect("owner");
+    expect((await hooks().spaceConfigurator(owner.label, "status", SPACE_ADDRESS)).value).toEqual({ state: "needsConnection" });
+    // Another company's or an unheld Space is refused before anything is recorded.
+    expect((await hooks().spaceConfigurator(owner.label, "choose", "inferops://other.operations/space")).error).toMatch(/^NotFound/);
+    const leg = await handoff(owner.label);
+    expect(leg.url.origin + leg.url.pathname).toBe("http://localhost:3000/settings/connected-apps");
+    expect(Object.fromEntries(leg.url.searchParams)).toMatchObject({
+      client_id: "inferos", redirect_uri: `${BASE}/space-connection`, code_challenge_method: "S256", space: WS,
+    });
+    expect(leg.url.searchParams.get("state")).toMatch(/^[0-9a-f]{64}\.[0-9a-f]{64}$/);
+    expect(leg.page.status).toBe(200);
+    const exchange = seen.find(r => r.path === "/auth/space-connection/token")!;
+    expect(exchange.body).toMatchObject({ clientId: "inferos", code: leg.code, redirectUri: `${BASE}/space-connection` });
+    // Staged, not live: no binding, and the status still asks for it.
+    expect(leg.stageId).toMatch(/^[0-9a-f-]{36}$/);
+    expect((await hooks().bind(owner.label, SPACE_ADDRESS)).error).toMatch(/Connect this Space in InferLab first/);
+    expect(await hooks().commitReconnect(owner.label, leg.stageId!)).toBeNull();
+    expect((await hooks().spaceConfigurator(owner.label, "status", SPACE_ADDRESS)).value).toEqual({ state: "connected" });
+    expect((await hooks().bind(owner.label, SPACE_ADDRESS)).props).toEqual({ url: SPACE_ADDRESS });
+    // A stage commits once; a made-up one is refused.
+    expect(await hooks().commitReconnect(owner.label, leg.stageId!)).toMatch(/Disconnect InferLab operations/);
+    // Nothing more to ask for once connected.
+    expect(await hooks().ensureResources(owner.label, [SPACE_PATTERN])).toEqual({});
+  });
+
+  it("the callback completes only the exact state of a live attempt, once", async () => {
+    const owner = await connect("owner");
+    const leg = await handoff(owner.label);
+    // Replayed: the attempt is spent.
+    const again = await getSpace(`${BASE}/space-connection?code=${leg.code}&state=${encodeURIComponent(leg.url.searchParams.get("state")!)}`);
+    expect(again.status).toBe(400);
+    for (const query of ["code=x", "state=nope&code=x", `state=${"a".repeat(64)}.${"b".repeat(64)}&code=x`,
+      `state=${encodeURIComponent(leg.url.searchParams.get("state")!)}&state=x&code=y`]) {
+      expect((await getSpace(`${BASE}/space-connection?${query}`)).status, query).toBe(400);
+    }
+    // InferLab refusing the exchange (a code it didn't issue) stages nothing.
+    expect((await hooks().spaceConfigurator(owner.label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const url = new URL((await hooks().ensureResources(owner.label, [SPACE_PATTERN])).url!);
+    const before = (await hooks().stagedFor(owner.label)).length;
+    const refused = await getSpace(`${BASE}/space-connection?code=forged&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    expect(refused.status).toBe(502);
+    expect((await hooks().stagedFor(owner.label)).length).toBe(before);
+  });
+
+  it("refuses a connection InferLab made for another Space than the one chosen, and signs it out", async () => {
+    const owner = await connect("owner");
+    expect((await hooks().spaceConfigurator(owner.label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const url = new URL((await hooks().ensureResources(owner.label, [SPACE_PATTERN])).url!);
+    const code = `space-code-${++codes}`;
+    // The owner also holds WS2; InferLab answering for it is not what was chosen.
+    spaceCodes.set(code, { who: "owner", challenge: url.searchParams.get("code_challenge")!, used: false,
+      redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!, spaceId: WS2 });
+    const before = (await hooks().stagedFor(owner.label)).length;
+    const page = await getSpace(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    expect(page.status).toBe(502);
+    expect(await page.text()).toMatch(/another Space or company/);
+    expect((await hooks().stagedFor(owner.label)).length).toBe(before);
+    expect([...spaceConnections.values()].at(-1)!.revoked).toBe(true);
+  });
+
+  it("refuses a Space connection another InferLab person confirmed, and ends it", async () => {
+    // Two people in the same company and Space: the owner's account, the observer signed in to
+    // InferLab when the confirm was given. The observer's grant must never read as the owner's.
+    const owner = await connect("owner");
+    const leg = await handoff(owner.label, "observer");
+    expect(leg.page.status).toBe(502);
+    expect(await leg.page.text()).toMatch(/another person than the one this connection belongs to/);
+    expect(leg.stageId).toBeNull();
+    const made = [...spaceConnections.values()].at(-1)!;
+    expect(made.who).toBe("observer");
+    expect(made.revoked).toBe(true);
+    // The owner confirming is still accepted.
+    const again = await handoff(owner.label);
+    expect(again.stageId).not.toBeNull();
+    expect(await hooks().commitReconnect(owner.label, again.stageId!)).toBeNull();
+  });
+
+  it("refuses a Space token that doesn't name its person, its connection and Space, or is another connection's, and ends it", async () => {
+    const owner = await connect("owner");
+    for (const bend of ["no-sub", "other-connection", "no-scn"] as const) {
+      spaceClaimsBend = bend;
+      const leg = await handoff(owner.label);
+      expect(leg.page.status, bend).toBe(502);
+      expect(await leg.page.text()).toMatch(/incomplete response/);
+      expect(leg.stageId).toBeNull();
+      expect([...spaceConnections.values()].at(-1)!.revoked, bend).toBe(true);
+    }
+  });
+
+  it("ends the session when the Workshop can't stage the hand-off, and keeps nothing", async () => {
+    const owner = await connect("owner");
+    await hooks().failNextReconnect(owner.label);
+    const leg = await handoff(owner.label);
+    expect(leg.page.status).toBe(502);
+    expect(leg.stageId).toBeNull();
+    expect([...spaceConnections.values()].at(-1)!.revoked).toBe(true);
+    const accountId = await hooks().accountIdOf(owner.label);
+    const keys = await runInDurableObject(env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId)),
+      (_i, state) => [...state.storage.kv.list()].map(([k]) => k));
+    expect(keys.filter(k => k.startsWith("space-stage:") || k.startsWith("space-conn:"))).toEqual([]);
+  });
+
+  it("ends a staged connection nobody confirmed once it can't be committed", async () => {
+    const owner = await connect("owner");
+    const first = await handoff(owner.label);
+    const accountId = await hooks().accountIdOf(owner.label);
+    const account = env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId));
+    await runInDurableObject(account, (_i, state) => {
+      const key = `space-stage:${first.stageId}`;
+      const record = state.storage.kv.get<{ at: number }>(key)!;
+      state.storage.kv.put(key, { ...record, at: Date.now() - 11 * 60 * 1000 });
+    });
+    const firstConnection = [...spaceConnections.values()].at(-1)!;
+    expect(firstConnection.revoked).toBe(false);
+    await handoff(owner.label);
+    expect(firstConnection.revoked).toBe(true);
+    expect(await runInDurableObject(account, (_i, state) => state.storage.kv.get(`space-stage:${first.stageId}`)))
+      .toBeUndefined();
+  });
+
+  it("a sealed grant opens only for its own account and connection", async () => {
+    const { seal, unseal } = await import("../src/space-connection.js");
+    const key = Uint8Array.from({ length: 32 }, (_, i) => i);
+    const grant = { accessToken: "a", refreshToken: "r", accessExpiresAt: 1 };
+    const sealed = await seal(key, grant, "account-1:connection-1");
+    expect(await unseal(key, sealed, "account-1:connection-1")).toEqual(grant);
+    for (const moved of ["account-1:connection-2", "account-2:connection-1", ""]) {
+      await expect(unseal(key, sealed, moved), moved).rejects.toThrow();
+    }
+  });
+
+  it("a disconnect that can't end a Space connection says so, and keeps it to end later", async () => {
+    const { label } = await connected();
+    const accountId = await hooks().accountIdOf(label);
+    const account = env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId));
+    // As with a missing or changed key: the record no longer opens.
+    await runInDurableObject(account, (_i, state) => {
+      for (const [key, record] of state.storage.kv.list<{ sealed: { iv: string; data: string } }>({ prefix: "space-conn:" })) {
+        state.storage.kv.put(key, { ...record, sealed: { ...record.sealed, data: btoa("not this") } });
+      }
+    });
+    expect(await hooks().revokeOutcome(label)).toMatch(/Connected apps/);
+    const connection = [...spaceConnections.values()].at(-1)!;
+    expect(connection.revoked).toBe(false);
+    const keys = await runInDurableObject(account, (_i, state) => [...state.storage.kv.list()].map(([k]) => k));
+    expect(keys.filter(k => k.startsWith("space-unended:"))).toHaveLength(1);
+    expect(keys.filter(k => k.startsWith("space-conn:") || k.startsWith("space-of:"))).toEqual([]);
+  });
+
+  it("a refresh that finishes after a disconnect ends its new tokens, never writes them back", async () => {
+    const { label } = await connected();
+    const accountId = await hooks().accountIdOf(label);
+    await hooks().open(label, SPACE_ADDRESS, "sp-race");
+    let release!: () => void;
+    holdSpaceRefresh = new Promise<void>(r => { release = r; });
+    spaceUnauthorizedOnce = true;
+    const reading = call("sp-race", "getBusinessSummary");
+    for (let i = 0; i < 200 && !seen.some(r => r.path === "/auth/space-connection/refresh"); i++) {
+      await new Promise(r => setTimeout(r, 5));
+    }
+    expect(seen.some(r => r.path === "/auth/space-connection/refresh")).toBe(true);
+    // Disconnect waits for the refresh, then ends the current (rotated) tokens: it can't report
+    // done while the refresh still holds tokens InferLab hasn't ended.
+    let settled = false;
+    const disconnecting = hooks().revokeOutcome(label).finally(() => { settled = true; });
+    for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 10));
+    expect(settled).toBe(false);
+    expect([...spaceConnections.values()].at(-1)!.revoked).toBe(false);
+    release();
+    await reading;
+    expect(await disconnecting).toBeNull();
+    const connection = [...spaceConnections.values()].at(-1)!;
+    expect(connection.revoked).toBe(true);
+    const keys = await runInDurableObject(env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId)),
+      (_i, state) => [...state.storage.kv.list()].map(([k]) => k));
+    expect(keys.filter(k => k.startsWith("space-conn:"))).toEqual([]);
+  });
+
+  it("a disconnect racing a refresh that InferLab can't confirm ending keeps the current tokens to retry", async () => {
+    const { label } = await connected();
+    const accountId = await hooks().accountIdOf(label);
+    await hooks().open(label, SPACE_ADDRESS, "sp-race2");
+    let release!: () => void;
+    holdSpaceRefresh = new Promise<void>(r => { release = r; });
+    spaceUnauthorizedOnce = true;
+    const reading = call("sp-race2", "getBusinessSummary");
+    for (let i = 0; i < 200 && !seen.some(r => r.path === "/auth/space-connection/refresh"); i++) {
+      await new Promise(r => setTimeout(r, 5));
+    }
+    spaceSignOutFails = true;
+    const disconnecting = hooks().revokeOutcome(label);
+    release();
+    await reading;
+    expect(await disconnecting).toMatch(/Connected apps/);
+    const connection = [...spaceConnections.values()].at(-1)!;
+    expect(connection.revoked).toBe(false);
+    // InferLab answers again: the next disconnect ends it with the kept, current tokens.
+    spaceSignOutFails = false;
+    expect(await revokeAgain(accountId)).toBeNull();
+    expect(connection.revoked).toBe(true);
+  });
+
+  it("a replaced connection InferLab doesn't confirm ending is kept to retry, then ended", async () => {
+    // Two hand-offs staged before either is confirmed; the second confirm replaces the first.
+    const { label } = await connect("owner");
+    const one = await handoff(label);
+    const first = [...spaceConnections.values()].at(-1)!;
+    const two = await handoff(label);
+    expect(await hooks().commitReconnect(label, one.stageId!)).toBeNull();
+    spaceSignOutFails = true;
+    expect(await hooks().commitReconnect(label, two.stageId!)).toBeNull();
+    expect(first.revoked).toBe(false);
+    const accountId = await hooks().accountIdOf(label);
+    const keys = await runInDurableObject(env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId)),
+      (_i, state) => [...state.storage.kv.list()].map(([k]) => k));
+    expect(keys.filter(k => k.startsWith("space-unended:"))).toHaveLength(1);
+    spaceSignOutFails = false;
+    expect(await hooks().revokeOutcome(label)).toBeNull();
+    expect(first.revoked).toBe(true);
+  });
+
+  it("a read that began before a disconnect never refreshes after it started", async () => {
+    const { label } = await connected();
+    await hooks().open(label, SPACE_ADDRESS, "sp-pending");
+    const connection = [...spaceConnections.values()].at(-1)!;
+    // The read is on the wire before the disconnect, and answers 401 only once it has started.
+    const releaseRead = holdNext("GET /metrics/business-summary");
+    spaceUnauthorizedOnce = true;
+    const reading = call("sp-pending", "getBusinessSummary").catch(() => null);
+    await until(() => seen.some(r => r.path === "/metrics/business-summary"));
+    // The disconnect has captured the tokens and is signing the company-wide session out.
+    const releaseLogout = holdNext("POST /auth/logout");
+    const disconnecting = hooks().revokeOutcome(label);
+    await until(() => seen.some(r => r.path === "/auth/logout"));
+    releaseRead();
+    await reading;
+    // No refresh: one now would retire the very tokens the disconnect is about to end.
+    expect(seen.filter(r => r.path === "/auth/space-connection/refresh")).toEqual([]);
+    releaseLogout();
+    expect(await disconnecting).toBeNull();
+    expect(connection.revoked).toBe(true);
+  });
+
+  it("a disconnect during a Space exchange waits for it, then ends what it made, and reports what it couldn't", async () => {
+    const { label } = await connect("owner");
+    const accountId = await hooks().accountIdOf(label);
+    const account = env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId));
+    expect((await hooks().spaceConfigurator(label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const url = new URL((await hooks().ensureResources(label, [SPACE_PATTERN])).url!);
+    const code = `space-code-${++codes}`;
+    spaceCodes.set(code, { who: "owner", challenge: url.searchParams.get("code_challenge")!, used: false,
+      redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!,
+      spaceId: url.searchParams.get("space")! });
+    const releaseExchange = holdNext("POST /auth/space-connection/token");
+    const page = getSpace(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    await until(() => seen.some(r => r.path === "/auth/space-connection/token"));
+    let settled = false;
+    const disconnecting = hooks().revokeOutcome(label).finally(() => { settled = true; });
+    for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 10));
+    // It can't finish while the exchange may still return a live session it would never see.
+    expect(settled).toBe(false);
+    spaceSignOutFails = true;
+    releaseExchange();
+    // The person is told; nothing is handed to the Workshop to commit.
+    const answered = await (await page).text();
+    expect(answered).toMatch(/disconnected while the Space was connecting/);
+    // The session that exchange made is the disconnect's to end; InferLab doesn't confirm, so it says so.
+    expect(await disconnecting).toMatch(/Connected apps/);
+    const [madeId, made] = [...spaceConnections.entries()].at(-1)!;
+    expect(made.revoked).toBe(false);
+    const keys = await runInDurableObject(account, (_i, state) => [...state.storage.kv.list()].map(([k]) => k));
+    expect(keys.filter(k => k.startsWith("space-stage:") || k.startsWith("space-conn:"))).toEqual([]);
+    expect(keys).toContain(`space-unended:${madeId}`);
+    spaceSignOutFails = false;
+    expect(await revokeAgain(accountId)).toBeNull();
+    expect(made.revoked).toBe(true);
+  });
+
+  it("a callback that arrives while a disconnect is under way exchanges nothing", async () => {
+    const { label } = await connect("owner");
+    expect((await hooks().spaceConfigurator(label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    // Two hand-offs begun; the first's exchange is held, so the disconnect is still waiting on it
+    // when the second's callback arrives.
+    const legs = [];
+    for (let i = 0; i < 2; i++) {
+      const url = new URL((await hooks().ensureResources(label, [SPACE_PATTERN])).url!);
+      const code = `space-code-${++codes}`;
+      spaceCodes.set(code, { who: "owner", challenge: url.searchParams.get("code_challenge")!, used: false,
+        redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!,
+        spaceId: url.searchParams.get("space")! });
+      legs.push(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    }
+    const releaseExchange = holdNext("POST /auth/space-connection/token");
+    const first = getSpace(legs[0]!);
+    await until(() => seen.some(r => r.path === "/auth/space-connection/token"));
+    const disconnecting = hooks().revokeOutcome(label);
+    for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 10));
+    const second = await getSpace(legs[1]!);
+    expect(await second.text()).toMatch(/disconnected while the Space was connecting/);
+    expect(seen.filter(r => r.path === "/auth/space-connection/token")).toHaveLength(1);
+    releaseExchange();
+    await first;
+    expect(await disconnecting).toBeNull();
+    expect([...spaceConnections.values()].every(c => c.revoked)).toBe(true);
+  });
+
+  /**
+   * One refusal after the exchange, landing while a disconnect waits on it, with InferLab not
+   * confirming the sign-out. The disconnect must report it; a later one must end it.
+   */
+  async function refusalDuringDisconnect(
+      refuse: "hand-off" | "another person" | "incomplete response" | "malformed connection") {
+    const { label } = await connect("owner");
+    const accountId = await hooks().accountIdOf(label);
+    expect((await hooks().spaceConfigurator(label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const url = new URL((await hooks().ensureResources(label, [SPACE_PATTERN])).url!);
+    const code = `space-code-${++codes}`;
+    spaceCodes.set(code, { who: refuse === "another person" ? "observer" : "owner",
+      challenge: url.searchParams.get("code_challenge")!, used: false,
+      redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!,
+      spaceId: url.searchParams.get("space")! });
+    if (refuse === "incomplete response") spaceClaimsBend = "no-scn";
+    if (refuse === "malformed connection") spaceNoScopeVersion = true;
+    if (refuse === "hand-off") await hooks().failNextReconnect(label);
+    // Hold the step just before the refusal, so the disconnect is waiting on it when it lands.
+    let releaseHandoff = () => {};
+    const releaseExchange = refuse === "hand-off" ? () => {} : holdNext("POST /auth/space-connection/token");
+    if (refuse === "hand-off") {
+      (globalThis as { reconnectHold?: Promise<void> }).reconnectHold = new Promise<void>(r => { releaseHandoff = r; });
+    }
+    const page = getSpace(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    const hold = globalThis as { reconnectHold?: Promise<void>; reconnectHeld?: boolean };
+    if (refuse === "hand-off") await until(() => hold.reconnectHeld === true);
+    else await until(() => seen.some(r => r.path === "/auth/space-connection/token"));
+    spaceSignOutFails = true;
+    const disconnecting = hooks().revokeOutcome(label);
+    for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 10));
+    releaseExchange();
+    releaseHandoff();
+    delete hold.reconnectHold;
+    delete hold.reconnectHeld;
+    expect((await page).status, refuse).toBe(502);
+    const made = [...spaceConnections.values()].at(-1)!;
+    expect(await disconnecting, refuse).toMatch(/Connected apps/);
+    expect(made.revoked, refuse).toBe(false);
+    spaceSignOutFails = false;
+    expect(await revokeAgain(accountId), refuse).toBeNull();
+    expect(made.revoked, refuse).toBe(true);
+  }
+
+  it("a hand-off the Workshop refuses during a disconnect: an unconfirmed end is reported, then retried", async () => {
+    await refusalDuringDisconnect("hand-off");
+  });
+
+  it("another person's confirmation refused during a disconnect: an unconfirmed end is reported, then retried", async () => {
+    await refusalDuringDisconnect("another person");
+  });
+
+  it("an incomplete response refused during a disconnect: an unconfirmed end is reported, then retried", async () => {
+    await refusalDuringDisconnect("incomplete response");
+  });
+
+  it("a malformed connection refused during a disconnect: an unconfirmed end is reported, then retried", async () => {
+    await refusalDuringDisconnect("malformed connection");
+  });
+
+  it("a refused connection InferLab doesn't confirm ending is kept for the next disconnect, outside one too", async () => {
+    const { label } = await connect("owner");
+    spaceSignOutFails = true;
+    await hooks().failNextReconnect(label);
+    const leg = await handoff(label);
+    expect(leg.page.status).toBe(502);
+    const made = [...spaceConnections.values()].at(-1)!;
+    expect(made.revoked).toBe(false);
+    expect(await hooks().revokeOutcome(label)).toMatch(/Connected apps/);
+  });
+
+  it("overlapping disconnects share one outcome: neither reports success while the other can't end a connection", async () => {
+    const { label } = await connected();
+    const accountId = await hooks().accountIdOf(label);
+    spaceSignOutFails = true;
+    // The first has captured and deleted everything, and waits on InferLab to end the Space
+    // connection, when the second arrives to an empty account.
+    const releaseSignOut = holdNext("POST /auth/sign-out");
+    const first = hooks().revokeOutcome(label);
+    await until(() => seen.some(r => r.path === "/auth/sign-out"));
+    const second = revokeAgain(accountId);
+    for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 10));
+    releaseSignOut();
+    expect(await first).toMatch(/Connected apps/);
+    expect(await second).toMatch(/Connected apps/);
+  });
+
+  it("a disconnect after an earlier one finished starts afresh, and retries what that one couldn't end", async () => {
+    const { label } = await connected();
+    const accountId = await hooks().accountIdOf(label);
+    const connection = [...spaceConnections.values()].at(-1)!;
+    spaceSignOutFails = true;
+    expect(await hooks().revokeOutcome(label)).toMatch(/Connected apps/);
+    spaceSignOutFails = false;
+    expect(await revokeAgain(accountId)).toBeNull();
+    expect(connection.revoked).toBe(true);
+  });
+
+
+  it("a connection replaced while it refreshes ends its new tokens, or keeps them to retry; never writes them back", async () => {
+    const { label } = await connect("owner");
+    const accountId = await hooks().accountIdOf(label);
+    const account = env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId));
+    const one = await handoff(label);
+    const [firstId, first] = [...spaceConnections.entries()].at(-1)!;
+    const two = await handoff(label);
+    expect(await hooks().commitReconnect(label, one.stageId!)).toBeNull();
+    await hooks().open(label, SPACE_ADDRESS, "sp-replaced");
+    let release!: () => void;
+    holdSpaceRefresh = new Promise<void>(r => { release = r; });
+    spaceUnauthorizedOnce = true;
+    const reading = call("sp-replaced", "getBusinessSummary").catch(() => null);
+    for (let i = 0; i < 200 && !seen.some(r => r.path === "/auth/space-connection/refresh"); i++) {
+      await new Promise(r => setTimeout(r, 5));
+    }
+    expect(seen.some(r => r.path === "/auth/space-connection/refresh")).toBe(true);
+    // The first is replaced mid-refresh: its old refresh token is already retired, so ending it
+    // there ends nothing. Only the refresh, finishing, holds the tokens that can, and InferLab
+    // doesn't answer then.
+    expect(await hooks().commitReconnect(label, two.stageId!)).toBeNull();
+    spaceSignOutFails = true;
+    release();
+    await reading;
+    expect(first.revoked).toBe(false);
+    const keys = await runInDurableObject(account, (_i, state) => [...state.storage.kv.list()].map(([k]) => k));
+    expect(keys).not.toContain(`space-conn:${firstId}`);
+    expect(keys).toContain(`space-unended:${firstId}`);
+    // InferLab answers again: the next disconnect ends the first with its current tokens.
+    spaceSignOutFails = false;
+    expect(await hooks().revokeOutcome(label)).toBeNull();
+    expect(first.revoked).toBe(true);
+  });
+
+  it("an expired stage InferLab doesn't confirm ending is kept to retry, then ended", async () => {
+    const owner = await connect("owner");
+    const leg = await handoff(owner.label);
+    const accountId = await hooks().accountIdOf(owner.label);
+    const account = env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId));
+    await runInDurableObject(account, (_i, state) => {
+      const key = `space-stage:${leg.stageId}`;
+      state.storage.kv.put(key, { ...state.storage.kv.get<{ at: number }>(key)!, at: Date.now() - 11 * 60 * 1000 });
+    });
+    const made = [...spaceConnections.values()].at(-1)!;
+    spaceSignOutFails = true;
+    expect(await hooks().commitReconnect(owner.label, leg.stageId!)).toMatch(/took too long/);
+    expect(made.revoked).toBe(false);
+    const keys = await runInDurableObject(account, (_i, state) => [...state.storage.kv.list()].map(([k]) => k));
+    expect(keys.filter(k => k.startsWith("space-unended:"))).toHaveLength(1);
+    spaceSignOutFails = false;
+    expect(await hooks().revokeOutcome(owner.label)).toBeNull();
+    expect(made.revoked).toBe(true);
+  });
+
+  it("reads a CRM deal by its CRM id, verbatim", async () => {
+    const { label } = await connected();
+    await hooks().open(label, SPACE_ADDRESS, "sp-deal");
+    seen = [];
+    expect((await call("sp-deal", "getDeal", CRM_DEAL)).value).toMatchObject({ id: CRM_DEAL, stageId: "won" });
+    expect(seen.map(r => r.path)).toContain(`/crm/deals/${CRM_DEAL}`);
+    expect((await call("sp-deal", "getDeal", "../invoices")).error).toMatch(/NotFound|Not found/);
+  });
+
+  it("keeps the tokens encrypted in the person's account, never in the clear", async () => {
+    const { label } = await connected();
+    const accountId = await hooks().accountIdOf(label);
+    const tokenSeen = [...spaceTokens.keys(), ...spaceRefreshes.keys()];
+    const stored = await runInDurableObject(env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId)),
+      (_i, state) => JSON.stringify([...state.storage.kv.list()]));
+    expect(stored).toContain("space-conn:");
+    for (const token of tokenSeen) expect(stored).not.toContain(token);
+  });
+
+  it("reads the Space only with the connection's own token, in its Space", async () => {
+    const { label } = await connected();
+    await hooks().open(label, SPACE_ADDRESS, "sp1");
+    seen = [];
+    expect((await call("sp1", "getBusinessSummary")).value).toEqual({ label: "Acme summary", overdueInvoices: 1 });
+    expect((await call("sp1", "getInvoice", INVOICE)).value).toMatchObject({ invoiceNumber: "1042" });
+    expect((await call("sp1", "getDeal", DEAL)).value).toMatchObject({ stageId: "won" });
+    expect((await call("sp1", "listInvoices")).value).toMatchObject({ invoices: [{ id: INVOICE }] });
+    const spaceReads = seen.filter(r => !r.path.startsWith("/auth/"));
+    expect(spaceReads.map(r => r.path)).toEqual(["/metrics/business-summary", `/invoices/${INVOICE}`, `/crm/deals/${DEAL}`, "/invoices"]);
+    for (const read of spaceReads) {
+      expect(read.method).toBe("GET");
+      expect(read.headers["x-workspace-id"]).toBe(WS);
+      expect(read.headers.authorization).toMatch(/\.space\./);
+    }
+    // Each read was observed against the Space.
+    expect((await hooks().log("sp1")).observations.map(o => o.subresources))
+      .toEqual(Array.from({ length: 4 }, () => [`tenant/${COMPANY}/workspace/${WS}/space/${WS}`]));
+    // The company-wide connection is untouched: a Project still reads with the person's own token.
+    await hooks().open(label, ADDRESS, "sp1p");
+    seen = [];
+    expect((await call("sp1p", "getProject")).value).toBeDefined();
+    expect(seen.find(r => r.path === `/project/projects/${PROJECT}`)!.headers.authorization).toMatch(/\.owner\./);
+  });
+
+  it("is owner-only: no observer is admitted, whatever they can read", async () => {
+    const { label } = await connected();
+    await connect("observer");
+    await hooks().open(label, SPACE_ADDRESS, "sp2");
+    expect(await hooks().verify("sp2", [made.observer.at(-1)!], [`tenant/${COMPANY}/workspace/${WS}/space/${WS}`])).toEqual([]);
+  });
+
+  it("refreshes an expired token once, and a refused refresh ends the connection", async () => {
+    const { label } = await connected();
+    await hooks().open(label, SPACE_ADDRESS, "sp3");
+    // InferOps forgets the access token: the read refreshes and retries.
+    spaceTokens.clear();
+    expect((await call("sp3", "getBusinessSummary")).value).toBeDefined();
+    expect(seen.filter(r => r.path === "/auth/space-connection/refresh")).toHaveLength(1);
+    // Revoked in Settings: the refresh is refused, so the connection has ended here too.
+    for (const c of spaceConnections.values()) c.revoked = true;
+    spaceTokens.clear();
+    expect((await call("sp3", "getBusinessSummary")).error).toMatch(/^ConnectionExpired/);
+    expect((await hooks().spaceConfigurator(label, "status", SPACE_ADDRESS)).value).toEqual({ state: "needsConnection" });
+  });
+
+  it("disconnecting signs the Space connection out too", async () => {
+    const { label } = await connected();
+    const [connection] = [...spaceConnections.values()].slice(-1);
+    await hooks().revoke(label);
+    expect(seen.some(r => r.path === "/auth/sign-out" && (r.body as { refreshToken: string }).refreshToken.startsWith("iexr_space_")))
+      .toBe(true);
+    expect(connection!.revoked).toBe(true);
+  });
+
+  describe("Space Hooks", () => {
+    /** The owner binds the Space and subscribes a hook to `types` (still disabled). */
+    async function subscribed(types?: string[]) {
+      await hooks().resetHook();
+      const { label } = await connected();
+      const key = `sh-${++eventCounter}`;
+      await hooks().open(label, SPACE_ADDRESS, key);
+      return { label, key, bound: await hooks().subscribe(key, types) };
+    }
+    const overdueUnmatched = (eventId: string) => eventV2(eventId, "invoice.invoice.overdue", "invoice/invoice", INVOICE,
+      { dueDate: "2026-12-01", projectId: null, workItemId: null });
+
+    it("an overdue invoice with no Project reaches a Space Hook, re-read with the connection's token", async () => {
+      const { bound } = await subscribed(["invoice.invoice.overdue", "crm.deal.stage_changed"]);
+      expect(bound.description?.title).toBe(`Watch InferOps Space ${WS}`);
+      expect(bound.description?.description).toMatch(/an invoice becomes overdue, or when a CRM deal changes stage/);
+      expect(await hooks().enableHook()).toBeNull();
+      const overdue = nextEventId();
+      const deal = nextEventId();
+      expect(await deliverV2(overdueUnmatched(overdue))).toBe(202);
+      expect(await deliverV2(dealWon(deal))).toBe(202);
+      // Not this hook's: a type it didn't ask for.
+      expect(await deliverV2(invoicePaid(nextEventId()))).toBe(202);
+      seen = [];
+      await drain();
+      const received = (await hooks().readHook()).received;
+      expect(received.map(r => [r.eventId, r.type, r.projectRead])).toEqual([
+        [overdue, "invoice.invoice.overdue", "Acme summary"], [deal, "crm.deal.stage_changed", "Acme summary"],
+      ]);
+      expect(received[0]!.record).toEqual({ id: INVOICE, invoiceNumber: "1042", status: "overdue" });
+      expect(received[0]!.data).toEqual({ dueDate: "2026-12-01", projectId: null, workItemId: null });
+      for (const path of [`/dispatch/events/${overdue}`, `/invoices/${INVOICE}`, `/dispatch/events/${deal}`, `/crm/deals/${DEAL}`]) {
+        const read = seen.find(r => r.path === path)!;
+        expect(read.headers.authorization, path).toMatch(/\.space\./);
+        expect(read.headers["x-workspace-id"]).toBe(WS);
+      }
+      expect((await hooks().readHook()).observations[0]).toEqual({
+        title: "Received an InferOps event", subresources: [`tenant/${COMPANY}/workspace/${WS}/space/${WS}`],
+      });
+    });
+
+    it("a Project hook is unchanged: the same unmatched invoice and deal never reach it", async () => {
+      await hooks().resetHook();
+      const owner = await connect("owner");
+      const key = `ev-${++eventCounter}`;
+      await hooks().open(owner.label, ADDRESS, key);
+      expect((await hooks().subscribe(key, [...PROJECT_HOOK_TYPES])).error).toBeUndefined();
+      expect(await hooks().enableHook()).toBeNull();
+      expect(await deliverV2(overdueUnmatched(nextEventId()))).toBe(202);
+      expect(await deliverV2(dealWon(nextEventId()))).toBe(202);
+      await drain();
+      expect((await hooks().readHook()).received).toEqual([]);
+      // A Project hook still can't ask for the CRM type.
+      expect((await hooks().subscribe(key, ["crm.deal.stage_changed"])).error).toMatch(/types must name/);
+    });
+
+    it("refuses types a Space Hook can't watch, before the user is asked", async () => {
+      for (const types of [[], ["project.work_item.state_changed"], ["invoice.invoice.paid", "nope"]]) {
+        expect((await subscribed(types)).bound.error, JSON.stringify(types)).toMatch(/types must name/);
+      }
+    });
+
+    it("a connection revoked in InferLab drops the delivery", async () => {
+      await subscribed(["invoice.invoice.overdue"]);
+      expect(await hooks().enableHook()).toBeNull();
+      for (const c of spaceConnections.values()) c.revoked = true;
+      const info = vi.spyOn(console, "info");
+      const log = vi.spyOn(console, "log");
+      expect(await deliverV2(overdueUnmatched(nextEventId()))).toBe(202);
+      await drain();
+      expect((await hooks().readHook()).received).toEqual([]);
+      expect((await hooks().readHook()).observations).toEqual([]);
+      // Dropped as refused, not failed and retried.
+      const lines = [...info.mock.calls, ...log.mock.calls].flat().map(a => typeof a === "string" ? a : JSON.stringify(a)).join("\n");
+      expect(lines).toMatch(/events\.delivery\.refused/);
+      expect(lines).not.toMatch(/events\.delivery\.dropped/);
+    });
+
+    it("a resource InferOps refuses to the connection drops the delivery as refused, before the hook runs", async () => {
+      await subscribed(["invoice.invoice.overdue"]);
+      expect(await hooks().enableHook()).toBeNull();
+      refuseSpaceResource = true;
+      const info = vi.spyOn(console, "info");
+      const log = vi.spyOn(console, "log");
+      const id = nextEventId();
+      expect(await deliverV2(overdueUnmatched(id))).toBe(202);
+      seen = [];
+      await drain();
+      // The event itself still reads; only the invoice is refused. The hook never runs.
+      expect(seen.some(r => r.path === `/dispatch/events/${id}`)).toBe(true);
+      expect(seen.some(r => r.path === `/invoices/${INVOICE}`)).toBe(true);
+      expect((await hooks().readHook()).arrived).toEqual([]);
+      expect((await hooks().readHook()).received).toEqual([]);
+      // Dropped, not failed: it is finished, and nothing of it is due to be tried again.
+      const queue = await runInDurableObject(driver(), (_i, state) =>
+        [...state.storage.kv.list()].map(([k]) => k).filter(k => k.startsWith("queue:") && k.endsWith(`:${id}`)));
+      expect(queue.filter(k => k.startsWith("queue:due:"))).toEqual([]);
+      expect(queue.filter(k => k.startsWith("queue:finished:")).length).toBeGreaterThan(0);
+      expect((await hooks().readHook()).observations).toEqual([]);
+      const lines = [...info.mock.calls, ...log.mock.calls].flat().map(a => typeof a === "string" ? a : JSON.stringify(a)).join("\n");
+      expect(lines).toMatch(/events\.delivery\.refused/);
+      expect(lines).not.toMatch(/events\.delivery\.dropped/);
+      // The refused delivery is finished, not stuck or queued to retry: once InferOps answers again,
+      // the next event is delivered and the refused one never is, with any record.
+      refuseSpaceResource = false;
+      const next = nextEventId();
+      expect(await deliverV2(overdueUnmatched(next))).toBe(202);
+      await drain();
+      await drain();
+      const received = (await hooks().readHook()).received;
+      expect(received.map(r => r.eventId)).toEqual([next]);
+      expect(received[0]!.record).toEqual({ id: INVOICE, invoiceNumber: "1042", status: "overdue" });
+      // Nothing of the refused delivery ever reached the hook, with any record.
+      const arrived = (await hooks().readHook()).arrived;
+      expect(arrived.map(a => a.eventId)).toEqual([next]);
+    });
+
+    it("a deal with a CRM id reaches a Space Hook, re-read by that id verbatim", async () => {
+      await subscribed(["crm.deal.stage_changed"]);
+      expect(await hooks().enableHook()).toBeNull();
+      const ids: string[] = [];
+      for (const dealId of [CRM_DEAL, CRM_UUIDISH_DEAL]) {
+        const id = nextEventId();
+        ids.push(id);
+        expect(await deliverV2(eventV2(id, "crm.deal.stage_changed", "crm/deal", dealId,
+          { dealId, dealRevision: 3, pipelineId: "pipe_1", stageId: "won", outcome: "won", previousStageId: null }))).toBe(202);
+      }
+      seen = [];
+      await drain();
+      for (const dealId of [CRM_DEAL, CRM_UUIDISH_DEAL]) {
+        expect(seen.some(r => r.path === `/crm/deals/${dealId}`), dealId).toBe(true);
+      }
+      const received = (await hooks().readHook()).received;
+      expect(received.map(r => r.eventId)).toEqual(ids);
+      expect(received.map(r => r.resource)).toEqual([
+        expect.objectContaining({ id: CRM_DEAL }), expect.objectContaining({ id: CRM_UUIDISH_DEAL })]);
+      expect(received[1]!.record).toEqual({ id: CRM_UUIDISH_DEAL, stageId: "won" });
+    });
+
+    it("a replay is delivered once, and each delivery is checked again with InferOps", async () => {
+      await subscribed(["invoice.invoice.overdue"]);
+      expect(await hooks().enableHook()).toBeNull();
+      const id = nextEventId();
+      const event = overdueUnmatched(id);
+      expect(await deliverV2(event)).toBe(202);
+      expect(await deliver(JSON.stringify(envelope(id, { event })))).toEqual({ status: 202, json: { accepted: true, duplicate: true } });
+      await drain();
+      expect((await hooks().readHook()).received.map(r => r.eventId)).toEqual([id]);
+      // Checked again: the delivery said one invoice, InferOps now answers the event for another
+      // (readable) one. Not what was stored, so it is dropped, never delivered as InferOps' answer.
+      const moved = nextEventId();
+      const said = { ...overdueUnmatched(moved), resource: { tenantId: COMPANY, kind: "invoice/invoice",
+        id: "00000000-0000-4000-8000-00000000a259" } };
+      expect(await deliverV2(said)).toBe(202);
+      busEvents.set(moved, overdueUnmatched(moved));
+      await drain();
+      expect((await hooks().readHook()).received.map(r => r.eventId)).toEqual([id]);
+    });
   });
 });
