@@ -5,6 +5,8 @@ import { env, evictDurableObject, runDurableObjectAlarm, runInDurableObject } fr
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/worker.js";
 import { inferlabMcpEndpoint, parseInferlabMcpResource } from "../src/mcp-resource.js";
+import { mcpToolSubresource } from "../src/mcp.js";
+import { parseReported } from "../src/worker.js";
 import { visibleName } from "../src/label.js";
 import { ATTENTION_LABEL_CASES } from "./attention-label-cases.js";
 import {
@@ -90,6 +92,22 @@ let logoutFails = false;
 let companyAnswer: string | null = null;
 let mcpRevoked = false;
 let mcpWrites = 0;
+/** FAC-413: InferOps' tools/list facts are left out (an InferOps from before them). */
+let mcpNoMeta = false;
+/** FAC-413: the MCP server answers 503. */
+let mcpOutage = false;
+/**
+ * FAC-413: what InferOps lists, per person, with its `_meta` facts. `widget_search` is an InferOps
+ * tool that needs a knowledge permission, so InferOps says it is lens-scoped. The observer can't
+ * call `issue_update`.
+ */
+const MCP_TOOLS: { name: string; product: "inferops" | "infermind"; lensScoped: boolean; who: Who[] }[] = [
+  { name: "read_wiki", product: "infermind", lensScoped: true, who: ["owner", "observer"] },
+  { name: "write_section", product: "infermind", lensScoped: true, who: ["owner"] },
+  { name: "issue_list", product: "inferops", lensScoped: false, who: ["owner", "observer"] },
+  { name: "issue_update", product: "inferops", lensScoped: false, who: ["owner"] },
+  { name: "widget_search", product: "inferops", lensScoped: true, who: ["owner", "observer"] },
+];
 /** Changes to the committed event the fake answers, for mismatch tests (`null`: malformed). */
 let eventEdit: Record<string, unknown> | null = {};
 /** The v2 events InferOps answers at `GET /dispatch/events/:id` (FAC-408), by id; all in WS. */
@@ -155,6 +173,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
   const ws = headers["x-workspace-id"];
   const allowed = member && ws === WS && !grantRevoked.has(who) && reads(who);
   if (path === "/mcp") {
+    if (mcpOutage) return new Response("down", { status: 503 });
     if (!allowed) return new Response(null, { status: 403 });
     const rpc = body as { id?: string; method: string; params?: { name: string } };
     if (rpc.method.startsWith("notifications/")) return new Response(null, { status: 202 });
@@ -162,10 +181,11 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     const result = rpc.method === "initialize"
       ? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "inferlab", version: "test" } }
       : rpc.method === "tools/list"
-        ? { tools: [
-          { name: "read_wiki", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
-          { name: "write_section", inputSchema: { type: "object" } },
-        ] }
+        ? { tools: MCP_TOOLS.filter(tool => tool.who.includes(who)).map(tool => ({
+          name: tool.name, inputSchema: { type: "object" },
+          ...(tool.name !== "write_section" && tool.name !== "issue_update" ? { annotations: { readOnlyHint: true } } : {}),
+          ...(mcpNoMeta ? {} : { _meta: { "inferlab.io/product": tool.product, "inferlab.io/lensScoped": tool.lensScoped } }),
+        })) }
         : { content: [{ type: "text", text: rpc.params?.name === "write_section" ? `write ${++mcpWrites}` : "wiki" }] };
     return Response.json({ jsonrpc: "2.0", id: rpc.id, result });
   }
@@ -281,7 +301,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
 }
 
 beforeEach(() => {
-  mcpRevoked = false; mcpWrites = 0;
+  mcpRevoked = false; mcpWrites = 0; mcpNoMeta = false; mcpOutage = false;
   seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set(); approvalRequestEvent = null;
   malformedNextReview = false; recordedDecision = null; committedReviews.clear();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
@@ -1717,6 +1737,89 @@ describe("built-in inferlab MCP", () => {
   });
 });
 
+
+describe("sharing an MCP app's reads with a collaborator (FAC-413)", () => {
+  const tool = (name: string, ws = WS, company = COMPANY) => mcpToolSubresource(company, ws, name);
+  /** Binds `url` as the owner, makes one read, and returns what that read reported. */
+  async function readAsOwner(url: string, key: string, read = "issue_list"): Promise<string[]> {
+    const owner = await connect("owner");
+    await hooks().open(owner.label, url, key);
+    expect(await hooks().call(key, "callTool", read, {})).toMatchObject({ value: { status: "ok" } });
+    const log = await hooks().log(key);
+    return log.observations.at(-1)!.subresources!;
+  }
+  const listedBy = (who: Who) => seen.filter(r => r.path === "/mcp" && (r.body as { method?: string })?.method === "tools/list"
+    && tokens.get(r.headers.authorization?.replace(/^Bearer /, "") ?? "") === who);
+
+  it("shows a named InferOps tool's reads to a collaborator whose own connection lists it, and to nobody else", async () => {
+    const subresources = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list", "share-1");
+    expect(subresources).toEqual([tool("issue_list")]);
+    const observer = await connect("observer");
+    const nomember = await connect("nomember");
+    seen = [];
+    expect(await hooks().verifyThroughUsers("share-1", [observer.label, nomember.label], subresources))
+      .toEqual([observer.label]);
+    // Asked with the observer's own token, in the binding's Space.
+    expect(listedBy("observer").length).toBeGreaterThan(0);
+    expect(listedBy("observer").every(r => r.headers["x-workspace-id"] === WS)).toBe(true);
+    expect(listedBy("owner")).toEqual([]);
+    // The owner's binding works as before.
+    expect(await hooks().call("share-1", "callTool", "issue_list", {})).toMatchObject({ value: { status: "ok" } });
+  });
+
+  it("needs every named tool: one the collaborator can't call admits nobody", async () => {
+    const observer = await connect("observer");
+    const both = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list&tool=issue_update", "share-3");
+    expect(both).toEqual([tool("issue_list"), tool("issue_update")]);
+    expect(await hooks().verify("share-3", [observer.label], both)).toEqual([]);
+  });
+
+  it("never shares a lens-scoped or InferMind tool, even to someone who lists it", async () => {
+    const observer = await connect("observer");
+    for (const [name, key] of [["widget_search", "share-4"], ["read_wiki", "share-5"]] as const) {
+      const subresources = await readAsOwner(`inferlab-mcp://acme.operations/#tool=${name}`, key, name);
+      expect(await hooks().verify(key, [observer.label], subresources)).toEqual([]);
+    }
+  });
+
+  it("never shares when InferOps doesn't state the facts", async () => {
+    const subresources = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list", "share-6");
+    const observer = await connect("observer");
+    mcpNoMeta = true;
+    expect(await hooks().verify("share-6", [observer.label], subresources)).toEqual([]);
+  });
+
+  it("keeps whole-Space and InferCRM bindings owner-only", async () => {
+    const observer = await connect("observer");
+    const space = await readAsOwner("inferlab-mcp://acme.operations/", "share-7");
+    expect(space).toEqual([`space/${WS}`]);
+    expect(await hooks().verify("share-7", [observer.label], space)).toEqual([]);
+  });
+
+  it("treats a refused grant as no and an outage as unknown", async () => {
+    const subresources = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list", "share-8");
+    const observer = await connect("observer");
+    grantRevoked.add("observer");
+    expect(await hooks().verify("share-8", [observer.label], subresources)).toEqual([]);
+    grantRevoked.delete("observer");
+    mcpOutage = true;
+    expect(await hooks().verify("share-8", [observer.label], subresources)).toMatch(/503/);
+  });
+
+  it("refuses ids the binding never reported: another tool, Space or company", async () => {
+    await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list", "share-9");
+    const observer = await connect("observer");
+    for (const id of [tool("issue_update"), tool("issue_list", WS2), tool("issue_list", WS, OTHER_COMPANY), `space/${WS}`]) {
+      expect(await hooks().verify("share-9", [observer.label], [id])).toMatch(/Unknown MCP resource/);
+    }
+  });
+
+  it("decodes only well-formed tool ids", () => {
+    expect(parseReported(tool("issue_list"))).toEqual({ kind: "mcp-tool", tenantId: COMPANY, workspaceId: WS, id: "issue_list" });
+    expect(() => parseReported(tool("x".repeat(10_000)))).toThrow(/never reports/);
+    expect(() => parseReported(`tenant/${COMPANY}/workspace/not-a-uuid/mcp-tool/issue_list`)).toThrow(/never reports/);
+  });
+});
 
 describe("requestReviewWithReceipt", () => {
   const intent = "00000000-0000-4000-8000-00000000b101";
