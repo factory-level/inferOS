@@ -2095,6 +2095,22 @@ describe("Space connections (FAC-408 D-13)", () => {
     expect((await hooks().stagedFor(owner.label)).length).toBe(before);
   });
 
+  it("refuses a connection InferLab made for another Space than the one chosen, and signs it out", async () => {
+    const owner = await connect("owner");
+    expect((await hooks().spaceConfigurator(owner.label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const url = new URL((await hooks().ensureResources(owner.label, [SPACE_PATTERN])).url!);
+    const code = `space-code-${++codes}`;
+    // The owner also holds WS2; InferLab answering for it is not what was chosen.
+    spaceCodes.set(code, { who: "owner", challenge: url.searchParams.get("code_challenge")!, used: false,
+      redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!, spaceId: WS2 });
+    const before = (await hooks().stagedFor(owner.label)).length;
+    const page = await getSpace(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    expect(page.status).toBe(502);
+    expect(await page.text()).toMatch(/another Space or company/);
+    expect((await hooks().stagedFor(owner.label)).length).toBe(before);
+    expect([...spaceConnections.values()].at(-1)!.revoked).toBe(true);
+  });
+
   it("keeps the tokens encrypted in the person's account, never in the clear", async () => {
     const { label } = await connected();
     const accountId = await hooks().accountIdOf(label);
