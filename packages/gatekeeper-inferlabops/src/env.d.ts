@@ -33,5 +33,15 @@ declare namespace Cloudflare {
      * to INFERLAB_AUTH_ORIGIN. Set it where that edge admits only allowlisted addresses.
      */
     INFEROPS_EDGE_SECRET?: string;
+    /**
+     * The InferLab client's origin (FAC-408 D-13): its Settings → Connected apps is where a person
+     * confirms a Space connection. https, or http on a loopback host. Unset: no Space connection.
+     */
+    INFERLAB_APP_ORIGIN?: string;
+    /**
+     * A secret: 32 bytes of base64, the AES-256-GCM key a Space connection's tokens are encrypted
+     * with in the person's account storage. Unset or malformed: no Space connection.
+     */
+    INFERLAB_SPACE_CONNECTION_KEY?: string;
   }
 }

@@ -49,6 +49,12 @@
       "new_sqlite_classes": [
         "InferlabMcpGatekeeper"
       ]
+    },
+    {
+      "tag": "v4",
+      "new_sqlite_classes": [
+        "SpaceGatekeeper"
+      ]
     }
   ]
 }

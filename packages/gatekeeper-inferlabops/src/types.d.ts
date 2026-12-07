@@ -254,3 +254,64 @@ export interface ProjectBusinessEvent {
 export interface ProjectEventHook extends RpcTarget {
   receiveEvent(event: ProjectEvent | ProjectBusinessEvent): Promise<void>;
 }
+
+// ── A Space, read-only (FAC-408 D-13) ──────────────────────────────────────────────────────────
+
+/** An InferOps record as InferOps answered it: JSON, read-only. Fields follow InferOps' own API. */
+export type InferOpsRecord = { readonly [key: string]: unknown };
+
+/**
+ * One InferOps Space, read with the Space connection the person confirmed in InferLab
+ * (`inferops://<company>.<space>/space`). It reads only these, in this Space, and nothing else:
+ * InferOps refuses anything else with the connection's token. When the connection is revoked in
+ * InferLab, or the person loses the right to hold it, every call answers `ConnectionExpired` or
+ * `Forbidden`: connect the Space again from the Workshop.
+ *
+ * Only the person who connected the Space uses it: it is not shared with collaborators.
+ */
+export interface SpaceSession extends RpcTarget {
+  /** The Space's business summary (InferOps `GET /metrics/business-summary`). */
+  getBusinessSummary(): Promise<InferOpsRecord>;
+  /** The Space's invoices (InferOps `GET /invoices`). */
+  listInvoices(): Promise<InferOpsRecord>;
+  /** One invoice (InferOps `GET /invoices/:id`). `NotFound` when it isn't this Space's. */
+  getInvoice(invoiceId: string): Promise<InferOpsRecord>;
+  /** One CRM deal (InferOps `GET /crm/deals/:id`). `NotFound` when it isn't this Space's. */
+  getDeal(dealId: string): Promise<InferOpsRecord>;
+  /**
+   * Bind `hook` to this Space's invoice and deal events. `types` narrows them; without it, all of
+   * `SpaceHookType`. Every event of this Space and type reaches it, with no Project needed: an
+   * invoice with no Project, or a deal, arrives too. At delivery the event and its record are read
+   * again with the connection; anything InferOps refuses then is dropped, never delivered.
+   */
+  subscribe(hook: RpcStub<SpaceEventHook>, types?: SpaceHookType[]): Promise<void>;
+}
+
+/** What a Space Hook may watch. */
+export type SpaceHookType = "invoice.invoice.paid" | "invoice.invoice.overdue" | "crm.deal.stage_changed";
+
+/** One committed change in the Space, as a Space Hook receives it. */
+export interface SpaceEvent {
+  /** InferOps' id for the event: the same on every delivery of it. */
+  eventId: string;
+  type: SpaceHookType;
+  /** When it was committed (ISO 8601, UTC). */
+  occurredAt: string;
+  /** The InferOps Space it was committed in. */
+  workspaceId: string;
+  /** The record it is about: `invoice/invoice` or `crm/deal`. */
+  resource: { kind: string; id: string };
+  revision: Revision;
+  dataVersion: number;
+  /** What changed, as ids, states and dates (see `ProjectBusinessEvent.data`). */
+  data: Record<string, string | number | boolean | null>;
+  /** The record as InferOps answered it at delivery, with the Space connection. */
+  record: InferOpsRecord;
+  /** The Space, through the same connection: read more from here. */
+  space: SpaceSession;
+}
+
+/** What a Gadget implements to receive a Space's events (see `SpaceSession.subscribe`). */
+export interface SpaceEventHook extends RpcTarget {
+  receiveEvent(event: SpaceEvent): Promise<void>;
+}

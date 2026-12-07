@@ -36,6 +36,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import { VENDOR_ID } from "./account";
 import { ISSUER_PATTERN, ISSUER_MAX_LENGTH, readConfig, readDestinationsState, receivesEventsFor } from "./config";
+import type { SpaceHookType } from "./space-connection";
 import type { ProjectBusinessEventType, ProjectEventHook, ProjectEventType } from "./types";
 
 type EventLogFields = { vendorId: string; reason: string; destinationKey: string; eventId: string; duplicate: boolean };
@@ -430,7 +431,14 @@ export type ProjectEventDelivery = HookDelivery<ProjectEventHookTarget, StoredEv
  */
 export type EventRegistration = {
   accountId: string; tenantId: string; workspaceId: string; projectId: string;
-  types: (ProjectEventType | ProjectBusinessEventType)[];
+  types: (ProjectEventType | ProjectBusinessEventType | SpaceHookType)[];
+  /**
+   * A Space Hook (FAC-408 D-13): bound through a Space connection, matched by Space and type with
+   * no Project (its `projectId` is empty). Absent on every Project hook, and on those stored before.
+   */
+  scope?: "space";
+  /** A Space Hook's connection, whose own token re-reads each delivery. */
+  connectionId?: string;
 };
 
 /** Everything a hook needs once enabled, captured when the facet binds it. */
@@ -578,10 +586,25 @@ export class ProjectEventDriver extends DurableObject<Cloudflare.Env> {
  * is delivered, by re-reading the Location.
  */
 export function watches(registration: EventRegistration, event: StoredEvent): boolean {
-  return registration.tenantId === event.tenantId && registration.workspaceId === event.workspaceId
-    && (registration.types as string[]).includes(event.type)
-    && (!isBusinessEvent(event) || event.projectId === registration.projectId);
+  if (registration.tenantId !== event.tenantId || registration.workspaceId !== event.workspaceId
+      || !(registration.types as string[]).includes(event.type)) return false;
+  // A Space Hook: any business change of its Space and types, with or without a Project (D-13).
+  if (registration.scope === "space") return isBusinessEvent(event);
+  return !isBusinessEvent(event) || event.projectId === registration.projectId;
 }
+
+const SPACE_TYPE_WORDS: Record<SpaceHookType, string> = {
+  "invoice.invoice.paid": "an invoice is paid",
+  "invoice.invoice.overdue": "an invoice becomes overdue",
+  "crm.deal.stage_changed": "a CRM deal changes stage",
+};
+
+/** How the Workshop asks the user to approve a Space Hook: by ids and types only. */
+export const spaceHookDescription = (spaceId: string, types: readonly SpaceHookType[]): HookDescription => ({
+  title: `Watch InferOps Space ${spaceId}`,
+  description: `Call this hook when ${types.map(t => SPACE_TYPE_WORDS[t]).join(", or when ")} in this Space, ` +
+    "for what the Space connection can read, letting it read the Space through that connection.",
+});
 
 /** Drop the hooks of connection `accountId`, which is disconnecting (`OperationsUser.revoke()`). */
 export async function forgetEventHooks(exports: Cloudflare.Exports, accountId: string): Promise<void> {

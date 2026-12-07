@@ -13,9 +13,14 @@ import { notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential
 import {
   CredentialCoordinator, type CredentialsWithIdentity, type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
-import type { GatekeeperConnectCallback } from "@gadgets/workshop-shared/gatekeeper";
+import type { ConnectHandoff, GatekeeperConnectCallback } from "@gadgets/workshop-shared/gatekeeper";
 import type { InferLabTarget } from "@gadgets/gatekeeper-kit/inferlab-edge";
-import { inferLabTarget, readConfig } from "./config";
+import { inferLabTarget, readConfig, readSpaceConfig } from "./config";
+import { createPkce } from "@gadgets/gatekeeper-kit/oauth-client";
+import {
+  type Sealed, type SpaceConnectionInfo, type SpaceGrant, SpaceConnectFailure, exchangeSpaceCode, refreshSpaceGrant,
+  seal, signOutSpace, unseal,
+} from "./space-connection";
 import {
   type Company, type Grant, type Identity, InferOpsApiError, OTHER_COMPANY, apiRequest, companyOf,
   logout, refreshGrant,
@@ -24,6 +29,28 @@ import {
 export const VENDOR_ID = "inferlabops";
 const CALLBACK_KEY = "callback";
 const IDENTITY_KEY = "identity";
+
+// A Space connection's records (FAC-408 D-13), all in this account's own storage.
+const SPACE_CHOICE_KEY = "space-choice";
+const SPACE_ATTEMPT = "space-attempt:";
+const SPACE_STAGE = "space-stage:";
+const SPACE_CONN = "space-conn:";
+const SPACE_OF = "space-of:";
+/** How long a hand-off may take, from the configurator to InferLab's confirm and back. */
+export const SPACE_ATTEMPT_MS = 10 * 60 * 1000;
+/** How long a staged connection waits for the Workshop to commit it. */
+export const SPACE_STAGE_MS = 10 * 60 * 1000;
+/** A token this close to expiring is refreshed before it is used. */
+const REFRESH_EARLY_MS = 60 * 1000;
+
+type SpaceChoice = { spaceId: string; at: number };
+type SpaceAttempt = { spaceId: string; codeVerifier: string; state: string; redirectUri: string; expiresAt: number };
+type SpaceRecord = { connection: SpaceConnectionInfo; sealed: Sealed; at: number };
+
+/** The connection is gone: InferOps refused its refresh, or it was never made or was removed. */
+export const SPACE_CONNECTION_ENDED = "This Space connection has ended. Connect the Space again from the Workshop.";
+
+const spaceEnded = () => Object.assign(new Error(SPACE_CONNECTION_ENDED), { name: "ConnectionExpired" });
 
 /** What a facet or verifier gets for one call: a short-lived token and whose it is. */
 export type CallCredentials = { token: string; tenantId: string; subject: string };
@@ -153,6 +180,10 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
   async revoke(): Promise<void> {
     const current = this.#coordinator.stored();
     const identity = this.ctx.storage.kv.get<Identity>(IDENTITY_KEY);
+    // Every Space connection (FAC-408 D-13) and staged one: read before the records go.
+    const spaces = [...this.ctx.storage.kv.list<SpaceRecord>({ prefix: SPACE_CONN }),
+      ...this.ctx.storage.kv.list<SpaceRecord>({ prefix: SPACE_STAGE })].map(([, record]) => record);
+    const grants = await Promise.all(spaces.map(r => this.#grantOf(r).catch(() => null)));
     this.#coordinator.clear();
     await this.ctx.storage.deleteAll();
     // Both steps are always attempted, logout first, so a failure in one never skips the other;
@@ -169,6 +200,12 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
         failures.push(error);
       }
     }
+    for (const grant of grants) {
+      if (grant && !("off" in config) && !await signOutSpace(inferLabTarget(config), grant.refreshToken)) {
+        failures.push(new Error(
+          "InferLab didn't confirm ending a Space connection; it may stay live until it expires or is revoked in Settings."));
+      }
+    }
     if (identity) {
       try {
         const index = this.ctx.exports.SubjectIndex.get(this.ctx.exports.SubjectIndex.idFromName(subjectIndexName(identity)));
@@ -179,6 +216,205 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
     }
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, "Disconnecting failed to log out and to forget the connection.");
+  }
+
+  // ── The Space connection (FAC-408 D-13) ────────────────────────────────────────────────────
+
+  /** Records which Space the configurator is connecting; the hand-off reads it. */
+  async chooseSpace(spaceId: string): Promise<void> {
+    this.ctx.storage.kv.put(SPACE_CHOICE_KEY, { spaceId: spaceId.toLowerCase(), at: Date.now() } satisfies SpaceChoice);
+  }
+
+  /**
+   * The InferLab confirm URL for the chosen Space, or null when this account already holds a live
+   * connection to it (nothing to do). Its PKCE verifier and `state` stay here; `state` names this
+   * account and a fresh nonce, and is accepted once, within SPACE_ATTEMPT_MS.
+   */
+  async beginSpaceHandoff(redirectUri: string): Promise<string | null> {
+    const space = this.#spaceConfig();
+    const choice = this.ctx.storage.kv.get<SpaceChoice>(SPACE_CHOICE_KEY);
+    if (!choice || choice.at < Date.now() - SPACE_ATTEMPT_MS) {
+      throw new Error("Choose the Space to connect first.");
+    }
+    if (this.#liveRecordFor(choice.spaceId)) return null;
+    const pkce = await createPkce();
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
+    const state = `${this.ctx.id.toString()}.${nonce}`;
+    this.ctx.storage.kv.put(SPACE_ATTEMPT + nonce, {
+      spaceId: choice.spaceId, codeVerifier: pkce.codeVerifier, state, redirectUri, expiresAt: Date.now() + SPACE_ATTEMPT_MS,
+    } satisfies SpaceAttempt);
+    const url = new URL("/settings/connected-apps", space.appOrigin);
+    url.searchParams.set("client_id", "inferos");
+    url.searchParams.set("redirect_uri", redirectUri);
+    url.searchParams.set("code_challenge", pkce.codeChallenge);
+    url.searchParams.set("code_challenge_method", "S256");
+    url.searchParams.set("state", state);
+    url.searchParams.set("space", choice.spaceId);
+    return url.toString();
+  }
+
+  /**
+   * The callback leg: claims the attempt once, exchanges the code on the back channel, checks that
+   * InferOps made the connection for this deployment's company and the chosen Space, and stages it
+   * encrypted. The Workshop commits it (`commitSpaceConnection`) once it has checked that the browser
+   * finishing the flow is the account's owner. Null for an unknown, spent or expired attempt.
+   */
+  @skipRpcValidation()
+  async completeSpaceConnection(nonce: string, code: string)
+      : Promise<{ handoff: ConnectHandoff } | { error: string } | null> {
+    const attempt = this.ctx.storage.kv.get<SpaceAttempt>(SPACE_ATTEMPT + nonce);
+    if (!attempt) return null;
+    this.ctx.storage.kv.delete(SPACE_ATTEMPT + nonce);
+    if (attempt.expiresAt <= Date.now()) return null;
+    const callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>(CALLBACK_KEY);
+    if (!callback) return null;
+    try {
+      const space = this.#spaceConfig();
+      const target = originOrThrow(this.env);
+      const { grant, connection } = await exchangeSpaceCode(target, {
+        code, codeVerifier: attempt.codeVerifier, redirectUri: attempt.redirectUri, state: attempt.state,
+      });
+      if (connection.tenantId !== this.#ownCompany().tenantId || connection.spaceId !== attempt.spaceId) {
+        await signOutSpace(target, grant.refreshToken);
+        throw new SpaceConnectFailure("InferLab connected another Space or company than the one chosen. Try again.");
+      }
+      const stageId = crypto.randomUUID();
+      this.ctx.storage.kv.put(SPACE_STAGE + stageId, {
+        connection, sealed: await seal(space.key, grant, this.#bound(connection.id)), at: Date.now(),
+      } satisfies SpaceRecord);
+      return { handoff: await callback.reconnectComplete(stageId) };
+    } catch (error) {
+      if (error instanceof SpaceConnectFailure) return { error: error.message };
+      return { error: "Connecting the Space failed. Close this window and try again." };
+    }
+  }
+
+  /** Whether `stageId` is a staged Space connection of this account. */
+  async hasSpaceStage(stageId: string): Promise<boolean> {
+    return this.ctx.storage.kv.get(SPACE_STAGE + stageId) !== undefined;
+  }
+
+  /**
+   * Makes a staged connection live, replacing (and signing out) any earlier one for the same Space,
+   * so a Space has one connection here. Refuses an unknown or stale stage.
+   */
+  async commitSpaceConnection(stageId: string): Promise<void> {
+    const staged = this.ctx.storage.kv.get<SpaceRecord>(SPACE_STAGE + stageId);
+    this.ctx.storage.kv.delete(SPACE_STAGE + stageId);
+    if (!staged) throw new Error("That Space connection was not staged here.");
+    if (staged.at < Date.now() - SPACE_STAGE_MS) {
+      await this.#signOutRecord(staged);
+      throw new Error("That Space connection took too long to confirm. Connect it again.");
+    }
+    const earlier = this.#liveRecordFor(staged.connection.spaceId);
+    this.ctx.storage.kv.put(SPACE_CONN + staged.connection.id, { ...staged, at: Date.now() });
+    this.ctx.storage.kv.put(SPACE_OF + staged.connection.spaceId, staged.connection.id);
+    if (earlier && earlier.connection.id !== staged.connection.id) {
+      this.ctx.storage.kv.delete(SPACE_CONN + earlier.connection.id);
+      await this.#signOutRecord(earlier);
+    }
+  }
+
+  /** The live Space connection's id for `spaceId`, or null. Ids only. */
+  async spaceConnectionFor(spaceId: string): Promise<string | null> {
+    return this.#liveRecordFor(spaceId.toLowerCase())?.connection.id ?? null;
+  }
+
+  /**
+   * One GET with the Space connection's own token, in its own Space. Refreshes first when the token
+   * is about to expire, and once more after a 401. The outcome, not a thrown error, so its kind
+   * survives RPC:
+   * - `body`: InferOps' answer;
+   * - `refused`: InferOps refused it (403 or 404): not readable through this connection now;
+   * - `ended`: there is no connection, or InferOps refused its refresh, so its record is deleted.
+   * Anything else (an outage) throws. Never the company-wide token.
+   */
+  async spaceRead(connectionId: string, path: string)
+      : Promise<{ body: unknown } | { refused: 403 | 404 } | { ended: true }> {
+    const record = this.ctx.storage.kv.get<SpaceRecord>(SPACE_CONN + connectionId);
+    if (!record) return { ended: true };
+    const target = originOrThrow(this.env);
+    type Outcome = { body: unknown } | { refused: 403 | 404 } | { ended: true };
+    const read = async (token: string): Promise<Outcome | null> => {
+      try {
+        return { body: await apiRequest(target, token, path, { workspaceId: record.connection.spaceId }) };
+      } catch (error) {
+        if (error instanceof InferOpsApiError && (error.status === 403 || error.status === 404)) {
+          return { refused: error.status as 403 | 404 };
+        }
+        if (error instanceof InferOpsApiError && error.status === 401) return null;
+        throw error;
+      }
+    };
+    try {
+      let grant = await this.#grantOf(record);
+      if (grant.accessExpiresAt && grant.accessExpiresAt - REFRESH_EARLY_MS <= Date.now()) {
+        grant = await this.#refreshSpace(record, grant);
+      }
+      return await read(grant.accessToken) ?? await read((await this.#refreshSpace(record, grant)).accessToken)
+        ?? { ended: true };
+    } catch (error) {
+      if ((error as Error).message === SPACE_CONNECTION_ENDED) return { ended: true };
+      throw error;
+    }
+  }
+
+  /** One refresh at a time per connection: a second caller waits for the first's tokens (D-9). */
+  #refreshing = new Map<string, Promise<SpaceGrant>>();
+
+  #refreshSpace(record: SpaceRecord, current: SpaceGrant): Promise<SpaceGrant> {
+    const id = record.connection.id;
+    const running = this.#refreshing.get(id);
+    if (running) return running;
+    const next = (async () => {
+      const refreshed = await refreshSpaceGrant(originOrThrow(this.env), current);
+      if (refreshed === "ended") {
+        this.#forgetSpace(record.connection);
+        throw spaceEnded();
+      }
+      this.ctx.storage.kv.put(SPACE_CONN + id, {
+        ...record, sealed: await seal(this.#spaceConfig().key, refreshed, this.#bound(id)),
+      } satisfies SpaceRecord);
+      return refreshed;
+    })().finally(() => this.#refreshing.delete(id));
+    this.#refreshing.set(id, next);
+    return next;
+  }
+
+  /** Deletes a connection's record and, when it is the Space's current one, its index entry. */
+  #forgetSpace(connection: SpaceConnectionInfo): void {
+    this.ctx.storage.kv.delete(SPACE_CONN + connection.id);
+    if (this.ctx.storage.kv.get<string>(SPACE_OF + connection.spaceId) === connection.id) {
+      this.ctx.storage.kv.delete(SPACE_OF + connection.spaceId);
+    }
+  }
+
+  #liveRecordFor(spaceId: string): SpaceRecord | null {
+    const id = this.ctx.storage.kv.get<string>(SPACE_OF + spaceId);
+    return id ? this.ctx.storage.kv.get<SpaceRecord>(SPACE_CONN + id) ?? null : null;
+  }
+
+  async #grantOf(record: SpaceRecord): Promise<SpaceGrant> {
+    return unseal(this.#spaceConfig().key, record.sealed, this.#bound(record.connection.id));
+  }
+
+  async #signOutRecord(record: SpaceRecord): Promise<boolean> {
+    try {
+      return await signOutSpace(originOrThrow(this.env), (await this.#grantOf(record)).refreshToken);
+    } catch {
+      return false;
+    }
+  }
+
+  /** What a record is bound to: this account and its connection, as the cipher's associated data. */
+  #bound(connectionId: string): string {
+    return `${this.ctx.id.toString()}:${connectionId}`;
+  }
+
+  #spaceConfig() {
+    const config = readSpaceConfig(this.env);
+    if ("off" in config) throw new Error(config.off);
+    return config;
   }
 
   /** The identity, refusing one of another company than this deployment's. */

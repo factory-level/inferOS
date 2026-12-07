@@ -321,6 +321,79 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
   return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
 }
 
+// ── The fake InferOps' Space connection (FAC-408 D-13, inferops ADR 0047) ──────────────────────
+type SpaceCode = { who: Who; challenge: string; redirectUri: string; state: string; spaceId: string; used: boolean };
+/** Codes InferLab's Connected apps issued when the person confirmed, by code. */
+let spaceCodes = new Map<string, SpaceCode>();
+/** Each connection: whose, which Space, and whether it was revoked in Settings. */
+let spaceConnections = new Map<string, { who: Who; spaceId: string; revoked: boolean }>();
+let spaceTokens = new Map<string, string>();
+let spaceRefreshes = new Map<string, string>();
+const SPACE_READS = [/^\/metrics\/business-summary$/, /^\/invoices$/, /^\/invoices\/[0-9a-f-]{36}$/,
+  /^\/crm\/deals\/[0-9a-f-]{36}$/, /^\/dispatch\/events\/[0-9a-f-]{36}$/];
+
+function mintSpace(connectionId: string): { token: string; refreshToken: string } {
+  const n = ++minted;
+  const token = `${jwt(Math.floor(Date.now() / 1000) + 900)}.space.${n}`;
+  const refreshToken = `iexr_space_${n}`;
+  spaceTokens.set(token, connectionId);
+  spaceRefreshes.set(refreshToken, connectionId);
+  return { token, refreshToken };
+}
+
+async function s256(verifier: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  return btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** InferOps' answer to a Space connection's call, or null when it isn't one. */
+function spaceAnswer(method: string, path: string, bearer: string, headers: Record<string, string>,
+                     body: unknown): Response | Promise<Response> | null {
+  if (path === "/auth/space-connection/token" && method === "POST") return (async () => {
+    const b = body as { clientId: string; code: string; codeVerifier: string; redirectUri: string; state: string };
+    const issued = spaceCodes.get(b.code);
+    if (!issued || issued.used || b.clientId !== "inferos" || b.redirectUri !== issued.redirectUri
+        || b.state !== issued.state || await s256(b.codeVerifier) !== issued.challenge) {
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    }
+    issued.used = true;
+    const id = crypto.randomUUID();
+    spaceConnections.set(id, { who: issued.who, spaceId: issued.spaceId, revoked: false });
+    return Response.json({ ...mintSpace(id), connection: { id, tenantId: COMPANY, spaceId: issued.spaceId,
+      scopeVersion: 1, reads: [], events: [] } });
+  })();
+  if (path === "/auth/space-connection/refresh" && method === "POST") {
+    const rt = (body as { refreshToken?: string }).refreshToken ?? "";
+    const id = spaceRefreshes.get(rt);
+    if (!id || spaceConnections.get(id)?.revoked) return Response.json({ error: "invalid_grant" }, { status: 401 });
+    spaceRefreshes.delete(rt);
+    return Response.json(mintSpace(id));
+  }
+  if (path === "/auth/sign-out" && method === "POST") {
+    const id = spaceRefreshes.get((body as { refreshToken?: string }).refreshToken ?? "");
+    if (id) spaceConnections.get(id)!.revoked = true;
+    return new Response(null, { status: 204 });
+  }
+  const id = spaceTokens.get(bearer);
+  if (id === undefined) return null;
+  const connection = spaceConnections.get(id)!;
+  const ws = headers["x-workspace-id"];
+  // The connection's ceiling: GET only, its own Space, its version's reads, while it is live.
+  if (connection.revoked || method !== "GET" || ws !== connection.spaceId || !SPACE_READS.some(r => r.test(path))
+      || grantRevoked.has(connection.who)) {
+    return Response.json({ error: { code: "SESSION_CEILING", reason: "connection" } }, { status: 403 });
+  }
+  if (path === "/metrics/business-summary") return Response.json({ label: "Acme summary", overdueInvoices: 1 });
+  if (path === "/invoices") return Response.json({ invoices: [{ id: INVOICE, invoiceNumber: "1042" }] });
+  if (path === `/invoices/${INVOICE}`) return Response.json({ id: INVOICE, invoiceNumber: "1042", status: "overdue" });
+  if (path === `/crm/deals/${DEAL}`) return Response.json({ id: DEAL, stageId: "won" });
+  if (path.startsWith("/dispatch/events/")) {
+    const event = busEvents.get(path.slice("/dispatch/events/".length));
+    return event ? Response.json(event) : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  }
+  return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+}
+
 beforeEach(() => {
   mcpRevoked = false; mcpWrites = 0; mcpNoMeta = false; mcpOutage = false;
   seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set(); approvalRequestEvent = null;
@@ -328,6 +401,7 @@ beforeEach(() => {
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
   usedKeys = new Map(); failNextReview = false; logoutFails = false; companyAnswer = null;
   resolveCalls = []; resolveRefused = false; busEvents = new Map();
+  spaceCodes = new Map(); spaceTokens = new Map(); spaceRefreshes = new Map(); spaceConnections = new Map();
   vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     if (url.origin !== ORIGIN) throw new Error(`unexpected fetch to ${url.origin}`);
@@ -337,6 +411,8 @@ beforeEach(() => {
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     seen.push({ method: init?.method ?? "GET", path: url.pathname, headers, body });
     const bearer = headers.authorization?.replace(/^Bearer /, "") ?? "";
+    const spaced = spaceAnswer(init?.method ?? "GET", url.pathname, bearer, headers, body);
+    if (spaced) return spaced;
     return answer(init?.method ?? "GET", url.pathname, url.searchParams, tokens.get(bearer) ?? null, headers, body);
   });
 });
@@ -1919,5 +1995,259 @@ describe("requestReviewWithReceipt", () => {
     const posts = seen.filter(s => s.method === "POST" && s.path.endsWith("/review-request"));
     expect(posts).toHaveLength(2);
     expect(posts[0]!.headers["x-idempotency-key"]).toBe(posts[1]!.headers["x-idempotency-key"]);
+  });
+});
+
+// ── A Space connection, read-only (FAC-408 D-13) ───────────────────────────────────────────────
+describe("Space connections (FAC-408 D-13)", () => {
+  const SPACE_ADDRESS = "inferops://acme.operations/space";
+  const SPACE_PATTERN = "inferops://*.*/space";
+  const spaceCtx = { exports: { ConnectAttempt: env.CONNECT_ATTEMPT, OperationsAccount: env.OPERATIONS_ACCOUNT } } as
+    unknown as Parameters<typeof worker.fetch>[2];
+  const getSpace = (url: string) => worker.fetch(new Request(url, { redirect: "manual" }), env as Env, spaceCtx);
+  let codes = 0;
+
+  /**
+   * The owner chooses the Space in the configurator and asks for it; InferLab's Connected apps (the
+   * fake) issues a code for what the hand-off URL carried, as a person confirming would; the browser
+   * returns to the callback. Returns what each leg saw; nothing is committed.
+   */
+  async function handoff(label: string, who: Who = "owner") {
+    expect((await hooks().spaceConfigurator(label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const ensured = await hooks().ensureResources(label, [SPACE_PATTERN]);
+    const url = new URL(ensured.url!);
+    const code = `space-code-${++codes}`;
+    spaceCodes.set(code, { who, challenge: url.searchParams.get("code_challenge")!, used: false,
+      redirectUri: url.searchParams.get("redirect_uri")!, state: url.searchParams.get("state")!,
+      spaceId: url.searchParams.get("space")! });
+    const before = (await hooks().stagedFor(label)).length;
+    const page = await getSpace(`${BASE}/space-connection?code=${code}&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    const stages = await hooks().stagedFor(label);
+    return { url, code, page, stageId: stages.length > before ? stages.at(-1)! : null };
+  }
+
+  /** The owner, connected company-wide, then to the Space, committed. */
+  async function connected() {
+    const owner = await connect("owner");
+    const leg = await handoff(owner.label);
+    expect(await hooks().commitReconnect(owner.label, leg.stageId!)).toBeNull();
+    return { label: owner.label, ...leg };
+  }
+
+  it("is offered only where it is configured, and its picker accepts exactly the addresses the server binds", async () => {
+    const { readSpaceConfig, SPACE_NOT_CONFIGURED } = await import("../src/config.js");
+    const { parseSpaceAddress } = await import("../src/space-connection.js");
+    expect(readSpaceConfig({})).toEqual({ off: SPACE_NOT_CONFIGURED.appOrigin });
+    expect(readSpaceConfig({ INFERLAB_APP_ORIGIN: "http://localhost:3000", INFERLAB_SPACE_CONNECTION_KEY: btoa("short") }))
+      .toEqual({ off: SPACE_NOT_CONFIGURED.key });
+    const source = await import("../src/configurator/space-configurator-ui.js");
+    const spec = source.default as unknown as { isReady(c: { values: { address: string; connected?: string } }): boolean };
+    for (const address of [SPACE_ADDRESS, "inferops://acme.field/space", "inferops://ACME.operations/space",
+      "inferops://acme.operations/space/x", `inferops://acme.operations/project/project/${PROJECT}`, ""]) {
+      expect(spec.isReady({ values: { address, connected: "yes" } }), address).toBe(parseSpaceAddress(address) !== null);
+      // Never ready before the connection is confirmed.
+      expect(spec.isReady({ values: { address } })).toBe(false);
+    }
+  });
+
+  it("hands off to InferLab's confirm with PKCE, exchanges on the back channel, and stays unusable until committed", async () => {
+    const owner = await connect("owner");
+    expect((await hooks().spaceConfigurator(owner.label, "status", SPACE_ADDRESS)).value).toEqual({ state: "needsConnection" });
+    // Another company's or an unheld Space is refused before anything is recorded.
+    expect((await hooks().spaceConfigurator(owner.label, "choose", "inferops://other.operations/space")).error).toMatch(/^NotFound/);
+    const leg = await handoff(owner.label);
+    expect(leg.url.origin + leg.url.pathname).toBe("http://localhost:3000/settings/connected-apps");
+    expect(Object.fromEntries(leg.url.searchParams)).toMatchObject({
+      client_id: "inferos", redirect_uri: `${BASE}/space-connection`, code_challenge_method: "S256", space: WS,
+    });
+    expect(leg.url.searchParams.get("state")).toMatch(/^[0-9a-f]{64}\.[0-9a-f]{64}$/);
+    expect(leg.page.status).toBe(200);
+    const exchange = seen.find(r => r.path === "/auth/space-connection/token")!;
+    expect(exchange.body).toMatchObject({ clientId: "inferos", code: leg.code, redirectUri: `${BASE}/space-connection` });
+    // Staged, not live: no binding, and the status still asks for it.
+    expect(leg.stageId).toMatch(/^[0-9a-f-]{36}$/);
+    expect((await hooks().bind(owner.label, SPACE_ADDRESS)).error).toMatch(/Connect this Space in InferLab first/);
+    expect(await hooks().commitReconnect(owner.label, leg.stageId!)).toBeNull();
+    expect((await hooks().spaceConfigurator(owner.label, "status", SPACE_ADDRESS)).value).toEqual({ state: "connected" });
+    expect((await hooks().bind(owner.label, SPACE_ADDRESS)).props).toEqual({ url: SPACE_ADDRESS });
+    // A stage commits once; a made-up one is refused.
+    expect(await hooks().commitReconnect(owner.label, leg.stageId!)).toMatch(/Disconnect InferLab operations/);
+    // Nothing more to ask for once connected.
+    expect(await hooks().ensureResources(owner.label, [SPACE_PATTERN])).toEqual({});
+  });
+
+  it("the callback completes only the exact state of a live attempt, once", async () => {
+    const owner = await connect("owner");
+    const leg = await handoff(owner.label);
+    // Replayed: the attempt is spent.
+    const again = await getSpace(`${BASE}/space-connection?code=${leg.code}&state=${encodeURIComponent(leg.url.searchParams.get("state")!)}`);
+    expect(again.status).toBe(400);
+    for (const query of ["code=x", "state=nope&code=x", `state=${"a".repeat(64)}.${"b".repeat(64)}&code=x`,
+      `state=${encodeURIComponent(leg.url.searchParams.get("state")!)}&state=x&code=y`]) {
+      expect((await getSpace(`${BASE}/space-connection?${query}`)).status, query).toBe(400);
+    }
+    // InferLab refusing the exchange (a code it didn't issue) stages nothing.
+    expect((await hooks().spaceConfigurator(owner.label, "choose", SPACE_ADDRESS)).error).toBeUndefined();
+    const url = new URL((await hooks().ensureResources(owner.label, [SPACE_PATTERN])).url!);
+    const before = (await hooks().stagedFor(owner.label)).length;
+    const refused = await getSpace(`${BASE}/space-connection?code=forged&state=${encodeURIComponent(url.searchParams.get("state")!)}`);
+    expect(refused.status).toBe(502);
+    expect((await hooks().stagedFor(owner.label)).length).toBe(before);
+  });
+
+  it("keeps the tokens encrypted in the person's account, never in the clear", async () => {
+    const { label } = await connected();
+    const accountId = await hooks().accountIdOf(label);
+    const tokenSeen = [...spaceTokens.keys(), ...spaceRefreshes.keys()];
+    const stored = await runInDurableObject(env.OPERATIONS_ACCOUNT.get(env.OPERATIONS_ACCOUNT.idFromString(accountId)),
+      (_i, state) => JSON.stringify([...state.storage.kv.list()]));
+    expect(stored).toContain("space-conn:");
+    for (const token of tokenSeen) expect(stored).not.toContain(token);
+  });
+
+  it("reads the Space only with the connection's own token, in its Space", async () => {
+    const { label } = await connected();
+    await hooks().open(label, SPACE_ADDRESS, "sp1");
+    seen = [];
+    expect((await call("sp1", "getBusinessSummary")).value).toEqual({ label: "Acme summary", overdueInvoices: 1 });
+    expect((await call("sp1", "getInvoice", INVOICE)).value).toMatchObject({ invoiceNumber: "1042" });
+    expect((await call("sp1", "getDeal", DEAL)).value).toMatchObject({ stageId: "won" });
+    expect((await call("sp1", "listInvoices")).value).toMatchObject({ invoices: [{ id: INVOICE }] });
+    const spaceReads = seen.filter(r => !r.path.startsWith("/auth/"));
+    expect(spaceReads.map(r => r.path)).toEqual(["/metrics/business-summary", `/invoices/${INVOICE}`, `/crm/deals/${DEAL}`, "/invoices"]);
+    for (const read of spaceReads) {
+      expect(read.method).toBe("GET");
+      expect(read.headers["x-workspace-id"]).toBe(WS);
+      expect(read.headers.authorization).toMatch(/\.space\./);
+    }
+    // Each read was observed against the Space.
+    expect((await hooks().log("sp1")).observations.map(o => o.subresources))
+      .toEqual(Array.from({ length: 4 }, () => [`tenant/${COMPANY}/workspace/${WS}/space/${WS}`]));
+    // The company-wide connection is untouched: a Project still reads with the person's own token.
+    await hooks().open(label, ADDRESS, "sp1p");
+    seen = [];
+    expect((await call("sp1p", "getProject")).value).toBeDefined();
+    expect(seen.find(r => r.path === `/project/projects/${PROJECT}`)!.headers.authorization).toMatch(/\.owner\./);
+  });
+
+  it("is owner-only: no observer is admitted, whatever they can read", async () => {
+    const { label } = await connected();
+    await connect("observer");
+    await hooks().open(label, SPACE_ADDRESS, "sp2");
+    expect(await hooks().verify("sp2", [made.observer.at(-1)!], [`tenant/${COMPANY}/workspace/${WS}/space/${WS}`])).toEqual([]);
+  });
+
+  it("refreshes an expired token once, and a refused refresh ends the connection", async () => {
+    const { label } = await connected();
+    await hooks().open(label, SPACE_ADDRESS, "sp3");
+    // InferOps forgets the access token: the read refreshes and retries.
+    spaceTokens.clear();
+    expect((await call("sp3", "getBusinessSummary")).value).toBeDefined();
+    expect(seen.filter(r => r.path === "/auth/space-connection/refresh")).toHaveLength(1);
+    // Revoked in Settings: the refresh is refused, so the connection has ended here too.
+    for (const c of spaceConnections.values()) c.revoked = true;
+    spaceTokens.clear();
+    expect((await call("sp3", "getBusinessSummary")).error).toMatch(/^ConnectionExpired/);
+    expect((await hooks().spaceConfigurator(label, "status", SPACE_ADDRESS)).value).toEqual({ state: "needsConnection" });
+  });
+
+  it("disconnecting signs the Space connection out too", async () => {
+    const { label } = await connected();
+    const [connection] = [...spaceConnections.values()].slice(-1);
+    await hooks().revoke(label);
+    expect(seen.some(r => r.path === "/auth/sign-out" && (r.body as { refreshToken: string }).refreshToken.startsWith("iexr_space_")))
+      .toBe(true);
+    expect(connection!.revoked).toBe(true);
+  });
+
+  describe("Space Hooks", () => {
+    /** The owner binds the Space and subscribes a hook to `types` (still disabled). */
+    async function subscribed(types?: string[]) {
+      await hooks().resetHook();
+      const { label } = await connected();
+      const key = `sh-${++eventCounter}`;
+      await hooks().open(label, SPACE_ADDRESS, key);
+      return { label, key, bound: await hooks().subscribe(key, types) };
+    }
+    const overdueUnmatched = (eventId: string) => eventV2(eventId, "invoice.invoice.overdue", "invoice/invoice", INVOICE,
+      { dueDate: "2026-12-01", projectId: null, workItemId: null });
+
+    it("an overdue invoice with no Project reaches a Space Hook, re-read with the connection's token", async () => {
+      const { bound } = await subscribed(["invoice.invoice.overdue", "crm.deal.stage_changed"]);
+      expect(bound.description?.title).toBe(`Watch InferOps Space ${WS}`);
+      expect(bound.description?.description).toMatch(/an invoice becomes overdue, or when a CRM deal changes stage/);
+      expect(await hooks().enableHook()).toBeNull();
+      const overdue = nextEventId();
+      const deal = nextEventId();
+      expect(await deliverV2(overdueUnmatched(overdue))).toBe(202);
+      expect(await deliverV2(dealWon(deal))).toBe(202);
+      // Not this hook's: a type it didn't ask for.
+      expect(await deliverV2(invoicePaid(nextEventId()))).toBe(202);
+      seen = [];
+      await drain();
+      const received = (await hooks().readHook()).received;
+      expect(received.map(r => [r.eventId, r.type, r.projectRead])).toEqual([
+        [overdue, "invoice.invoice.overdue", "Acme summary"], [deal, "crm.deal.stage_changed", "Acme summary"],
+      ]);
+      expect(received[0]!.record).toEqual({ id: INVOICE, invoiceNumber: "1042", status: "overdue" });
+      expect(received[0]!.data).toEqual({ dueDate: "2026-12-01", projectId: null, workItemId: null });
+      for (const path of [`/dispatch/events/${overdue}`, `/invoices/${INVOICE}`, `/dispatch/events/${deal}`, `/crm/deals/${DEAL}`]) {
+        const read = seen.find(r => r.path === path)!;
+        expect(read.headers.authorization, path).toMatch(/\.space\./);
+        expect(read.headers["x-workspace-id"]).toBe(WS);
+      }
+      expect((await hooks().readHook()).observations[0]).toEqual({
+        title: "Received an InferOps event", subresources: [`tenant/${COMPANY}/workspace/${WS}/space/${WS}`],
+      });
+    });
+
+    it("a Project hook is unchanged: the same unmatched invoice and deal never reach it", async () => {
+      await hooks().resetHook();
+      const owner = await connect("owner");
+      const key = `ev-${++eventCounter}`;
+      await hooks().open(owner.label, ADDRESS, key);
+      expect((await hooks().subscribe(key, [...PROJECT_HOOK_TYPES])).error).toBeUndefined();
+      expect(await hooks().enableHook()).toBeNull();
+      expect(await deliverV2(overdueUnmatched(nextEventId()))).toBe(202);
+      expect(await deliverV2(dealWon(nextEventId()))).toBe(202);
+      await drain();
+      expect((await hooks().readHook()).received).toEqual([]);
+      // A Project hook still can't ask for the CRM type.
+      expect((await hooks().subscribe(key, ["crm.deal.stage_changed"])).error).toMatch(/types must name/);
+    });
+
+    it("refuses types a Space Hook can't watch, before the user is asked", async () => {
+      for (const types of [[], ["project.work_item.state_changed"], ["invoice.invoice.paid", "nope"]]) {
+        expect((await subscribed(types)).bound.error, JSON.stringify(types)).toMatch(/types must name/);
+      }
+    });
+
+    it("a connection revoked in InferLab drops the delivery", async () => {
+      await subscribed(["invoice.invoice.overdue"]);
+      expect(await hooks().enableHook()).toBeNull();
+      for (const c of spaceConnections.values()) c.revoked = true;
+      expect(await deliverV2(overdueUnmatched(nextEventId()))).toBe(202);
+      await drain();
+      expect((await hooks().readHook()).received).toEqual([]);
+      expect((await hooks().readHook()).observations).toEqual([]);
+    });
+
+    it("a replay is delivered once, and each delivery is checked again with InferOps", async () => {
+      await subscribed(["invoice.invoice.overdue"]);
+      expect(await hooks().enableHook()).toBeNull();
+      const id = nextEventId();
+      const event = overdueUnmatched(id);
+      expect(await deliverV2(event)).toBe(202);
+      expect(await deliver(JSON.stringify(envelope(id, { event })))).toEqual({ status: 202, json: { accepted: true, duplicate: true } });
+      await drain();
+      expect((await hooks().readHook()).received.map(r => r.eventId)).toEqual([id]);
+      // Checked again: an event InferOps no longer answers the same (moved to another resource) is dropped.
+      const moved = nextEventId();
+      expect(await deliverV2(overdueUnmatched(moved))).toBe(202);
+      busEvents.set(moved, { ...overdueUnmatched(moved), resource: { tenantId: COMPANY, kind: "invoice/invoice",
+        id: "00000000-0000-4000-8000-00000000a259" } });
+      await drain();
+      expect((await hooks().readHook()).received.map(r => r.eventId)).toEqual([id]);
+    });
   });
 });

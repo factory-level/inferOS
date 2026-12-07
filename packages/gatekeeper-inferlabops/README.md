@@ -20,6 +20,10 @@ This entrypoint preserves navigation. Follow local coding instructions for execu
 
 [Canonical reference](https://github.com/factory-level/inferops/blob/develop/docs/agent/architecture/inferos/gatekeeper-inferlabops.md).
 
+## Space connections and Space Hooks (FAC-408 D-13)
+
+[Canonical reference](https://github.com/factory-level/inferops/blob/develop/docs/agent/architecture/inferos/gatekeeper-inferlabops.md).
+
 ## Sign-out and revocation
 
 [Canonical reference](https://github.com/factory-level/inferops/blob/develop/docs/agent/architecture/inferos/gatekeeper-inferlabops.md).
