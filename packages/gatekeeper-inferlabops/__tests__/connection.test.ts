@@ -2242,10 +2242,16 @@ describe("Space connections (FAC-408 D-13)", () => {
       await subscribed(["invoice.invoice.overdue"]);
       expect(await hooks().enableHook()).toBeNull();
       for (const c of spaceConnections.values()) c.revoked = true;
+      const info = vi.spyOn(console, "info");
+      const log = vi.spyOn(console, "log");
       expect(await deliverV2(overdueUnmatched(nextEventId()))).toBe(202);
       await drain();
       expect((await hooks().readHook()).received).toEqual([]);
       expect((await hooks().readHook()).observations).toEqual([]);
+      // Dropped as refused, not failed and retried.
+      const lines = [...info.mock.calls, ...log.mock.calls].flat().map(a => typeof a === "string" ? a : JSON.stringify(a)).join("\n");
+      expect(lines).toMatch(/events\.delivery\.refused/);
+      expect(lines).not.toMatch(/events\.delivery\.dropped/);
     });
 
     it("a replay is delivered once, and each delivery is checked again with InferOps", async () => {
@@ -2257,11 +2263,13 @@ describe("Space connections (FAC-408 D-13)", () => {
       expect(await deliver(JSON.stringify(envelope(id, { event })))).toEqual({ status: 202, json: { accepted: true, duplicate: true } });
       await drain();
       expect((await hooks().readHook()).received.map(r => r.eventId)).toEqual([id]);
-      // Checked again: an event InferOps no longer answers the same (moved to another resource) is dropped.
+      // Checked again: the delivery said one invoice, InferOps now answers the event for another
+      // (readable) one. Not what was stored, so it is dropped, never delivered as InferOps' answer.
       const moved = nextEventId();
-      expect(await deliverV2(overdueUnmatched(moved))).toBe(202);
-      busEvents.set(moved, { ...overdueUnmatched(moved), resource: { tenantId: COMPANY, kind: "invoice/invoice",
-        id: "00000000-0000-4000-8000-00000000a259" } });
+      const said = { ...overdueUnmatched(moved), resource: { tenantId: COMPANY, kind: "invoice/invoice",
+        id: "00000000-0000-4000-8000-00000000a259" } };
+      expect(await deliverV2(said)).toBe(202);
+      busEvents.set(moved, overdueUnmatched(moved));
       await drain();
       expect((await hooks().readHook()).received.map(r => r.eventId)).toEqual([id]);
     });
