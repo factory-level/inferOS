@@ -96,6 +96,7 @@ describe("Business Metrics server", () => {
     ["a missing state group", { ...FULL, work: { ...FULL.work, byGroup: { backlog: 1 } } }],
     ["a template row with no name field", { ...FULL, byTemplate: [{ id: null, projects: 1, workItems: FULL.work.byGroup }] }],
     ["money that isn't money", { ...FULL, money: { currency: "CAD" } }],
+    ["the amount outstanding as text", { ...FULL, money: { ...FULL.money, outstanding: "987654" } }],
     ["reviews with a fractional count", { ...FULL, reviews: { ...FULL.reviews, count: 1.5 } }],
     ["a CRM source with no name", { ...FULL, crm: { ...FULL.crm, leadsBySource: [{ count: 1 }] } }],
     ["no absent list", (() => { const { absent: _a, ...rest } = FULL; return rest; })()],
