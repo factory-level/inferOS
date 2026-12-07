@@ -101,12 +101,24 @@ let mcpOutage = false;
  * tool that needs a knowledge permission, so InferOps says it is lens-scoped. The observer can't
  * call `issue_update`.
  */
-const MCP_TOOLS: { name: string; product: "inferops" | "infermind"; lensScoped: boolean; who: Who[] }[] = [
-  { name: "read_wiki", product: "infermind", lensScoped: true, who: ["owner", "observer"] },
-  { name: "write_section", product: "infermind", lensScoped: true, who: ["owner"] },
-  { name: "issue_list", product: "inferops", lensScoped: false, who: ["owner", "observer"] },
-  { name: "issue_update", product: "inferops", lensScoped: false, who: ["owner"] },
-  { name: "widget_search", product: "inferops", lensScoped: true, who: ["owner", "observer"] },
+type FakeTool = {
+  name: string; product: "inferops" | "infermind"; lensScoped: boolean; who: Who[];
+  /** Round 1: InferOps' `resultDependsOnlyOnDeclaredPermission`; `undefined` leaves it out. */
+  bounded?: boolean; readOnly?: boolean;
+};
+const MCP_TOOLS: FakeTool[] = [
+  { name: "read_wiki", product: "infermind", lensScoped: true, bounded: false, readOnly: true, who: ["owner", "observer"] },
+  { name: "write_section", product: "infermind", lensScoped: true, bounded: false, who: ["owner"] },
+  { name: "issue_list", product: "inferops", lensScoped: false, bounded: true, readOnly: true, who: ["owner", "observer"] },
+  { name: "project_list", product: "inferops", lensScoped: false, bounded: true, readOnly: true, who: ["owner", "observer"] },
+  { name: "issue_update", product: "inferops", lensScoped: false, bounded: false, who: ["owner"] },
+  { name: "widget_search", product: "inferops", lensScoped: true, bounded: false, readOnly: true, who: ["owner", "observer"] },
+  // Round 1's probe: listed by a collaborator who can't read invoices or issues, and shaped by them.
+  { name: "crm_customer_get", product: "inferops", lensScoped: false, bounded: false, readOnly: true, who: ["owner", "observer"] },
+  // A tool from an InferOps that doesn't say yet.
+  { name: "fresh_tool", product: "inferops", lensScoped: false, readOnly: true, who: ["owner", "observer"] },
+  // A write InferOps (wrongly) called bounded: still never shared.
+  { name: "issue_close", product: "inferops", lensScoped: false, bounded: true, who: ["owner", "observer"] },
 ];
 /** Changes to the committed event the fake answers, for mismatch tests (`null`: malformed). */
 let eventEdit: Record<string, unknown> | null = {};
@@ -183,8 +195,9 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
       : rpc.method === "tools/list"
         ? { tools: MCP_TOOLS.filter(tool => tool.who.includes(who)).map(tool => ({
           name: tool.name, inputSchema: { type: "object" },
-          ...(tool.name !== "write_section" && tool.name !== "issue_update" ? { annotations: { readOnlyHint: true } } : {}),
-          ...(mcpNoMeta ? {} : { _meta: { "inferlab.io/product": tool.product, "inferlab.io/lensScoped": tool.lensScoped } }),
+          ...(tool.readOnly ? { annotations: { readOnlyHint: true } } : {}),
+          ...(mcpNoMeta ? {} : { _meta: { "inferlab.io/product": tool.product, "inferlab.io/lensScoped": tool.lensScoped,
+            ...(tool.bounded === undefined ? {} : { "inferlab.io/resultDependsOnlyOnDeclaredPermission": tool.bounded }) } }),
         })) }
         : { content: [{ type: "text", text: rpc.params?.name === "write_section" ? `write ${++mcpWrites}` : "wiki" }] };
     return Response.json({ jsonrpc: "2.0", id: rpc.id, result });
@@ -1780,6 +1793,32 @@ describe("sharing an MCP app's reads with a collaborator (FAC-413)", () => {
       const subresources = await readAsOwner(`inferlab-mcp://acme.operations/#tool=${name}`, key, name);
       expect(await hooks().verify(key, [observer.label], subresources)).toEqual([]);
     }
+  });
+
+  it("admits for an app using only tools whose result depends only on their declared permission", async () => {
+    const subresources = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list&tool=project_list", "share-r1a");
+    const observer = await connect("observer");
+    expect(await hooks().verify("share-r1a", [observer.label], subresources)).toEqual([observer.label]);
+  });
+
+  it("round 1: never shares a tool whose result the owner's other permissions shape", async () => {
+    // The collaborator lists crm_customer_get (they hold crm-company:read), but its result includes
+    // the owner's work items and invoices, which their grant may deny.
+    const subresources = await readAsOwner("inferlab-mcp://acme.operations/#tool=crm_customer_get", "share-r1b",
+      "crm_customer_get");
+    const observer = await connect("observer");
+    expect(await hooks().verify("share-r1b", [observer.label], subresources)).toEqual([]);
+    // One such tool beside a bounded one admits nobody either.
+    const both = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list&tool=crm_customer_get", "share-r1c");
+    expect(await hooks().verify("share-r1c", [observer.label], both)).toEqual([]);
+  });
+
+  it("round 1: a tool InferOps says nothing about, or a write, is never shared", async () => {
+    const observer = await connect("observer");
+    const fresh = await readAsOwner("inferlab-mcp://acme.operations/#tool=fresh_tool", "share-r1d", "fresh_tool");
+    expect(await hooks().verify("share-r1d", [observer.label], fresh)).toEqual([]);
+    const write = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list&tool=issue_close", "share-r1e");
+    expect(await hooks().verify("share-r1e", [observer.label], write)).toEqual([]);
   });
 
   it("never shares when InferOps doesn't state the facts", async () => {

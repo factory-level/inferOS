@@ -37,16 +37,22 @@ export type InferlabMcpProps = {
 /** The facts InferOps' `tools/list` states about each tool (inferops `cross-product-contracts.md`). */
 const PRODUCT_META = "inferlab.io/product";
 const LENS_SCOPED_META = "inferlab.io/lensScoped";
+const RESULT_BOUNDED_META = "inferlab.io/resultDependsOnlyOnDeclaredPermission";
 
 /**
- * Whether a listed tool's reads may be shown to another person who lists it too: an InferOps tool
- * that InferOps says is not lens-scoped. A lens-scoped tool's results depend on per-knowledge
- * access inside the Space, which "can they call it?" doesn't check, so it is never shared. A
- * missing or malformed fact counts as no.
+ * Whether a listed tool's reads may be shown to another person who lists it too. A shared app's
+ * calls run with the owner's token, so the result must be one the collaborator would get too:
+ * - an InferOps tool InferOps says is not lens-scoped (per-knowledge access isn't what "can they
+ *   call it?" checks);
+ * - whose result InferOps says depends only on its declared permissions (round 1: a tool that
+ *   shapes its result by the caller's other permissions would show the owner's view);
+ * - and read-only, so a collaborator never triggers a write made in the owner's name.
+ * Every fact is opt-in: missing or malformed counts as no.
  */
 export function isShareableTool(tool: McpWireTool): boolean {
   const meta = tool._meta;
-  return meta?.[PRODUCT_META] === "inferops" && meta?.[LENS_SCOPED_META] === false;
+  return meta?.[PRODUCT_META] === "inferops" && meta?.[LENS_SCOPED_META] === false
+    && meta?.[RESULT_BOUNDED_META] === true && tool.annotations?.readOnlyHint === true;
 }
 
 /** The subresource for one named tool of an InferLab binding. */
