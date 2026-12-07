@@ -119,6 +119,9 @@ const MCP_TOOLS: FakeTool[] = [
   { name: "fresh_tool", product: "inferops", lensScoped: false, readOnly: true, who: ["owner", "observer"] },
   // A write InferOps (wrongly) called bounded: still never shared.
   { name: "issue_close", product: "inferops", lensScoped: false, bounded: true, who: ["owner", "observer"] },
+  // Facts that contradict each other: InferOS never trusts "bounded" alone.
+  { name: "lens_bounded", product: "inferops", lensScoped: true, bounded: true, readOnly: true, who: ["owner", "observer"] },
+  { name: "mind_bounded", product: "infermind", lensScoped: false, bounded: true, readOnly: true, who: ["owner", "observer"] },
 ];
 /** Changes to the committed event the fake answers, for mismatch tests (`null`: malformed). */
 let eventEdit: Record<string, unknown> | null = {};
@@ -1811,6 +1814,14 @@ describe("sharing an MCP app's reads with a collaborator (FAC-413)", () => {
     // One such tool beside a bounded one admits nobody either.
     const both = await readAsOwner("inferlab-mcp://acme.operations/#tool=issue_list&tool=crm_customer_get", "share-r1c");
     expect(await hooks().verify("share-r1c", [observer.label], both)).toEqual([]);
+  });
+
+  it("round 1: a bounded claim never outweighs lens scope or the product", async () => {
+    const observer = await connect("observer");
+    const lens = await readAsOwner("inferlab-mcp://acme.operations/#tool=lens_bounded", "share-r1f", "lens_bounded");
+    expect(await hooks().verify("share-r1f", [observer.label], lens)).toEqual([]);
+    const mind = await readAsOwner("inferlab-mcp://acme.operations/#tool=mind_bounded", "share-r1g", "mind_bounded");
+    expect(await hooks().verify("share-r1g", [observer.label], mind)).toEqual([]);
   });
 
   it("round 1: a tool InferOps says nothing about, or a write, is never shared", async () => {
