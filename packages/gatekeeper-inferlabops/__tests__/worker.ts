@@ -318,7 +318,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   // One hook at a time: subscribing through a session stores the controller it binds; enabling
   // hands it an initiator whose firings reach `startHook()` here, delivering to a RecordingHook.
 
-  #hook: HookState = { received: [], observations: [], refuse: false, failures: 0, slowMs: 0 };
+  #hook: HookState = { arrived: [], received: [], observations: [], refuse: false, failures: 0, slowMs: 0 };
 
   /** Subscribe through `key`'s session, with its facet's ctx.restore() routed back here. */
   async subscribe(key: string, types?: string[]): Promise<{ description?: HookDescription; error?: string }> {
@@ -371,11 +371,12 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     Object.assign(this.#hook, behavior);
   }
 
-  readHook(): Pick<HookState, "received" | "observations"> {
-    return { received: this.#hook.received, observations: this.#hook.observations };
+  readHook(): Pick<HookState, "arrived" | "received" | "observations"> {
+    return { arrived: this.#hook.arrived, received: this.#hook.received, observations: this.#hook.observations };
   }
 
   resetHook(): void {
+    this.#hook.arrived.length = 0;
     this.#hook.received.length = 0;
     this.#hook.observations.length = 0;
     this.#hook.refuse = false;
@@ -392,6 +393,8 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
 /** What the test hook and its firings recorded. */
 type HookState = {
+  /** Every event that reached the hook, with what record, before the hook reads anything. */
+  arrived: { eventId: string; record?: Record<string, string | number | boolean | null> }[];
   /** A review request carries `location` and `locationProject`; a business change `resource` and `data`. */
   received: {
     eventId: string; type: string; workspaceId: string; revision: string; projectRead: string;
@@ -458,6 +461,8 @@ class RecordingHook extends RpcTarget {
   }
 
   async receiveEvent(event: ProjectEvent | ProjectBusinessEvent | SpaceEvent): Promise<void> {
+    this.state.arrived.push({ eventId: event.eventId,
+      ...("record" in event ? { record: event.record as Record<string, string | number | boolean | null> } : {}) });
     if (this.state.slowMs > 0) await new Promise(resolve => setTimeout(resolve, this.state.slowMs));
     if ("space" in event) {
       // A Space Hook reads back through the Space connection it was given.

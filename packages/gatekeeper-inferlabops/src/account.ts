@@ -186,9 +186,12 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
   async revoke(): Promise<void> {
     const current = this.#coordinator.stored();
     const identity = this.ctx.storage.kv.get<Identity>(IDENTITY_KEY);
+    // A refresh in flight rotates the tokens: signing out the old ones would then end nothing
+    // (InferOps answers a retired token as signed out). So every refresh settles first, and its
+    // record, with the current tokens, is what gets captured.
+    while (this.#refreshing.size > 0) await Promise.allSettled(this.#refreshing.values());
     // Every Space connection (FAC-408 D-13), staged one, and one an earlier disconnect couldn't end.
-    // Captured and deleted before anything awaits, so a refresh finishing meanwhile finds its record
-    // gone and ends its own new tokens rather than writing them back (`#refreshSpace`).
+    // Captured and deleted with nothing awaited between, so no refresh can start on them after.
     const spaces = [SPACE_CONN, SPACE_STAGE, SPACE_UNENDED].flatMap(prefix =>
       [...this.ctx.storage.kv.list<SpaceRecord>({ prefix })].map(([, record]) => record));
     this.#coordinator.clear();
@@ -339,7 +342,7 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
     for (const [key, record] of this.ctx.storage.kv.list<SpaceRecord>({ prefix: SPACE_STAGE })) {
       if (record.at >= cutoff) continue;
       this.ctx.storage.kv.delete(key);
-      if (!await this.#signOutRecord(record)) this.ctx.storage.kv.put(SPACE_UNENDED + record.connection.id, record);
+      await this.#endOrKeep(record);
     }
   }
 
@@ -357,7 +360,7 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
     this.ctx.storage.kv.delete(SPACE_STAGE + stageId);
     if (!staged) throw new Error("That Space connection was not staged here.");
     if (staged.at < Date.now() - SPACE_STAGE_MS) {
-      await this.#signOutRecord(staged);
+      await this.#endOrKeep(staged);
       throw new Error("That Space connection took too long to confirm. Connect it again.");
     }
     const earlier = this.#liveRecordFor(staged.connection.spaceId);
@@ -365,7 +368,7 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
     this.ctx.storage.kv.put(SPACE_OF + staged.connection.spaceId, staged.connection.id);
     if (earlier && earlier.connection.id !== staged.connection.id) {
       this.ctx.storage.kv.delete(SPACE_CONN + earlier.connection.id);
-      await this.#signOutRecord(earlier);
+      await this.#endOrKeep(earlier);
     }
   }
 
@@ -430,7 +433,9 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
       // Disconnected, or replaced, while InferLab answered: the record is gone, so these new tokens
       // are ended, never written back where a deleted connection would come alive again.
       if (this.ctx.storage.kv.get(SPACE_CONN + id) === undefined) {
-        await signOutSpace(originOrThrow(this.env), refreshed.refreshToken);
+        if (!await signOutSpace(originOrThrow(this.env), refreshed.refreshToken)) {
+          this.ctx.storage.kv.put(SPACE_UNENDED + id, { ...record, sealed } satisfies SpaceRecord);
+        }
         throw spaceEnded();
       }
       this.ctx.storage.kv.put(SPACE_CONN + id, { ...record, sealed } satisfies SpaceRecord);
@@ -455,6 +460,11 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
 
   async #grantOf(record: SpaceRecord): Promise<SpaceGrant> {
     return unseal(this.#spaceConfig().key, record.sealed, this.#bound(record.connection.id));
+  }
+
+  /** Ends a connection this account no longer uses; one InferLab doesn't confirm ending is kept as unended. */
+  async #endOrKeep(record: SpaceRecord): Promise<void> {
+    if (!await this.#signOutRecord(record)) this.ctx.storage.kv.put(SPACE_UNENDED + record.connection.id, record);
   }
 
   async #signOutRecord(record: SpaceRecord): Promise<boolean> {

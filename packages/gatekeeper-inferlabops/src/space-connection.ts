@@ -120,10 +120,13 @@ export async function exchangeSpaceCode(origin: InferLabOriginLike, input: {
   const claims = spaceTokenClaims(parsed.token);
   const principal = typeof c.principalId === "string" ? c.principalId : claims.sub;
   const scn = claims.scn;
+  // InferOps signs both into every space_connection token (`scn`); a token without them is not
+  // capped to this connection and Space, so it is never kept.
   if (typeof principal !== "string" || !principal || principal.length > 256
       || (typeof c.principalId === "string" && claims.sub !== undefined && claims.sub !== c.principalId)
-      || (scn !== undefined && (typeof scn.id !== "string" || scn.id.toLowerCase() !== c.id.toLowerCase()
-        || typeof scn.ws !== "string" || scn.ws.toLowerCase() !== c.spaceId.toLowerCase()))) {
+      || !scn || typeof scn !== "object"
+      || typeof scn.id !== "string" || scn.id.toLowerCase() !== c.id.toLowerCase()
+      || typeof scn.ws !== "string" || scn.ws.toLowerCase() !== c.spaceId.toLowerCase()) {
     await endUnused(origin, parsed.refreshToken);
     throw new SpaceConnectFailure("InferLab returned an incomplete response.");
   }
