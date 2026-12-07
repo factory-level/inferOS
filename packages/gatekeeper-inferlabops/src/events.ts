@@ -334,7 +334,9 @@ export function parseEnvelope(value: unknown, expected: {
     const id = event.resource.id as string;
     return {
       eventId: (event.eventId as string).toLowerCase(), type, occurredAt: event.occurredAt as string, tenantId,
-      workspaceId, resource: { kind: event.resource.kind as string, id: UUID.test(id) ? id.toLowerCase() : id },
+      // A CRM id is case-sensitive (inferops `CrmIdSchema`), so it stays verbatim; others are UUIDs.
+      workspaceId, resource: { kind: event.resource.kind as string,
+        id: UUID.test(id) && !(event.resource.kind as string).startsWith("crm/") ? id.toLowerCase() : id },
       projectId: businessProjectId(type, id, data), revision: event.resourceRevision as string,
       dataVersion: event.dataVersion as number, data,
     };

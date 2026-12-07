@@ -35,10 +35,14 @@ const received = new Map<string, string>();
 /** The Space connections each account's callback was told are staged (FAC-408 D-13), by label. */
 const staged = new Map<string, string[]>();
 
+/** Labels whose next `reconnectComplete` throws, as a Workshop that can't stage the hand-off would. */
+const failReconnect = new Set<string>();
+
 export class FakeCallback extends WorkerEntrypoint<Cloudflare.Env, { label: string }>
     implements Pick<GatekeeperConnectCallback, "complete" | "credentialsExpired" | "reconnectComplete"> {
   /** As the Workshop's: records the stage; the test commits it, as the Workshop does after its owner check. */
   async reconnectComplete(stageId: string): Promise<ConnectHandoff> {
+    if (failReconnect.delete(this.ctx.props.label)) throw new Error("The Workshop couldn't stage it.");
     staged.set(this.ctx.props.label, [...staged.get(this.ctx.props.label) ?? [], stageId]);
     return { targetOrigin: "http://localhost:8787", ticket: "r".repeat(64) };
   }
@@ -168,6 +172,10 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     }
   }
 
+  async failNextReconnect(label: string): Promise<void> {
+    failReconnect.add(label);
+  }
+
   async stagedFor(label: string): Promise<string[]> {
     return staged.get(label) ?? [];
   }
@@ -276,6 +284,16 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   async revoke(label: string): Promise<void> {
     await (await this.#account(label)).revoke();
+  }
+
+  /** Disconnects, as the Workshop does; the error it reports, or null. */
+  async revokeOutcome(label: string): Promise<string | null> {
+    try {
+      await (await this.#account(label)).revoke();
+      return null;
+    } catch (error) {
+      return (error as Error).message;
+    }
   }
 
   /** The attention authority, as the Workshop's ATTENTION_AUTHORITY binding reaches it. */

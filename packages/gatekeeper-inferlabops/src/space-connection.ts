@@ -53,8 +53,31 @@ export const SPACE_RESOURCE_PATH: Record<SpaceHookType, (id: string) => string> 
 /** A Space connection's tokens. Never leaves the account Durable Object, and only encrypted at rest. */
 export type SpaceGrant = { accessToken: string; refreshToken: string; accessExpiresAt: number };
 
-/** What InferOps answered when the code was exchanged: the connection it is. Ids only. */
-export type SpaceConnectionInfo = { id: string; tenantId: string; spaceId: string; scopeVersion: number };
+/**
+ * What InferOps answered when the code was exchanged: the connection it is, and the InferLab person
+ * who confirmed it (`principalId`). Ids only.
+ */
+export type SpaceConnectionInfo = {
+  id: string; tenantId: string; spaceId: string; scopeVersion: number; principalId: string;
+};
+
+/** A CRM record id as InferOps takes one (inferops `CrmIdSchema`): case-sensitive, kept verbatim. */
+export const CRM_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * The claims InferOps signed into a `space_connection` access token: its person (`sub`) and its
+ * connection and Space (`scn`). Read only from a token this server just received from InferLab on
+ * the back channel, never from one a browser handed in; the guard verifies the signature on use.
+ */
+function spaceTokenClaims(token: string): { sub?: unknown; scn?: { id?: unknown; ws?: unknown } } {
+  try {
+    const part = token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/");
+    const claims = JSON.parse(atob(part)) as unknown;
+    return claims && typeof claims === "object" ? claims as ReturnType<typeof spaceTokenClaims> : {};
+  } catch {
+    return {};
+  }
+}
 
 /** A failure whose message is safe to show the person connecting. */
 export class SpaceConnectFailure extends Error {}
@@ -89,13 +112,31 @@ export async function exchangeSpaceCode(origin: InferLabOriginLike, input: {
       || typeof c.id !== "string" || !UUID.test(c.id) || typeof c.tenantId !== "string" || !UUID.test(c.tenantId)
       || typeof c.spaceId !== "string" || !UUID.test(c.spaceId)
       || typeof c.scopeVersion !== "number" || !Number.isInteger(c.scopeVersion) || c.scopeVersion < 1) {
+    await endUnused(origin, parsed.refreshToken);
+    throw new SpaceConnectFailure("InferLab returned an incomplete response.");
+  }
+  // Who confirmed it: the response's `principalId` when InferOps names it, else the person the token
+  // was minted for. Either way it must name one person, and the token must be this connection's.
+  const claims = spaceTokenClaims(parsed.token);
+  const principal = typeof c.principalId === "string" ? c.principalId : claims.sub;
+  const scn = claims.scn;
+  if (typeof principal !== "string" || !principal || principal.length > 256
+      || (typeof c.principalId === "string" && claims.sub !== undefined && claims.sub !== c.principalId)
+      || (scn !== undefined && (typeof scn.id !== "string" || scn.id.toLowerCase() !== c.id.toLowerCase()
+        || typeof scn.ws !== "string" || scn.ws.toLowerCase() !== c.spaceId.toLowerCase()))) {
+    await endUnused(origin, parsed.refreshToken);
     throw new SpaceConnectFailure("InferLab returned an incomplete response.");
   }
   return {
     grant: { accessToken: parsed.token, refreshToken: parsed.refreshToken, accessExpiresAt: tokenExpiry(parsed.token) },
     connection: { id: c.id.toLowerCase(), tenantId: c.tenantId.toLowerCase(), spaceId: c.spaceId.toLowerCase(),
-      scopeVersion: c.scopeVersion },
+      scopeVersion: c.scopeVersion, principalId: principal },
   };
+}
+
+/** Ends a session this server got but will not keep. Best effort: the refusal is what the person sees. */
+async function endUnused(origin: InferLabOriginLike, refreshToken: unknown): Promise<void> {
+  if (typeof refreshToken === "string" && refreshToken) await signOutSpace(origin, refreshToken);
 }
 
 /** The refresh's verdict: new tokens, or `ended` when InferOps confirmed the connection gone (401). */

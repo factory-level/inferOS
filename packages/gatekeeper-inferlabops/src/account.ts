@@ -36,6 +36,12 @@ const SPACE_ATTEMPT = "space-attempt:";
 const SPACE_STAGE = "space-stage:";
 const SPACE_CONN = "space-conn:";
 const SPACE_OF = "space-of:";
+/**
+ * A Space connection disconnect could not end in InferLab (no key to open it, or InferLab didn't
+ * confirm). Kept, sealed, apart from every live key, so nothing reads with it and a later
+ * disconnect can still end it; the person is told to revoke it in Connected apps meanwhile.
+ */
+const SPACE_UNENDED = "space-unended:";
 /** How long a hand-off may take, from the configurator to InferLab's confirm and back. */
 export const SPACE_ATTEMPT_MS = 10 * 60 * 1000;
 /** How long a staged connection waits for the Workshop to commit it. */
@@ -180,10 +186,11 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
   async revoke(): Promise<void> {
     const current = this.#coordinator.stored();
     const identity = this.ctx.storage.kv.get<Identity>(IDENTITY_KEY);
-    // Every Space connection (FAC-408 D-13) and staged one: read before the records go.
-    const spaces = [...this.ctx.storage.kv.list<SpaceRecord>({ prefix: SPACE_CONN }),
-      ...this.ctx.storage.kv.list<SpaceRecord>({ prefix: SPACE_STAGE })].map(([, record]) => record);
-    const grants = await Promise.all(spaces.map(r => this.#grantOf(r).catch(() => null)));
+    // Every Space connection (FAC-408 D-13), staged one, and one an earlier disconnect couldn't end.
+    // Captured and deleted before anything awaits, so a refresh finishing meanwhile finds its record
+    // gone and ends its own new tokens rather than writing them back (`#refreshSpace`).
+    const spaces = [SPACE_CONN, SPACE_STAGE, SPACE_UNENDED].flatMap(prefix =>
+      [...this.ctx.storage.kv.list<SpaceRecord>({ prefix })].map(([, record]) => record));
     this.#coordinator.clear();
     await this.ctx.storage.deleteAll();
     // Both steps are always attempted, logout first, so a failure in one never skips the other;
@@ -200,11 +207,24 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
         failures.push(error);
       }
     }
-    for (const grant of grants) {
-      if (grant && !("off" in config) && !await signOutSpace(inferLabTarget(config), grant.refreshToken)) {
-        failures.push(new Error(
-          "InferLab didn't confirm ending a Space connection; it may stay live until it expires or is revoked in Settings."));
+    // Each Space connection is ended in InferLab, or kept (sealed, unreadable) and reported: a
+    // missing or changed key, or no confirmation, is never a silent success.
+    const unended: SpaceRecord[] = [];
+    for (const record of spaces) {
+      let ended = false;
+      try {
+        const grant = await this.#grantOf(record);
+        ended = !("off" in config) && await signOutSpace(inferLabTarget(config), grant.refreshToken);
+      } catch {
+        ended = false;
       }
+      if (!ended) unended.push(record);
+    }
+    for (const record of unended) this.ctx.storage.kv.put(SPACE_UNENDED + record.connection.id, record);
+    if (unended.length > 0) {
+      failures.push(new Error(
+        `InferLab didn't confirm ending ${unended.length === 1 ? "a Space connection" : `${unended.length} Space connections`}; ` +
+        "revoke it in InferLab Settings, Connected apps. It may stay live until it expires or is revoked there."));
     }
     if (identity) {
       try {
@@ -232,6 +252,7 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
    */
   async beginSpaceHandoff(redirectUri: string): Promise<string | null> {
     const space = this.#spaceConfig();
+    await this.#pruneStages();
     const choice = this.ctx.storage.kv.get<SpaceChoice>(SPACE_CHOICE_KEY);
     if (!choice || choice.at < Date.now() - SPACE_ATTEMPT_MS) {
       throw new Error("Choose the Space to connect first.");
@@ -268,24 +289,57 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
     if (attempt.expiresAt <= Date.now()) return null;
     const callback = this.ctx.storage.kv.get<Fetcher<GatekeeperConnectCallback>>(CALLBACK_KEY);
     if (!callback) return null;
+    await this.#pruneStages();
+    let unkept: SpaceGrant | null = null;
     try {
+      // Everything that can refuse without InferLab is settled first, so no exchange happens for it.
       const space = this.#spaceConfig();
       const target = originOrThrow(this.env);
+      const own = this.#ownCompany();
       const { grant, connection } = await exchangeSpaceCode(target, {
         code, codeVerifier: attempt.codeVerifier, redirectUri: attempt.redirectUri, state: attempt.state,
       });
-      if (connection.tenantId !== this.#ownCompany().tenantId || connection.spaceId !== attempt.spaceId) {
-        await signOutSpace(target, grant.refreshToken);
+      // From here, until it is staged, any failure ends this session in InferLab (below).
+      unkept = grant;
+      if (connection.tenantId !== own.tenantId || connection.spaceId !== attempt.spaceId) {
         throw new SpaceConnectFailure("InferLab connected another Space or company than the one chosen. Try again.");
+      }
+      // The person who confirmed in InferLab must be this account's person. PKCE binds the attempt
+      // and the Workshop's commit checks the account's owner; neither says who was signed in to
+      // InferLab when they confirmed. Someone else's grant would read here as theirs.
+      if (connection.principalId.toLowerCase() !== own.subject.toLowerCase()) {
+        throw new SpaceConnectFailure(
+          "InferLab confirmed this as another person than the one this connection belongs to. " +
+          "Sign in to InferLab as yourself, then connect the Space again.");
       }
       const stageId = crypto.randomUUID();
       this.ctx.storage.kv.put(SPACE_STAGE + stageId, {
         connection, sealed: await seal(space.key, grant, this.#bound(connection.id)), at: Date.now(),
       } satisfies SpaceRecord);
-      return { handoff: await callback.reconnectComplete(stageId) };
+      try {
+        return { handoff: await callback.reconnectComplete(stageId) };
+      } catch (error) {
+        // No hand-off: the stage can never be committed, so it goes now with its session.
+        this.ctx.storage.kv.delete(SPACE_STAGE + stageId);
+        throw error;
+      }
     } catch (error) {
+      if (unkept) await signOutSpace(originOrThrow(this.env), unkept.refreshToken);
       if (error instanceof SpaceConnectFailure) return { error: error.message };
       return { error: "Connecting the Space failed. Close this window and try again." };
+    }
+  }
+
+  /**
+   * Ends staged connections the person never confirmed: past SPACE_STAGE_MS they can't be committed,
+   * so each is signed out and deleted. One that InferLab doesn't confirm ending is kept as unended.
+   */
+  async #pruneStages(): Promise<void> {
+    const cutoff = Date.now() - SPACE_STAGE_MS;
+    for (const [key, record] of this.ctx.storage.kv.list<SpaceRecord>({ prefix: SPACE_STAGE })) {
+      if (record.at >= cutoff) continue;
+      this.ctx.storage.kv.delete(key);
+      if (!await this.#signOutRecord(record)) this.ctx.storage.kv.put(SPACE_UNENDED + record.connection.id, record);
     }
   }
 
@@ -372,9 +426,14 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
         this.#forgetSpace(record.connection);
         throw spaceEnded();
       }
-      this.ctx.storage.kv.put(SPACE_CONN + id, {
-        ...record, sealed: await seal(this.#spaceConfig().key, refreshed, this.#bound(id)),
-      } satisfies SpaceRecord);
+      const sealed = await seal(this.#spaceConfig().key, refreshed, this.#bound(id));
+      // Disconnected, or replaced, while InferLab answered: the record is gone, so these new tokens
+      // are ended, never written back where a deleted connection would come alive again.
+      if (this.ctx.storage.kv.get(SPACE_CONN + id) === undefined) {
+        await signOutSpace(originOrThrow(this.env), refreshed.refreshToken);
+        throw spaceEnded();
+      }
+      this.ctx.storage.kv.put(SPACE_CONN + id, { ...record, sealed } satisfies SpaceRecord);
       return refreshed;
     })().finally(() => this.#refreshing.delete(id));
     this.#refreshing.set(id, next);

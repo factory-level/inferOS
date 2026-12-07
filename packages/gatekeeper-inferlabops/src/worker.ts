@@ -59,6 +59,7 @@ import type {
 } from "./types";
 import {
   SPACE_HOOK_TYPES, SPACE_RESOURCE, SPACE_RESOURCE_PATH, type SpaceHookType, parseSpaceAddress,
+  CRM_ID,
 } from "./space-connection";
 import SPACE_CONFIGURATOR_HTML from "./generated/space-configurator-ui.txt";
 import MCP_CONFIGURATOR_HTML from "./generated/mcp-configurator-ui.txt";
@@ -1283,8 +1284,9 @@ class SpaceSessionImpl extends RpcTarget implements SpaceSession {
   }
 
   async getDeal(dealId: string): Promise<InferOpsRecord> {
-    const id = dealId.toLowerCase();
-    if (!UUID.test(id)) throw named("NotFound", "Not found.");
+    // A CRM id as InferOps takes it (`CrmIdSchema`): case-sensitive, so kept verbatim.
+    const id = dealId;
+    if (typeof id !== "string" || !CRM_ID.test(id)) throw named("NotFound", "Not found.");
     const deal = await this.#gk.read(`/crm/deals/${id}`, recordOf);
     await this.#observe("Read an InferOps CRM deal", `Read deal ${id}.`);
     return deal;
