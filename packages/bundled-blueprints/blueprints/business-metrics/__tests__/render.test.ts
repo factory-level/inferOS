@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { duration, money, periodLine, renderView, templateName, type View } from "../files/lib/render.ts";
-import { EMPTY, FULL, NO_CRM, NO_INVOICES, NONE_OPTIONAL, kept } from "./fixtures.ts";
+import { EMPTY, FULL, NO_CRM, NO_GATES, NO_INVOICES, NO_TEMPLATES, NO_TEMPLATES_OR_GATES, NONE_OPTIONAL, kept } from "./fixtures.ts";
 
 let body: HTMLElement;
 
@@ -140,11 +140,42 @@ describe("Business Metrics rendering: the figures", () => {
     expect(rows("crm", "Leads by source")).toEqual([["Referral", "7"], ["Website", "4"]]);
   });
 
+  it.each([
+    ["templates", NO_TEMPLATES, ["work", "period", "gates", "money", "reviews", "crm"]],
+    ["gates", NO_GATES, ["work", "period", "templates", "money", "reviews", "crm"]],
+    ["templates and gates", NO_TEMPLATES_OR_GATES, ["work", "period", "money", "reviews", "crm"]],
+  ])("with %s absent, draws every other section and says why, a failed read as one (FAC-412)", (_n, raw, drawn) => {
+    renderView(body, ready(raw));
+    expect(sections()).toEqual(drawn);
+    const items = [...body.querySelectorAll("[data-section=absent] li")] as HTMLElement[];
+    const templates = items.find(i => i.dataset.absent === "templates");
+    const gates = items.find(i => i.dataset.absent === "gates");
+    if (drawn.includes("templates")) expect(templates).toBeUndefined();
+    else {
+      expect(templates?.textContent).toBe("By work template (couldn't be read): Work templates couldn't be read just now.");
+      expect(templates?.dataset.failed).toBe("true");
+    }
+    if (drawn.includes("gates")) expect(gates).toBeUndefined();
+    else {
+      expect(gates?.textContent).toBe("Gates: You can't read this Space's gates.");
+      expect(gates?.dataset.failed).toBeUndefined();
+    }
+    // Never the empty state: what couldn't be read isn't known to be nothing.
+    expect(body.textContent).not.toMatch(/nothing to measure/);
+  });
+
+  it("a Space with no work whose gates couldn't be read is not called empty (FAC-412)", () => {
+    const { gates: _g, ...rest } = structuredClone(EMPTY);
+    renderView(body, ready({ ...rest, absent: [...EMPTY.absent, { section: "gates", reason: "Gates couldn't be read.", failed: true }] }));
+    expect(body.textContent).not.toMatch(/nothing to measure/);
+    expect(sections()).toEqual(["work", "period"]);
+  });
+
   it("with no CRM paired, draws no CRM section and says why", () => {
     renderView(body, ready(NO_CRM));
     expect(sections()).toEqual(["work", "period", "templates", "gates", "money", "reviews"]);
     expect(body.querySelector("[data-section=absent]")?.textContent)
-      .toBe("Not shown, because InferOps has no source for them in this Space:CRM: No CRM is paired with this Space.");
+      .toBe("Not shown in this Space, with InferOps' reason:CRM: No CRM is paired with this Space.");
   });
 
   it("with no invoices, draws no money section and says why", () => {

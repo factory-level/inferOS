@@ -1,5 +1,5 @@
 import { Field, h, Notice, Section, TextInput, type ConfiguratorUIRenderContext, type ConfiguratorUISpec } from "@gadgets/configurator-ui";
-import type { SpaceConfiguratorRpc, SpaceConfiguratorValues, SpaceStatus } from "./space-configurator-types";
+import type { SpaceConfiguratorRpc, SpaceConfiguratorValues, SpaceHookStatus, SpaceStatus } from "./space-configurator-types";
 
 // Copied from src/space-connection.ts (parseSpaceAddress), since a configurator module may import
 // nothing else; a test keeps the two in step. Shape only: the server checks the company and the
@@ -15,6 +15,8 @@ type View = { state: "idle" } | { state: "waiting" } | { state: "error"; message
 let view: View = { state: "idle" };
 let generation = 0;
 let rerender: () => void = () => {};
+/** This account's Space Hooks on the connected address, read once per address (FAC-408). */
+let hooks: { address: string; list: SpaceHookStatus[] | "loading" | { failed: string } } | null = null;
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const valid = (address: string | null | undefined) => typeof address === "string" && SPACE_ADDRESS.test(address.trim());
@@ -38,6 +40,7 @@ async function connect({ values, setValues, ui, ensureResources }: Context): Pro
       if (run !== generation) return;
       if (status.state === "connected") {
         view = { state: "idle" };
+        hooks = null; // a new connection: each hook's standing changes with it
         setValues({ connected: "yes" });
         return;
       }
@@ -50,6 +53,32 @@ async function connect({ values, setValues, ui, ensureResources }: Context): Pro
     view = { state: "error", message: error instanceof Error ? error.message : "Connecting the Space failed." };
   }
   rerender();
+}
+
+/** Reads the Space's hooks once for `address`, then draws them. */
+function loadHooks(ui: Context["ui"], address: string): void {
+  if (hooks?.address === address) return;
+  hooks = { address, list: "loading" };
+  ui.hooks(address).then(
+    list => { if (hooks?.address === address) hooks = { address, list }; rerender(); },
+    error => {
+      if (hooks?.address === address) {
+        hooks = { address, list: { failed: error instanceof Error ? error.message : "Reading the Space Hooks failed." } };
+      }
+      rerender();
+    });
+}
+
+/** Each Space Hook, active or inactive with the reason. Nothing while none are bound. */
+function HookList({ address }: { address: string }) {
+  if (hooks?.address !== address || hooks.list === "loading") return null;
+  if (!Array.isArray(hooks.list)) return <Notice tone="error">{hooks.list.failed}</Notice>;
+  if (hooks.list.length === 0) return null;
+  return <Section title="Space Hooks">
+    {hooks.list.map(h => h.active
+      ? <Notice>Active: watches {h.types.join(", ")}.</Notice>
+      : <Notice tone="error">Inactive: watches {h.types.join(", ")}. {h.reason}</Notice>)}
+  </Section>;
 }
 
 export default {
@@ -68,9 +97,11 @@ export default {
   },
 
   render(context) {
-    const { values, setValues } = context;
+    const { values, setValues, ui } = context;
     rerender = () => setValues({});
     const ready = valid(values.address);
+    const address = values.address?.trim() ?? "";
+    if (ready && values.connected === "yes") loadHooks(ui, address);
     return <Section>
       <Field label="InferOps Space address"
         description="The Space's inferops:// address, such as inferops://acme.operations/space. Your Gadgets read only what you confirm in InferLab: its business summary, invoices and CRM deals, and its invoice and deal events.">
@@ -89,6 +120,7 @@ export default {
               action={{ label: "Connect in InferLab", disabled: !ready, onClick: () => void connect(context) }}>
               {view.state === "error" ? view.message : "InferLab shows you exactly what this connection reads, and asks you to confirm it."}
             </Notice>}
+      {ready && values.connected === "yes" ? <HookList address={address} /> : null}
     </Section>;
   },
 } satisfies ConfiguratorUISpec<SpaceConfiguratorRpc, SpaceConfiguratorValues>;

@@ -98,3 +98,19 @@ export function kept(raw: typeof FULL | typeof EMPTY | Record<string, unknown>):
     absent: r.absent,
   } as BusinessSummary;
 }
+
+const FAILED_TEMPLATES = { section: "templates", reason: "Work templates couldn't be read just now.", failed: true as const };
+const REFUSED_GATES = { section: "gates", reason: "You can't read this Space's gates." };
+const without = (key: "byTemplate" | "gates") => {
+  const { [key]: _gone, ...rest } = structuredClone(FULL);
+  return rest;
+};
+/** Templates' read failed (FAC-412): no `byTemplate`, and `absent` says so with `failed`. */
+export const NO_TEMPLATES = { ...without("byTemplate"), absent: [...FULL.absent, FAILED_TEMPLATES] };
+/** Gates absent, with a reason that isn't a failure. */
+export const NO_GATES = { ...without("gates"), absent: [...FULL.absent, REFUSED_GATES] };
+/** Both absent. */
+export const NO_TEMPLATES_OR_GATES = (() => {
+  const { byTemplate: _t, gates: _g, ...rest } = structuredClone(FULL);
+  return { ...rest, absent: [...FULL.absent, FAILED_TEMPLATES, REFUSED_GATES] };
+})();

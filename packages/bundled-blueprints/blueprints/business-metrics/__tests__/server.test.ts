@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExportHandler, Gadget, failureOf } from "../files/server.ts";
 import type { GadgetEnv, SpaceSession } from "../files/lib/protocol.ts";
-import { EMPTY, FULL, NO_CRM, NO_INVOICES, NONE_OPTIONAL, kept } from "./fixtures.ts";
+import { EMPTY, FULL, NO_CRM, NO_GATES, NO_INVOICES, NO_TEMPLATES, NO_TEMPLATES_OR_GATES, NONE_OPTIONAL, kept } from "./fixtures.ts";
 
 function named(name: string, message = "from the gatekeeper"): Error {
   const error = new Error(message);
@@ -45,6 +45,9 @@ describe("Business Metrics server", () => {
     ["no invoices", NO_INVOICES],
     ["no money, reviews or CRM", NONE_OPTIONAL],
     ["a Space with no work", EMPTY],
+    ["templates absent (their read failed)", NO_TEMPLATES],
+    ["gates absent", NO_GATES],
+    ["templates and gates absent", NO_TEMPLATES_OR_GATES],
   ])("reads the summary with %s, keeping only the fields it draws", async (_name, raw) => {
     const { session } = space(async () => structuredClone(raw));
     expect(await gadget({ SPACE: session }).getMetrics()).toEqual({ state: "ready", summary: kept(raw) });
@@ -100,6 +103,8 @@ describe("Business Metrics server", () => {
     ["reviews with a fractional count", { ...FULL, reviews: { ...FULL.reviews, count: 1.5 } }],
     ["a CRM source with no name", { ...FULL, crm: { ...FULL.crm, leadsBySource: [{ count: 1 }] } }],
     ["no absent list", (() => { const { absent: _a, ...rest } = FULL; return rest; })()],
+    ["an absent entry whose failed isn't true", { ...FULL, absent: [{ section: "gates", reason: "x", failed: "yes" }] }],
+    ["gates that are there but malformed", { ...FULL, gates: { waiting: 1 } }],
   ])("refuses an answer with %s as unreadable, never drawing it", async (_name, raw) => {
     const { session } = space(async () => raw);
     expect(await gadget({ SPACE: session }).getMetrics()).toEqual({

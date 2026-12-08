@@ -46,7 +46,7 @@ import {
 import {
   type BusinessEvent, type BusinessEventType, EVENTS_NOT_CONFIGURED, EVENT_TYPES, type EventData,
   PROJECT_HOOK_TYPES, type ProjectEventDelivery, type ProjectEventHookTarget, type StoredEvent, businessProjectId,
-  eventHookDescription, forgetEventHooks, handleEventDelivery, isBusinessEvent, isCommittedBusinessEvent,
+  eventDriver, eventHookDescription, forgetEventHooks, handleEventDelivery, isBusinessEvent, isCommittedBusinessEvent,
   spaceHookDescription,
 } from "./events";
 import {
@@ -205,6 +205,14 @@ export class ConnectAttempt extends DurableObject<Cloudflare.Env> {
         unknown as Fetcher<GatekeeperUser>;
       return { handoff: await callback.complete(user) };
     } catch (error) {
+      if (error instanceof ConnectFailure && error.refreshToken) {
+        // Refused, but InferLab opened a session: end it rather than drop it, and say if unconfirmed.
+        const config = readConfig(this.env);
+        const ended = "off" in config ? false : await logout(inferLabTarget(config), error.refreshToken);
+        if (!ended) logger.warn("refused an InferLab session; InferLab didn't confirm ending it",
+          { event: "inferlabops.refused_session_not_ended" });
+        return { error: ended ? error.message : `${error.message} ${OTHER_COMPANY_NOT_ENDED}` };
+      }
       if (error instanceof ConnectFailure) return { error: error.message };
       logger.error("InferLab operations connect failed", { event: "inferlabops.connect_failed", error });
       return { error: "Connecting InferLab operations failed. Close this window and try again." };
@@ -1096,6 +1104,11 @@ function spaceSubresource(p: { tenantId: string; workspaceId: string }): string 
 }
 
 const SPACE_ENDED = "This Space connection has ended, or was revoked in InferLab. Connect the Space again from the Workshop.";
+/**
+ * A binding (or a Space Hook) made through an earlier connection of a Space that has since been
+ * connected again (FAC-408): it is inactive, on every read and delivery, until it is bound again.
+ */
+export const SPACE_REBOUND = "Bound before this Space was reconnected; bind it again to resume.";
 
 /** The Space configurator's capability: the address's shape, this account's connection to it, and the choice. */
 class SpaceConfiguratorUI extends RpcTarget {
@@ -1111,6 +1124,20 @@ class SpaceConfiguratorUI extends RpcTarget {
   async status(address: string | null | undefined): Promise<{ state: "connected" | "needsConnection" }> {
     const { account, space } = await this.#space(address);
     return { state: await account.spaceConnectionFor(space.id) ? "connected" : "needsConnection" };
+  }
+
+  /**
+   * This account's Space Hooks on the Space, each active only while it was bound through the
+   * Space's current connection; one bound through an earlier connection says why it is inactive.
+   */
+  async hooks(address: string | null | undefined)
+      : Promise<{ types: string[]; active: boolean; reason?: string }[]> {
+    const { account, space } = await this.#space(address);
+    const current = await account.spaceConnectionFor(space.id);
+    const hooks = await eventDriver(this.exports).spaceHooks(this.accountId, space.id);
+    return hooks.map(h => h.connectionId !== null && h.connectionId === current
+      ? { types: h.types, active: true }
+      : { types: h.types, active: false, reason: current ? SPACE_REBOUND : SPACE_ENDED });
   }
 
   async choose(address: string | null | undefined): Promise<void> {
@@ -1183,7 +1210,11 @@ export class SpaceGatekeeper extends DurableObject<Cloudflare.Env, SpaceProps> i
     // Unwrapped by hand: RPC's mapped type turns `unknown` into `never`.
     const outcome = await accountStub(this.ctx, p.accountId).spaceRead(p.connectionId, path) as
       { body: unknown } | { refused: 403 | 404 } | { ended: true };
-    if ("ended" in outcome) throw named("ConnectionExpired", SPACE_ENDED);
+    if ("ended" in outcome) {
+      // The Space was connected again since this was bound: say so, not that the Space is gone.
+      const current = await accountStub(this.ctx, p.accountId).spaceConnectionFor(p.workspaceId);
+      throw named("ConnectionExpired", current && current !== p.connectionId ? SPACE_REBOUND : SPACE_ENDED);
+    }
     if ("refused" in outcome) {
       throw outcome.refused === 404 ? named("NotFound", "Not found.")
         : named("Forbidden", "This Space connection doesn't allow this.");
@@ -1346,6 +1377,10 @@ class SpaceEventDeliveryImpl extends RpcTarget implements ProjectEventDelivery {
       }
       record = await this.#gk.read(SPACE_RESOURCE_PATH[type](current.resource.id), recordOf);
     } catch (error) {
+      if ((error as Error).message === SPACE_REBOUND) {
+        logger.warn(`a Space Hook is inactive: ${SPACE_REBOUND}`, { event: "events.delivery.inactive" });
+        return;
+      }
       if (UNDISCLOSED.has((error as Error).name)) {
         logger.info(`refused a Space Hook delivery: ${(error as Error).name}`, { event: "events.delivery.refused" });
         return;

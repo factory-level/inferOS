@@ -60,17 +60,27 @@ export function parseSummary(value: unknown): BusinessSummary | null {
   try {
     const o = obj(value);
     const work = obj(o.work);
-    const gates = obj(o.gates);
     const summary: BusinessSummary = {
       timeZone: str(o.timeZone),
       now: period(o.now),
       baseline: period(o.baseline),
       work: { total: count(work.total), byGroup: groups(work.byGroup), open: count(work.open), overdue: count(work.overdue) },
-      byTemplate: list(o.byTemplate).map(row => {
+      absent: list(o.absent).map(row => {
+        const a = obj(row);
+        if (a.failed !== undefined && a.failed !== true) throw new Unreadable();
+        return { section: str(a.section), reason: str(a.reason), ...(a.failed === true ? { failed: true as const } : {}) };
+      }),
+    };
+    // Templates and gates are absent when their read failed (FAC-412): the rest still shows.
+    if (o.byTemplate !== undefined) {
+      summary.byTemplate = list(o.byTemplate).map(row => {
         const t = obj(row);
         return { id: strOrNull(t.id), name: strOrNull(t.name), projects: count(t.projects), workItems: groups(t.workItems) };
-      }),
-      gates: {
+      });
+    }
+    if (o.gates !== undefined) {
+      const gates = obj(o.gates);
+      summary.gates = {
         waiting: count(gates.waiting),
         failed: count(gates.failed),
         byKind: list(gates.byKind).map(row => {
@@ -79,12 +89,8 @@ export function parseSummary(value: unknown): BusinessSummary | null {
         }),
         approvalsWaiting: count(gates.approvalsWaiting),
         longestApprovalWaitSeconds: numOrNull(gates.longestApprovalWaitSeconds),
-      },
-      absent: list(o.absent).map(row => {
-        const a = obj(row);
-        return { section: str(a.section), reason: str(a.reason) };
-      }),
-    };
+      };
+    }
     if (o.money !== undefined) {
       const m = obj(o.money);
       summary.money = {
@@ -126,9 +132,10 @@ export function parseSummary(value: unknown): BusinessSummary | null {
 /**
  * Whether the Space has nothing to show yet: no work now, none finished in either period and no
  * gate waiting. Money, reviews and CRM don't count: without work there
- * is nothing for them to be about.
+ * is nothing for them to be about. Gates that couldn't be read aren't known to be empty.
  */
 export function isEmpty(summary: BusinessSummary): boolean {
+  if (!summary.gates) return false;
   return summary.work.total === 0
     && summary.now.completed + summary.now.cancelled === 0
     && summary.baseline.completed + summary.baseline.cancelled === 0
