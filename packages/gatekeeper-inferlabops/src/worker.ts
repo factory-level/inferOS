@@ -59,7 +59,7 @@ import type {
 } from "./types";
 import {
   SPACE_HOOK_TYPES, SPACE_RESOURCE, SPACE_RESOURCE_PATH, type SpaceHookType, parseSpaceAddress,
-  CRM_ID,
+  CRM_ID, SPACE_REBOUND,
 } from "./space-connection";
 import SPACE_CONFIGURATOR_HTML from "./generated/space-configurator-ui.txt";
 import MCP_CONFIGURATOR_HTML from "./generated/mcp-configurator-ui.txt";
@@ -1104,11 +1104,6 @@ function spaceSubresource(p: { tenantId: string; workspaceId: string }): string 
 }
 
 const SPACE_ENDED = "This Space connection has ended, or was revoked in InferLab. Connect the Space again from the Workshop.";
-/**
- * A binding (or a Space Hook) made through an earlier connection of a Space that has since been
- * connected again (FAC-408): it is inactive, on every read and delivery, until it is bound again.
- */
-export const SPACE_REBOUND = "Bound before this Space was reconnected; bind it again to resume.";
 
 /** The Space configurator's capability: the address's shape, this account's connection to it, and the choice. */
 class SpaceConfiguratorUI extends RpcTarget {

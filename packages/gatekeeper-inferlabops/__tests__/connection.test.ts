@@ -2778,7 +2778,7 @@ describe("Space connections (FAC-408 D-13)", () => {
         .toEqual([{ types: ["invoice.invoice.overdue"], active: true }]);
       // Connected again: the earlier connection is replaced and signed out.
       expect(await hooks().commitReconnect(label, two.stageId!)).toBeNull();
-      const { SPACE_REBOUND } = await import("../src/worker.js");
+      const { SPACE_REBOUND } = await import("../src/space-connection.js");
       expect((await hooks().spaceConfigurator(label, "hooks", SPACE_ADDRESS)).value)
         .toEqual([{ types: ["invoice.invoice.overdue"], active: false, reason: SPACE_REBOUND }]);
       // A delivery to it is not quietly refused as a gone Space: it is logged as inactive, with why.
@@ -2916,5 +2916,18 @@ describe("Space connections (FAC-408 D-13)", () => {
       await drain();
       expect((await hooks().readHook()).received.map(r => r.eventId)).toEqual([id]);
     });
+  });
+});
+
+describe("the worker entry module", () => {
+  // workerd takes every named export of the main module as an entrypoint and refuses to start on one
+  // that is neither a function (a class or handler) nor an object (an ExportedHandler); a string
+  // constant exported from here stopped the runtime in every test that loads this gatekeeper.
+  it("exports only entrypoints: no string, number or other plain value", async () => {
+    const entry = await import("../src/worker.js");
+    const plain = Object.entries(entry)
+      .filter(([, v]) => typeof v !== "function" && (typeof v !== "object" || v === null))
+      .map(([name, v]) => `${name}: ${typeof v}`);
+    expect(plain).toEqual([]);
   });
 });
