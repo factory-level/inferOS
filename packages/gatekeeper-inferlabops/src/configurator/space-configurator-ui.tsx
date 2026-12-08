@@ -75,9 +75,10 @@ function HookList({ address }: { address: string }) {
   if (!Array.isArray(hooks.list)) return <Notice tone="error">{hooks.list.failed}</Notice>;
   if (hooks.list.length === 0) return null;
   return <Section title="Space Hooks">
-    {hooks.list.map(h => h.active
-      ? <Notice>Active: watches {h.types.join(", ")}.</Notice>
-      : <Notice tone="error">Inactive: watches {h.types.join(", ")}. {h.reason}</Notice>)}
+    {/* Never name this parameter `h`: the frame compiles JSX to `h(...)`, which it would shadow. */}
+    {hooks.list.map(hook => hook.active
+      ? <Notice>Active: watches {hook.types.join(", ")}.</Notice>
+      : <Notice tone="error">Inactive: watches {hook.types.join(", ")}. {hook.reason}</Notice>)}
   </Section>;
 }
 
