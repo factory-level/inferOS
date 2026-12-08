@@ -99,7 +99,9 @@ const GATE_LABELS: Record<string, string> = {
   event: "Waiting for an event", cross_item: "Waiting on other work",
 };
 
-const SECTION_LABELS: Record<string, string> = { money: "Money", reviews: "Reviews", crm: "CRM" };
+const SECTION_LABELS: Record<string, string> = {
+  money: "Money", reviews: "Reviews", crm: "CRM", templates: "By work template", gates: "Gates",
+};
 
 /** A template's name as a person reads it: its own, or what it is when it has none. */
 export function templateName(id: string | null, name: string | null): string {
@@ -177,7 +179,7 @@ function summarySections(s: BusinessSummary): HTMLElement[] {
       ["Cycle time (average time started)", cycle(s.now), cycle(s.baseline)],
     ], "This period against the baseline")));
 
-  if (s.byTemplate.length > 0) {
+  if (s.byTemplate && s.byTemplate.length > 0) {
     out.push(section("templates", "By work template",
       table(["Template", "Projects", "Open", "Completed", "Cancelled"],
         s.byTemplate.map(t => [templateName(t.id, t.name), integer(t.projects), integer(open(t.workItems)),
@@ -185,18 +187,21 @@ function summarySections(s: BusinessSummary): HTMLElement[] {
         "Work by template")));
   }
 
-  const gateContent: Node[] = [tiles([
-    ["Waiting at a gate", integer(s.gates.waiting)],
-    ["Failed a gate check", integer(s.gates.failed)],
-    ["Approvals waiting", integer(s.gates.approvalsWaiting)],
-    ["Longest approval wait", s.gates.longestApprovalWaitSeconds === null ? NONE : duration(s.gates.longestApprovalWaitSeconds)],
-  ])];
-  if (s.gates.byKind.length > 0) {
-    gateContent.push(table(["Gate", "Waiting", "Failed"],
-      s.gates.byKind.map(k => [GATE_LABELS[k.kind] ?? k.kind, integer(k.waiting), integer(k.failed)]),
-      "Gates by kind"));
+  if (s.gates) {
+    const g = s.gates;
+    const gateContent: Node[] = [tiles([
+      ["Waiting at a gate", integer(g.waiting)],
+      ["Failed a gate check", integer(g.failed)],
+      ["Approvals waiting", integer(g.approvalsWaiting)],
+      ["Longest approval wait", g.longestApprovalWaitSeconds === null ? NONE : duration(g.longestApprovalWaitSeconds)],
+    ])];
+    if (g.byKind.length > 0) {
+      gateContent.push(table(["Gate", "Waiting", "Failed"],
+        g.byKind.map(k => [GATE_LABELS[k.kind] ?? k.kind, integer(k.waiting), integer(k.failed)]),
+        "Gates by kind"));
+    }
+    out.push(section("gates", "Gates", ...gateContent));
   }
-  out.push(section("gates", "Gates", ...gateContent));
 
   if (s.money) {
     const m = s.money;
@@ -236,9 +241,16 @@ function summarySections(s: BusinessSummary): HTMLElement[] {
   if (s.absent.length > 0) {
     const note = el("div", "notice");
     note.dataset.section = "absent";
-    note.append(el("p", "", "Not shown, because InferOps has no source for them in this Space:"));
+    note.append(el("p", "", "Not shown in this Space, with InferOps' reason:"));
     const items = el("ul", "absent");
-    for (const a of s.absent) items.append(el("li", "", `${SECTION_LABELS[a.section] ?? a.section}: ${a.reason}`));
+    for (const a of s.absent) {
+      // A failed read is a fault, never a gap or zero (FAC-412): it says so.
+      const label = SECTION_LABELS[a.section] ?? a.section;
+      const item = el("li", "", a.failed ? `${label} (couldn't be read): ${a.reason}` : `${label}: ${a.reason}`);
+      item.dataset.absent = a.section;
+      if (a.failed) item.dataset.failed = "true";
+      items.append(item);
+    }
     note.append(items);
     out.push(note);
   }

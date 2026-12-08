@@ -148,12 +148,14 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   // ── Space connections (FAC-408 D-13) ─────────────────────────────────────────────────────────
 
   /** One call on the Space configurator's capability, as the frame makes it. */
-  async spaceConfigurator(label: string, method: "choose" | "status" | "resourceUrl", address: string)
-      : Promise<{ value?: { state: string } | string | null; error?: string }> {
+  async spaceConfigurator(label: string, method: "choose" | "status" | "resourceUrl" | "hooks", address: string)
+      : Promise<{ value?: { state: string } | string | null | { types: string[]; active: boolean; reason?: string }[];
+                  error?: string }> {
     const account = await this.#account(label);
     try {
       const frame = await account.startResourceConfigurator(SPACE_RESOURCE.urlPattern);
-      const ui = frame.ui as unknown as Record<string, (a: string) => Promise<{ state: string } | string | undefined>>;
+      const ui = frame.ui as unknown as
+        Record<string, (a: string) => Promise<{ state: string } | string | { types: string[]; active: boolean; reason?: string }[] | undefined>>;
       return { value: await ui[method]!(address) ?? null };
     } catch (error) {
       return { error: `${(error as Error).name}: ${(error as Error).message}` };

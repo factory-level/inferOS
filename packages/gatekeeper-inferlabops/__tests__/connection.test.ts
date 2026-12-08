@@ -90,6 +90,8 @@ let resolveRefused = false;
 let logoutFails = false;
 /** The next company-wide exchange names another company (InferOps refuses this itself; the gatekeeper checks again). */
 let tokenOtherCompany = false;
+/** The next token answer opens a session but omits the user (FAC-408): an incomplete response. */
+let tokenIncomplete = false;
 /** A company id `/auth/company` answers instead of the person's own. */
 let companyAnswer: string | null = null;
 let mcpRevoked = false;
@@ -163,6 +165,10 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     const t = mint(person);
     const elsewhere = tokenOtherCompany;
     tokenOtherCompany = false;
+    if (tokenIncomplete) {
+      tokenIncomplete = false;
+      return Response.json({ ...t });
+    }
     return Response.json({ ...t, user: { id: PRINCIPAL[person], tenantId: elsewhere ? OTHER_COMPANY : COMPANY } });
   }
   if (path === "/auth/refresh") {
@@ -461,7 +467,7 @@ beforeEach(() => {
   seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set(); approvalRequestEvent = null;
   malformedNextReview = false; recordedDecision = null; committedReviews.clear();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
-  usedKeys = new Map(); failNextReview = false; logoutFails = false; tokenOtherCompany = false; companyAnswer = null;
+  usedKeys = new Map(); failNextReview = false; logoutFails = false; tokenOtherCompany = false; tokenIncomplete = false; companyAnswer = null;
   resolveCalls = []; resolveRefused = false; busEvents = new Map();
   spaceCodes = new Map(); spaceTokens = new Map(); spaceRefreshes = new Map(); spaceConnections = new Map(); holds = []; spaceNoScopeVersion = false;
   spaceClaimsBend = "none"; refuseSpaceResource = false; spaceUnauthorizedOnce = false; holdSpaceRefresh = null; spaceSignOutFails = false;
@@ -632,6 +638,24 @@ describe("connecting", () => {
     expect(page.status).toBe(502);
     expect(await page.text()).toMatch(/belongs to another company/);
     expect(await hooks().received(label)).toBeNull();
+  });
+
+  it("an incomplete token answer is refused, and the session it opened is ended, not dropped (FAC-408)", async () => {
+    for (const fails of [false, true]) {
+      logoutFails = fails;
+      tokenIncomplete = true;
+      const before = seen.filter(r => r.path === "/auth/logout").length;
+      const { page, label } = await connect("owner");
+      expect(page.status).toBe(502);
+      const text = await page.text();
+      expect(text).toMatch(/incomplete response/);
+      expect(/confirm ending the session it opened/.test(text), `logout fails: ${fails}`).toBe(fails);
+      // The refresh token InferLab issued is the one sent to end the session.
+      const ends = seen.filter(r => r.path === "/auth/logout").slice(before);
+      expect(ends).toHaveLength(1);
+      expect((ends[0]!.body as { refreshToken?: string }).refreshToken).toMatch(/^iexr_owner_\d+$/);
+      expect(await hooks().received(label)).toBeNull();
+    }
   });
 
   it("ends a session naming another company, and says so when InferLab doesn't confirm ending it", async () => {
@@ -2739,6 +2763,63 @@ describe("Space connections (FAC-408 D-13)", () => {
       }
     });
 
+    it("a hook bound before the Space was connected again is inactive, says why, and is bound again (FAC-408)", async () => {
+      await hooks().resetHook();
+      const { label } = await connect("owner");
+      // Two confirms staged; the first is committed and the hook bound through it.
+      const one = await handoff(label);
+      const two = await handoff(label);
+      expect(await hooks().commitReconnect(label, one.stageId!)).toBeNull();
+      const first = `sh-${++eventCounter}`;
+      await hooks().open(label, SPACE_ADDRESS, first);
+      expect((await hooks().subscribe(first, ["invoice.invoice.overdue"])).error).toBeUndefined();
+      expect(await hooks().enableHook()).toBeNull();
+      expect((await hooks().spaceConfigurator(label, "hooks", SPACE_ADDRESS)).value)
+        .toEqual([{ types: ["invoice.invoice.overdue"], active: true }]);
+      // Connected again: the earlier connection is replaced and signed out.
+      expect(await hooks().commitReconnect(label, two.stageId!)).toBeNull();
+      const { SPACE_REBOUND } = await import("../src/space-connection.js");
+      expect((await hooks().spaceConfigurator(label, "hooks", SPACE_ADDRESS)).value)
+        .toEqual([{ types: ["invoice.invoice.overdue"], active: false, reason: SPACE_REBOUND }]);
+      // A delivery to it is not quietly refused as a gone Space: it is logged as inactive, with why.
+      const warn = vi.spyOn(console, "warn");
+      const log = vi.spyOn(console, "log");
+      expect(await deliverV2(overdueUnmatched(nextEventId()))).toBe(202);
+      await drain();
+      expect((await hooks().readHook()).received).toEqual([]);
+      const lines = [...warn.mock.calls, ...log.mock.calls].flat().map(a => typeof a === "string" ? a : JSON.stringify(a)).join("\n");
+      expect(lines).toMatch(/events\.delivery\.inactive/);
+      expect(lines).toContain(SPACE_REBOUND);
+      expect(lines).not.toMatch(/events\.delivery\.dropped/);
+      // Bound again through the current connection, the new hook is active and receives.
+      const key = `sh-${++eventCounter}`;
+      await hooks().open(label, SPACE_ADDRESS, key);
+      expect((await hooks().subscribe(key, ["invoice.invoice.overdue"])).error).toBeUndefined();
+      expect(await hooks().enableHook()).toBeNull();
+      const listed = (await hooks().spaceConfigurator(label, "hooks", SPACE_ADDRESS)).value as { active: boolean }[];
+      expect(listed.map(h => h.active).toSorted()).toEqual([false, true]);
+      const id = nextEventId();
+      expect(await deliverV2(overdueUnmatched(id))).toBe(202);
+      await drain();
+      expect((await hooks().readHook()).received.map(r => r.eventId)).toEqual([id]);
+    });
+
+    it("a hook of a Space whose connection ended is inactive with the ended reason", async () => {
+      const { label } = await subscribed(["invoice.invoice.overdue"]);
+      expect(await hooks().enableHook()).toBeNull();
+      // Revoked in Settings, and the access token forgotten: the next read's refresh is refused,
+      // which ends the connection here. The list then says so.
+      for (const c of spaceConnections.values()) c.revoked = true;
+      spaceTokens.clear();
+      expect(await deliverV2(overdueUnmatched(nextEventId()))).toBe(202);
+      await drain();
+      const listed = (await hooks().spaceConfigurator(label, "hooks", SPACE_ADDRESS)).value as
+        { active: boolean; reason?: string }[];
+      expect(listed).toHaveLength(1);
+      expect(listed[0]!.active).toBe(false);
+      expect(listed[0]!.reason).toMatch(/has ended, or was revoked/);
+    });
+
     it("a connection revoked in InferLab drops the delivery", async () => {
       await subscribed(["invoice.invoice.overdue"]);
       expect(await hooks().enableHook()).toBeNull();
@@ -2835,5 +2916,18 @@ describe("Space connections (FAC-408 D-13)", () => {
       await drain();
       expect((await hooks().readHook()).received.map(r => r.eventId)).toEqual([id]);
     });
+  });
+});
+
+describe("the worker entry module", () => {
+  // workerd takes every named export of the main module as an entrypoint and refuses to start on one
+  // that is neither a function (a class or handler) nor an object (an ExportedHandler); a string
+  // constant exported from here stopped the runtime in every test that loads this gatekeeper.
+  it("exports only entrypoints: no string, number or other plain value", async () => {
+    const entry = await import("../src/worker.js");
+    const plain = Object.entries(entry)
+      .filter(([, v]) => typeof v !== "function" && (typeof v !== "object" || v === null))
+      .map(([name, v]) => `${name}: ${typeof v}`);
+    expect(plain).toEqual([]);
   });
 });

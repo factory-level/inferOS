@@ -34,7 +34,8 @@ export interface PeriodFigures {
 
 /**
  * The part of InferOps' `BusinessSummary` (`domain/ts/project/shared/business-summary.dto.ts`)
- * this screen draws. Money, reviews and CRM are each present only when InferOps has their source;
+ * this screen draws. Money, reviews and CRM are each present only when InferOps has their source,
+ * and templates and gates unless their read failed;
  * `absent` names each one that isn't, and why.
  */
 export interface BusinessSummary {
@@ -42,9 +43,13 @@ export interface BusinessSummary {
   now: PeriodFigures;
   baseline: PeriodFigures;
   work: { total: number; byGroup: GroupCounts; open: number; overdue: number };
-  /** One row per work template; `id: null` is work from no template. Names are company data. */
-  byTemplate: { id: string | null; name: string | null; projects: number; workItems: GroupCounts }[];
-  gates: {
+  /**
+   * One row per work template; `id: null` is work from no template. Names are company data.
+   * Absent when InferOps couldn't read it (FAC-412); `absent` then says why.
+   */
+  byTemplate?: { id: string | null; name: string | null; projects: number; workItems: GroupCounts }[];
+  /** Absent when InferOps couldn't read it (FAC-412); `absent` then says why. */
+  gates?: {
     waiting: number;
     failed: number;
     byKind: { kind: string; waiting: number; failed: number }[];
@@ -61,7 +66,8 @@ export interface BusinessSummary {
   };
   reviews?: { count: number; averageRating: number | null; askToReviewConversion: number | null };
   crm?: { leadsBySource: { source: string; count: number }[]; leadToWorkConversion: number | null };
-  absent: { section: string; reason: string }[];
+  /** Each section not shown, and InferOps' reason; `failed` when its read failed, not a gap. */
+  absent: { section: string; reason: string; failed?: true }[];
 }
 
 /**

@@ -520,6 +520,18 @@ export class ProjectEventDriver extends DurableObject<Cloudflare.Env> {
     await this.#reconcileAlarm();
   }
 
+  /**
+   * The enabled Space Hooks of `accountId` on Space `workspaceId`, with the Space connection each
+   * was bound through (FAC-408): the configurator compares it with the Space's current connection.
+   * Ids and types only.
+   */
+  async spaceHooks(accountId: string, workspaceId: string)
+      : Promise<{ key: string; types: string[]; connectionId: string | null }[]> {
+    return this.#hooks.entries()
+      .filter(([, r]) => r.scope === "space" && r.accountId === accountId && r.workspaceId === workspaceId)
+      .map(([key, r]) => ({ key, types: [...r.types], connectionId: r.connectionId ?? null }));
+  }
+
   /** Drop every hook of connection `accountId`, and refuse any it enables from now on. */
   async forgetAccount(accountId: string): Promise<void> {
     this.ctx.storage.kv.put(forgottenKey(accountId), Date.now());

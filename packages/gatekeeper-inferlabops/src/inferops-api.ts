@@ -32,7 +32,15 @@ export type Grant = {
 export type Identity = { issuer: string; subject: string; tenantId: string };
 
 /** A failure whose message is safe to show the person connecting. */
-export class ConnectFailure extends Error {}
+export class ConnectFailure extends Error {
+  /**
+   * A refresh token InferLab issued with a response this refused (FAC-408): the session it opened,
+   * which the caller ends rather than drops. Absent when no session was opened.
+   */
+  constructor(message: string, readonly refreshToken?: string) {
+    super(message);
+  }
+}
 
 /** InferOps' answer for a session in another company than this deployment's. */
 const COMPANY_NOT_THIS_DEPLOYMENT = "company_not_this_deployment";
@@ -105,7 +113,9 @@ export async function exchangeCode(origin: InferLabOriginLike, code: string, cod
       typeof parsed.refreshToken !== "string" || !parsed.refreshToken ||
       typeof user.id !== "string" || !SUBJECT.test(user.id) ||
       typeof user.tenantId !== "string" || !UUID.test(user.tenantId)) {
-    throw new ConnectFailure("InferLab returned an incomplete response.");
+    // The session InferLab opened is kept on the refusal, so the caller can end it, not drop it.
+    throw new ConnectFailure("InferLab returned an incomplete response.",
+      typeof parsed.refreshToken === "string" && parsed.refreshToken ? parsed.refreshToken : undefined);
   }
   return {
     grant: { accessToken: parsed.token, refreshToken: parsed.refreshToken, accessExpiresAt: tokenExpiry(parsed.token) },

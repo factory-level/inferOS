@@ -20,6 +20,14 @@ const MAX_BODY_BYTES = 64 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+/**
+ * A binding (or a Space Hook) made through an earlier connection of a Space that has since been
+ * connected again (FAC-408): it is inactive, on every read and delivery, until it is bound again.
+ * Kept out of the worker entry: workerd takes every named export of the main module as an
+ * entrypoint and refuses to start on one that isn't a handler.
+ */
+export const SPACE_REBOUND = "Bound before this Space was reconnected; bind it again to resume.";
+
 /** The Space resource: one InferOps Space, read only through its own Space connection. */
 export const SPACE_RESOURCE: SupportedResource = {
   urlPattern: "inferops://*.*/space",
