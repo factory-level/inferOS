@@ -7,6 +7,7 @@ import worker from "../src/worker.js";
 import { inferlabMcpEndpoint, parseInferlabMcpResource } from "../src/mcp-resource.js";
 import { mcpToolSubresource } from "../src/mcp.js";
 import { parseReported } from "../src/worker.js";
+import { NO_SPACE_CONNECTION } from "../src/space-access.js";
 import { visibleName } from "../src/label.js";
 import { ATTENTION_LABEL_CASES } from "./attention-label-cases.js";
 import {
@@ -16,7 +17,7 @@ import {
 import { apiRequest, exchangeCode, logout, refreshGrant } from "../src/inferops-api.js";
 import {
   BUSINESS_EVENT_KINDS, CONTRACT_PATTERNS, MAX_EVENT_BYTES, PROJECT_HOOK_TYPES, TOLERANCE_SECONDS, isCommittedEvent,
-  isCommittedEventV2, isCommittedEventV3, BUSINESS_EVENT_KINDS_V3, parseEnvelope, WORKSPACE_NOT_IN_SPACE, delivers,
+  isCommittedEventV2, isCommittedEventV3, BUSINESS_EVENT_KINDS_V3, parseEnvelope, workspaceNotInSpace, delivers,
   type EventRegistration, type StoredEvent,
 } from "../src/events.js";
 import committedEventSchema from "../../../scripts/inferlab-contracts/schemas/inferlab.committed-event.v1.schema.json";
@@ -95,6 +96,8 @@ let tokenOtherCompany = false;
 let tokenIncomplete = false;
 /** A company id `/auth/company` answers instead of the person's own. */
 let companyAnswer: string | null = null;
+/** Set: /auth/company answers 503, as an InferOps outage would. */
+let companyDown = false;
 let mcpRevoked = false;
 let mcpWrites = 0;
 /** FAC-413: InferOps' tools/list facts are left out (an InferOps from before them). */
@@ -191,6 +194,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
   if (!who) return Response.json({ error: { code: "UNAUTHORIZED" } }, { status: 401 });
   const member = who !== "nomember";
   if (path === "/auth/company") {
+    if (companyDown) return Response.json({ error: { code: "UNAVAILABLE" } }, { status: 503 });
     return Response.json({ tenantId: companyAnswer ?? COMPANY, slug: "acme", principalId: PRINCIPAL[who],
       // The Space the tests bind carries the legacy `infermind` label on purpose: a live grant
       // decides, never the label (inferops ADR 0027, ADR 0028).
@@ -468,7 +472,7 @@ beforeEach(() => {
   seen = []; tokens = new Map(); refreshes = new Map(); grantRevoked = new Set(); approvalRequestEvent = null;
   malformedNextReview = false; recordedDecision = null; committedReviews.clear();
   reviewStatus = "none"; revision = 3; outage = false; eventEdit = {};
-  usedKeys = new Map(); failNextReview = false; logoutFails = false; tokenOtherCompany = false; tokenIncomplete = false; companyAnswer = null;
+  usedKeys = new Map(); failNextReview = false; logoutFails = false; tokenOtherCompany = false; tokenIncomplete = false; companyAnswer = null; companyDown = false;
   resolveCalls = []; resolveRefused = false; busEvents = new Map();
   spaceCodes = new Map(); spaceTokens = new Map(); spaceRefreshes = new Map(); spaceConnections = new Map(); holds = []; spaceNoScopeVersion = false;
   spaceClaimsBend = "none"; refuseSpaceResource = false; spaceUnauthorizedOnce = false; holdSpaceRefresh = null; spaceSignOutFails = false;
@@ -505,6 +509,11 @@ const hooks = () => env.TEST_HOOKS.getByName("hooks");
 type Outcome = { value?: any; error?: string };
 const call = (key: string, method: string, ...args: unknown[]) =>
   hooks().call(key, method, ...args) as unknown as Promise<Outcome>;
+/** What the authority threw (the test worker returns it as `{thrown}`), or "(resolved)". */
+const refusalOf = async (answer: Promise<unknown>) => {
+  const value = await answer as { thrown?: string } | null;
+  return typeof value === "object" && value !== null && "thrown" in value ? value.thrown : "(resolved)";
+};
 const attention = (method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested" | "holdsSpace", ...args: unknown[]) =>
   hooks().attention(method, ...args) as unknown as Promise<any>;
 
@@ -949,8 +958,20 @@ describe("attention authority", () => {
     expect(await attention("holdsSpace", ownerS, WS2.toUpperCase())).toBe(true);
     expect(await attention("holdsSpace", ownerS, OTHER_WS)).toBe(false);
     expect(await attention("holdsSpace", (await hooks().subjectOf(observer.label))!, WS2)).toBe(false);
-    expect(await attention("holdsSpace", { issuer: ORIGIN, subject: "00000000-0000-4000-8000-0000000000aa" }, WS))
-      .toBe(false);
+    expect(await refusalOf(attention("holdsSpace", { issuer: ORIGIN, subject: "00000000-0000-4000-8000-0000000000aa" }, WS)))
+      .toBe(NO_SPACE_CONNECTION);
+  });
+
+  // FAC-438 round 2: an outage is never read as "no grant", so a refused link says why.
+  it("holdsSpace throws when InferOps can't answer", async () => {
+    const owner = await connect("owner");
+    const ownerS = (await hooks().subjectOf(owner.label))!;
+    companyDown = true;
+    const refused = await refusalOf(attention("holdsSpace", ownerS, WS));
+    expect(refused).not.toBe("(resolved)");
+    expect(refused).not.toBe(NO_SPACE_CONNECTION);
+    companyDown = false;
+    expect(await attention("holdsSpace", ownerS, WS)).toBe(true);
   });
 
   it("answers with each person's own access: no connection or no grant sees nothing", async () => {
@@ -1409,8 +1430,8 @@ describe("hooks on a Project's events", () => {
   // FAC-438: events for a Space reach only a workspace in that Space.
   it("refuses to enable a hook in a workspace outside the binding's Space", async () => {
     await subscribed();
-    expect(await hooks().enableHook(null)).toBe(WORKSPACE_NOT_IN_SPACE);
-    expect(await hooks().enableHook(WS2)).toBe(WORKSPACE_NOT_IN_SPACE);
+    expect(await hooks().enableHook(null)).toBe(workspaceNotInSpace(WS, null));
+    expect(await hooks().enableHook(WS2)).toBe(workspaceNotInSpace(WS, WS2));
     await deliverEvent();
     await drain();
     expect(await received()).toEqual([]);
@@ -1418,6 +1439,51 @@ describe("hooks on a Project's events", () => {
     await deliverEvent();
     await waitForReceived(1);
     expect((await received()).length).toBe(1);
+  });
+
+  // FAC-438 round 2: the link is checked again when a queued delivery drains, not only on arrival.
+  it("drops a queued delivery when the workspace has left the Space before it drains", async () => {
+    await subscribed();
+    expect(await hooks().enableHook(WS)).toBeNull();
+    // Every attempt fails until the workspace has moved, so the event is still queued then.
+    await hooks().setHook({ failures: 1000 });
+    await deliverEvent();
+    await hooks().moveWorkspace(WS2);
+    await hooks().setHook({ failures: 0 });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+    await drain();
+    await drain();
+    vi.useRealTimers();
+    expect(await received()).toEqual([]);
+    await hooks().moveWorkspace(WS);
+    await deliverEvent();
+    await waitForReceived(1);
+    expect((await received()).length).toBe(1);
+  });
+
+  it("drops a delivery queued for a registration stored before Space links, and logs it once", async () => {
+    await subscribed();
+    expect(await hooks().enableHook(WS)).toBeNull();
+    await hooks().setHook({ failures: 2 });
+    const warn = vi.spyOn(console, "warn");
+    await deliverEvent();
+    await deliverEvent();
+    // As an upgrade finds it: the stored registration has no link, and its deliveries are queued.
+    await runInDurableObject(driver(), (_i, state) => {
+      for (const [name, value] of state.storage.kv.list<Record<string, unknown>>({ prefix: "reg:" })) {
+        const { linkedSpaceId: _, ...legacy } = value;
+        state.storage.kv.put(name, legacy);
+      }
+    });
+    await drain();
+    await drain();
+    await deliverEvent();
+    await drain();
+    expect(await received()).toEqual([]);
+    const held = warn.mock.calls.filter(args => JSON.stringify(args).includes("events.delivery.unlinked"));
+    expect(held.length).toBe(1);
+    warn.mockRestore();
   });
 
   it("re-checks admission at delivery: a revoked grant receives nothing", async () => {

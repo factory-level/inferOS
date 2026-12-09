@@ -51,7 +51,7 @@ import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alw
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import { ATTENTION_BINDING_NAME, AttentionImpl, attentionAuthorityFrom, type AttentionAuthority, type SpaceAuthority } from "./attention";
-import { canonicalSpaceId, inferlabBindingNames, requireSpaceGrant, spaceAuthorityFrom } from "./workspace-space";
+import { canonicalSpaceId, inferlabBindingNames, requireSpaceGrant, SpaceConflictError, spaceAuthorityFrom } from "./workspace-space";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
 import { worktreeGitPull } from "./worktree-git";
 import { WorktreeReplicas, WorktreeReplicatorImpl } from "./worktree-replica";
@@ -5987,7 +5987,7 @@ class OverseerImpl implements AgentHooks {
         }
         return Promise.resolve(new AttentionImpl({
           workspaceId: this.ctx.id.toString(),
-          attentionSpace: () => this.storage.spaceId.get(),
+          attentionSpace: () => ({spaceId: this.storage.spaceId.get(), version: this.storage.spaceVersion.get()}),
           attentionAuthority: () => this.attentionAuthority(),
           attentionMembers: () => this.#attentionMembers(),
           deliverAttention: (name, item) => boundedUserUpdate(
@@ -6015,10 +6015,19 @@ class OverseerImpl implements AgentHooks {
    * Moves this workspace to InferLab Space `spaceId` (canonical), or out of any Space with null.
    * The caller has checked that the owner asked. Refused while an InferLab binding exists, checked
    * again after the grant check, since each binding stays in the Space it was made in. A non-null
-   * Space needs the owner's live grant.
+   * Space needs the owner's live grant. With `expected` (canonical), only a workspace still in
+   * `expected` when the move is stored is moved: see `setSpace`.
    */
-  async changeSpace(spaceId: string | null): Promise<void> {
+  async changeSpace(spaceId: string | null, expected?: string | null): Promise<void> {
     if (this.storage.spaceId.get() === spaceId) return;
+    // Checked again after the grant await, right before the write: nothing else runs in between.
+    let refuseChanged = () => {
+      let current = this.storage.spaceId.get();
+      if (expected !== undefined && current !== expected && current !== spaceId) {
+        throw new SpaceConflictError(current);
+      }
+    };
+    refuseChanged();
     let refuseBound = () => {
       let bound = inferlabBindingNames(this.storage.gatekeepers.list());
       if (bound.length > 0) {
@@ -6030,8 +6039,10 @@ class OverseerImpl implements AgentHooks {
     if (spaceId !== null) {
       await requireSpaceGrant(this.spaceAuthority(), await this.getOwnerProfileId(), spaceId);
       refuseBound();
+      refuseChanged();
+      if (this.storage.spaceId.get() === spaceId) return;
     }
-    this.storage.spaceId.put(spaceId);
+    this.#putSpace(spaceId);
     await this.ownerUserDo().updateSpace(this.ctx.id.toString(), spaceId);
   }
 
@@ -6043,6 +6054,12 @@ class OverseerImpl implements AgentHooks {
     if (this.storage.spaceId.get() !== null || inferlabBindingNames(this.storage.gatekeepers.list()).length > 0) {
       throw new Error("A workspace's creation Space is set only once, before anything is bound.");
     }
+    this.#putSpace(spaceId);
+  }
+
+  /** Stores the link and bumps its version, so work admitted under the old link can tell it moved. */
+  #putSpace(spaceId: string | null): void {
+    this.storage.spaceVersion.put(this.storage.spaceVersion.get() + 1);
     this.storage.spaceId.put(spaceId);
   }
 
@@ -12100,7 +12117,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async startHook(hookId: number): Promise<{
-    callback: NativeRpcStub<RpcTarget>, approvalQueue: ApprovalQueue
+    callback: NativeRpcStub<RpcTarget>, approvalQueue: ApprovalQueue, spaceId: string | null
   }> {
     let record = requireLiveHook(this.impl, hookId);
 
@@ -12129,6 +12146,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       callback: makeHookFiringCallback(this.impl, hookId),
       approvalQueue: new ApprovalQueueImpl(this.impl, record.gatekeeperId,
           {from: "hook", ...(gadgetId !== undefined ? {gadgetId} : {})}, hookId),
+      // The workspace's InferLab Space now, so a Space-scoped gatekeeper can refuse a message for
+      // another Space that was queued before the workspace moved (FAC-438).
+      spaceId: this.impl.storage.spaceId.get(),
     };
   }
 
@@ -12674,9 +12694,10 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     await this.#owner.updateTitle(this.impl.ctx.id.toString(), title);
   }
 
-  async setSpace(spaceId: string | null): Promise<void> {
+  async setSpace(spaceId: string | null, expected?: string | null): Promise<void> {
     if (!this.isOwner) throw new Error("Only the workspace's owner can change its InferLab Space.");
-    await this.impl.changeSpace(spaceId === null ? null : canonicalSpaceId(spaceId));
+    let canonical = (id: string | null) => id === null ? null : canonicalSpaceId(id);
+    await this.impl.changeSpace(canonical(spaceId), expected === undefined ? undefined : canonical(expected));
   }
 
   async subscribeToWorkpieces(subscriber: RpcStub<WorkpiecesSubscriber>): Promise<RpcStub<{}>> {
@@ -14199,13 +14220,22 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
         callback(metadata).catch(unsubscribe);
       }
     };
+    // A viewer sees the owner move the workspace between Spaces as it happens (FAC-438).
+    let spaceSubscriber = {
+      update(value: string | null) {
+        metadata.spaceId = value;
+        callback(metadata).catch(unsubscribe);
+      }
+    };
 
     let unsubscribe = () => {
       this.impl.storage.title.unsubscribe(titleSubscriber);
+      this.impl.storage.spaceId.unsubscribe(spaceSubscriber);
       callback[Symbol.dispose]();
     };
 
     this.impl.storage.title.subscribe(titleSubscriber);
+    this.impl.storage.spaceId.subscribe(spaceSubscriber);
 
     callback(metadata).catch(unsubscribe);
 

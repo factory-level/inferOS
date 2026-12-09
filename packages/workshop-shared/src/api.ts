@@ -3626,8 +3626,12 @@ export interface Overseer extends RpcTarget {
    * only. A Space needs the owner's live grant, checked with their own InferLab connection. Refused
    * while the workspace holds an InferLab binding (`inferops://`), so nothing bound in one Space is
    * carried into another: remove those bindings first.
+   *
+   * With `expected`, a compare-and-set: the move happens only if the workspace is in `expected`
+   * (null: in no Space) when it is made. A workspace already in `spaceId` is left as it is; one in
+   * any other Space is refused with a message naming it, and nothing changes.
    */
-  setSpace(spaceId: string | null): Promise<void>;
+  setSpace(spaceId: string | null, expected?: string | null): Promise<void>;
 
   /**
    * Instruct the workspace to delete itself, removing it from the User's workspace list and

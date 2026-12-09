@@ -68,3 +68,13 @@ export async function creationSpace(
   await requireSpaceGrant(authority, profileId, spaceId);
   return spaceId;
 }
+
+/** Refused by a compare-and-set move (`setSpace(spaceId, expected)`) when the workspace is elsewhere. */
+export class SpaceConflictError extends Error {
+  constructor(readonly current: string | null) {
+    super(current === null
+      ? "This workspace is in no InferLab Space, not the one expected."
+      : `This workspace is already in InferLab Space ${current}.`);
+    this.name = "SpaceConflictError";
+  }
+}

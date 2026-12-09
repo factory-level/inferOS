@@ -11,27 +11,29 @@ const spaces = [{ spaceId: ELECTRICAL, spaceName: 'Electrical' }, { spaceId: DRO
 type Call = { method: string; path: string; body?: unknown }
 
 /**
- * A fake InferOps: `/auth/company` answers `company`; `PUT /auth/active-space` answers by
- * `put`. Each answer can be held, to deliver responses out of order.
+ * A fake InferOps: `/auth/company` answers `company`; `PUT /auth/active-space` stores the choice
+ * with the next version, or answers as `refuse` set. Each answer can be held, to deliver responses
+ * out of order: it is computed when the request arrives, as the server's would be.
  */
 const inferops = (company: Record<string, unknown>) => {
   const calls: Call[] = []
   const held: (() => void)[] = []
   let hold = false
-  let put: (spaceId: string) => Response = spaceId => {
-    const at = new Date(Date.parse(String(company.activeSpaceUpdatedAt ?? 0)) + 1000).toISOString()
-    company = { ...company, activeSpaceId: spaceId, activeSpaceUpdatedAt: at }
-    return Response.json({ activeSpaceId: spaceId, activeSpaceUpdatedAt: at })
+  let refused: Response | undefined
+  const put = (spaceId: string): Response => {
+    if (refused) return refused.clone()
+    const version = String(BigInt(String(company.activeSpaceVersion ?? '0')) + 1n)
+    company = { ...company, activeSpaceId: spaceId, activeSpaceVersion: version }
+    return Response.json({ activeSpaceId: spaceId, activeSpaceVersion: version })
   }
   const fetcher = (async (input: URL, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     const body = init?.body ? JSON.parse(String(init.body)) as { spaceId: string } : undefined
     calls.push({ method, path: input.pathname, body })
-    const respond = () => method === 'PUT' ? put(body!.spaceId)
-      : Response.json({ principalId: 'owner', spaces, pod: { inferlab: ORIGIN }, ...company })
-    if (!hold) return respond()
-    const snapshot = respond()
-    return new Promise<Response>(resolve => held.push(() => resolve(snapshot)))
+    const answer = method === 'PUT' ? put(body!.spaceId)
+      : Response.json({ principalId: 'owner', name: 'Acme', spaces, pod: { inferlab: ORIGIN }, ...company })
+    if (!hold) return answer
+    return new Promise<Response>(resolve => held.push(() => resolve(answer)))
   }) as unknown as typeof fetch
   return {
     fetcher, calls,
@@ -39,107 +41,151 @@ const inferops = (company: Record<string, unknown>) => {
     get company() { return company },
     hold(on: boolean) { hold = on },
     release(index: number) { held.splice(index, 1)[0]!() },
-    refuse(status: number, code: string) { put = () => Response.json({ code }, { status }) },
+    get held() { return held.length },
+    refuse(status: number, code: string) { refused = Response.json({ code }, { status }) },
+    accept() { refused = undefined },
   }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+const puts = (calls: Call[]) => calls.filter(call => call.method === 'PUT').map(call => (call.body as { spaceId: string }).spaceId)
 
 describe('ActiveSpaceStore', () => {
-  it('shows the active Space InferOps holds, reading only, on load and focus', async () => {
-    const server = inferops({ activeSpaceId: DRONE, activeSpaceUpdatedAt: '2026-12-09T10:00:00.000Z' })
+  it('shows the active Space and the company InferOps holds, reading only, on load and focus', async () => {
+    const server = inferops({ activeSpaceId: DRONE, activeSpaceVersion: '4' })
     const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
     const stop = store.subscribe(() => {})
     await settle()
     expect(store.view.space).toEqual({ spaceId: DRONE, spaceName: 'Drone' })
+    expect(store.view.companyName).toBe('Acme')
+    expect(store.view.creationSpaceId).toBe(DRONE)
     window.dispatchEvent(new Event('focus'))
     await settle()
     expect(server.calls.map(call => call.method)).toEqual(['GET', 'GET'])
     stop()
   })
 
-  it('says "Choose a Space" when none is active, and never picks the first', async () => {
-    const server = inferops({ activeSpaceId: null, activeSpaceUpdatedAt: null })
+  it('says "Choose a Space" when none is active, never picks the first, and creates in none', async () => {
+    const server = inferops({ activeSpaceId: null, activeSpaceVersion: null })
     const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
+    expect(store.view.creationSpaceId).toBeUndefined()
     await store.read()
     expect(store.view.space).toBeUndefined()
     expect(store.view.status).toBe('ready')
-    expect(store.view.legacy).toBe(false)
+    expect(store.view.creationSpaceId).toBeNull()
   })
 
-  it('adopts a ?space= hand-off once InferOps accepts it, and reports the hint as handled', async () => {
-    const server = inferops({ activeSpaceId: ELECTRICAL, activeSpaceUpdatedAt: '2026-12-09T10:00:00.000Z' })
+  it('PUTs a hand-off even when it names the Space shown, and accepts it for its own URL visit', async () => {
+    const server = inferops({ activeSpaceId: DRONE, activeSpaceVersion: '1' })
     const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
     await store.read()
-    store.offer(`?space=${DRONE}`)
+    store.offer(`?space=${DRONE}`, 'visit-1')
     await settle()
-    expect(server.calls.filter(call => call.method === 'PUT')).toEqual([{ method: 'PUT', path: '/auth/active-space', body: { spaceId: DRONE } }])
-    expect(store.view.space?.spaceId).toBe(DRONE)
-    expect(store.view.handledHint).toBe(DRONE)
-    store.offer(`?space=${DRONE}`)
+    expect(puts(server.calls)).toEqual([DRONE])
+    expect([...store.view.accepted]).toEqual([['visit-1', DRONE]])
+    // The same visit, re-rendered, is not offered again; a new visit to the same link is.
+    store.offer(`?space=${DRONE}`, 'visit-1')
+    store.offer(`?space=${DRONE}`, 'visit-2')
     await settle()
-    expect(server.calls.filter(call => call.method === 'PUT')).toHaveLength(1)
+    expect(puts(server.calls)).toEqual([DRONE, DRONE])
+    store.acknowledge('visit-1')
+    expect([...store.view.accepted]).toEqual([['visit-2', DRONE]])
   })
 
-  it('keeps the server\'s Space when a hand-off is refused, and shows why', async () => {
-    const server = inferops({ activeSpaceId: ELECTRICAL, activeSpaceUpdatedAt: '2026-12-09T10:00:00.000Z' })
+  it('accepts a later hand-off on its own, after an earlier one for another Space', async () => {
+    const server = inferops({ activeSpaceId: ELECTRICAL, activeSpaceVersion: '1' })
+    const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
+    await store.read()
+    store.offer(`?space=${DRONE}`, 'visit-1')
+    await settle()
     server.refuse(403, 'no_grant')
-    const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
-    await store.read()
-    store.offer(`?space=${DRONE}`)
+    store.offer(`?space=${ELECTRICAL}`, 'visit-2')
     await settle()
-    expect(store.view.space?.spaceId).toBe(ELECTRICAL)
+    expect(puts(server.calls)).toEqual([DRONE, ELECTRICAL])
+    expect([...store.view.accepted]).toEqual([['visit-1', DRONE]])
     expect(store.view.notice).toBe("You don't have access to that Space.")
-    expect(store.view.handledHint).toBeUndefined()
+    expect(store.view.space?.spaceId).toBe(DRONE)
   })
 
   it('refuses a link naming two different Spaces, and writes nothing', async () => {
-    const server = inferops({ activeSpaceId: ELECTRICAL, activeSpaceUpdatedAt: null })
+    const server = inferops({ activeSpaceId: ELECTRICAL, activeSpaceVersion: null })
     const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
     await store.read()
-    store.offer(`?space=${DRONE}&workspace=${ELECTRICAL}`)
+    store.offer(`?space=${DRONE}&workspace=${ELECTRICAL}`, 'visit-1')
     await settle()
     expect(store.view.notice).toContain('two different Spaces')
-    expect(server.calls.every(call => call.method === 'GET')).toBe(true)
+    expect(puts(server.calls)).toEqual([])
   })
 
-  it('ignores a read sent before a switch, so a stale focus read cannot undo it', async () => {
-    const server = inferops({ activeSpaceId: ELECTRICAL, activeSpaceUpdatedAt: '2026-12-09T10:00:00.000Z' })
+  it('drops a read answering an older choice than the one shown, but takes its Space list', async () => {
+    const server = inferops({ activeSpaceId: ELECTRICAL, activeSpaceVersion: '1' })
     const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
     await store.read()
     server.hold(true)
-    const stale = store.read()                   // answers ELECTRICAL, held
-    const switched = store.switchTo(DRONE)      // answers DRONE, held
+    const stale = store.read()                  // answers ELECTRICAL at version 1, held
+    const switched = store.switchTo(DRONE)      // answers DRONE at version 2, held
     server.release(1)
     expect(await switched).toBe(true)
     server.release(0)
     await stale
     expect(store.view.space?.spaceId).toBe(DRONE)
+    server.hold(false)
+    server.company = { activeSpaceId: DRONE, activeSpaceVersion: '2', spaces: [spaces[1]] }
+    await store.read()
+    expect(store.view.spaces).toEqual([spaces[1]])
   })
 
-  it('ignores a read answering an older change than the one shown, as from another tab', async () => {
-    const server = inferops({ activeSpaceId: DRONE, activeSpaceUpdatedAt: '2026-12-09T10:00:05.000Z' })
+  it('orders overlapping switches by version: the older answer, landing last, changes nothing', async () => {
+    const server = inferops({ activeSpaceId: null, activeSpaceVersion: null })
     const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
     await store.read()
-    server.company = { activeSpaceId: ELECTRICAL, activeSpaceUpdatedAt: '2026-12-09T10:00:00.000Z' }
-    await store.read()
-    expect(store.view.space?.spaceId).toBe(DRONE)
-    server.company = { activeSpaceId: ELECTRICAL, activeSpaceUpdatedAt: '2026-12-09T10:00:09.000Z' }
-    await store.read()
-    expect(store.view.space?.spaceId).toBe(ELECTRICAL)
+    server.hold(true)
+    const first = store.switchTo(ELECTRICAL)    // version 1
+    const second = store.switchTo(DRONE)        // version 2
+    server.release(1)
+    expect(await second).toBe(true)
+    expect(store.view).toMatchObject({ space: { spaceId: DRONE }, switching: false })
+    server.release(0)
+    expect(await first).toBe(true)
+    expect(store.view).toMatchObject({ space: { spaceId: DRONE }, switching: false })
   })
 
-  it('in legacy mode uses ?space= for this page only, writes nothing, and cannot switch', async () => {
+  it('lets only the latest switch end the busy state or show a failure', async () => {
+    const server = inferops({ activeSpaceId: ELECTRICAL, activeSpaceVersion: '1' })
+    const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
+    await store.read()
+    server.hold(true)
+    server.refuse(403, 'no_grant')
+    const older = store.switchTo(DRONE)         // refused, held
+    server.accept()
+    const latest = store.switchTo(DRONE)        // accepted, held
+    server.release(0)
+    expect(await older).toBe(false)
+    expect(store.view).toMatchObject({ switching: true, notice: undefined })
+    server.release(0)
+    expect(await latest).toBe(true)
+    expect(store.view).toMatchObject({ switching: false, notice: undefined, space: { spaceId: DRONE } })
+  })
+
+  it('in legacy mode shows only this page\'s ?space=, persists nothing, and creates in no Space', async () => {
     const server = inferops({})
     const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
     await store.read()
     expect(store.view.legacy).toBe(true)
     expect(store.view.space).toBeUndefined()
-    store.offer(`?space=${DRONE}`)
+    store.offer(`?space=${DRONE}`, 'visit-1')
     await settle()
-    expect(store.view).toMatchObject({ space: { spaceId: DRONE }, forThisPage: true })
-    expect(store.view.handledHint).toBeUndefined()
-    expect(server.calls.every(call => call.method === 'GET')).toBe(true)
+    expect(store.view).toMatchObject({ space: { spaceId: DRONE }, forThisPage: true, creationSpaceId: null })
+    expect(puts(server.calls)).toEqual([])
+    store.offer('', 'visit-2')
+    expect(store.view.space).toBeUndefined()
     await expect(store.switchTo(ELECTRICAL)).rejects.toThrow(/no active Space/)
+  })
+
+  it('in legacy mode never picks the only Space for the person', async () => {
+    const server = inferops({ spaces: [spaces[1]] })
+    const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
+    await store.read()
+    expect(store.view).toMatchObject({ legacy: true, space: undefined, creationSpaceId: null })
   })
 })

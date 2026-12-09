@@ -149,9 +149,11 @@ export function SidebarWorkspacesProvider({ children }: { children: ReactNode })
   }, [gadgets, matchText])
 
   // Grouping only orders the person's own list by each workspace's Space link; it grants nothing.
-  const recentBySpace = useMemo(() => activeSpace.spaces.length === 0 ? null
+  // Once the Spaces are read, even an empty list groups: "Not in a Space", "Spaces you can't open".
+  const spacesRead = activeSpace.store !== undefined && activeSpace.status === 'ready'
+  const recentBySpace = useMemo(() => !spacesRead ? null
     : groupWorkspaces(recent, activeSpace.spaces, activeSpace.legacy ? null : activeSpace.space?.spaceId ?? null),
-  [recent, activeSpace.spaces, activeSpace.legacy, activeSpace.space?.spaceId])
+  [spacesRead, recent, activeSpace.spaces, activeSpace.legacy, activeSpace.space?.spaceId])
 
   const onMoveSpace = useCallback(async (g: WorkspaceMetadataWithTimestamps, spaceId: string | null) => {
     const overseer = authenticatedApi.openWorkspace(g.id)

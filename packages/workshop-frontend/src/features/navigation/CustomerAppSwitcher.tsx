@@ -14,7 +14,7 @@ export const CustomerAppSwitcher = ({ collapsed = false, vertical = false, fallb
   const apps = useServerConfig()?.customerApps
   const [open, setOpen] = useState(false)
   const context = useActiveSpace()
-  useSpaceHandoff(context.store, context.handledHint)
+  useSpaceHandoff(context.store, context.accepted)
   if (!apps) return fallback
   const destinations = [
     { name: 'inferlab', description: 'Knowledge and operations', href: context.navigation?.inferlab ?? (context.error ? apps.pod.inferlab : undefined) },
@@ -43,7 +43,7 @@ export const CustomerAppSwitcher = ({ collapsed = false, vertical = false, fallb
             <img src="/inferlab-animated.svg" width={36} height={36} alt="" />
             <div>
               <Dialog.Title className="text-lg font-medium text-kumo-default">Apps</Dialog.Title>
-              <Dialog.Description className="text-sm text-kumo-subtle">{context.navigation ? `${apps.name} · ${context.navigation.spaceName}` : apps.name}</Dialog.Description>
+              <Dialog.Description className="text-sm text-kumo-subtle">{spaceHeading(context) ?? apps.name}</Dialog.Description>
             </div>
           </div>
           <Dialog.Close render={props => <Button {...props} variant="ghost" aria-label="Close"><X size={18} /></Button>} />
@@ -63,6 +63,11 @@ export const CustomerAppSwitcher = ({ collapsed = false, vertical = false, fallb
   )
 }
 
+/** "<company> · <Space name>", or the company alone while no Space is shown. */
+const spaceHeading = (context: ReturnType<typeof useActiveSpace>): string | undefined =>
+  context.companyName && context.space ? `${context.companyName} · ${context.space.spaceName}`
+    : context.space?.spaceName ?? context.companyName
+
 const spaceStatus = (context: ReturnType<typeof useActiveSpace>): string =>
   context.error ?? (context.status === 'loading' ? 'Checking your Space…'
     : context.legacy ? 'Choose a Space in inferlab.' : 'Choose a Space.')
@@ -75,10 +80,13 @@ const spaceStatus = (context: ReturnType<typeof useActiveSpace>): string =>
 const SpaceSwitcher = ({ context, collapsed }: { context: ReturnType<typeof useActiveSpace>; collapsed: boolean }) => {
   if (!context.store) return null
   const label = context.space ? context.space.spaceName : spaceStatus(context)
+  const company = context.companyName && !collapsed &&
+    <span className="hidden truncate text-sm text-kumo-subtle md:inline" data-testid="company-name">{`${context.companyName} · `}</span>
   const notice = context.notice && <span role="alert" className="text-xs text-kumo-danger">{context.notice}</span>
   if (context.legacy || context.status !== 'ready' || context.spaces.length === 0) {
     return (
       <span className="flex min-w-0 items-center gap-1 text-sm text-kumo-subtle" data-testid="active-space">
+        {company}
         <span className={collapsed ? 'sr-only' : 'truncate'}>{label}</span>
         {context.forThisPage && !collapsed && <span className="text-xs">(for this page)</span>}
         {notice}
@@ -88,6 +96,7 @@ const SpaceSwitcher = ({ context, collapsed }: { context: ReturnType<typeof useA
   const store = context.store
   return (
     <span className="flex min-w-0 items-center gap-1" data-testid="active-space">
+      {company}
       <DropdownMenu>
         <DropdownMenu.Trigger render={
           <Button variant="ghost" aria-label={`Space: ${label}`} disabled={context.switching}>

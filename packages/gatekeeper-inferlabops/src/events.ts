@@ -456,9 +456,13 @@ export type ProjectEventHookProps = EventRegistration & { key: string; delivery:
 
 /** Refused when a hook is subscribed where no destination delivers its Space's events. */
 export const EVENTS_NOT_CONFIGURED = "This deployment receives no InferOps events for this Space.";
+/** Marks a hook key already logged as holding events (`events.delivery.unlinked`). */
+const HELD_PREFIX = "held:";
 /** Refused when a hook's InferOS workspace is not in the Space its binding watches. */
-export const WORKSPACE_NOT_IN_SPACE =
-  "This workspace is not in the InferLab Space this binding watches. Put the workspace in that Space first.";
+export const workspaceNotInSpace = (bindingSpaceId: string, workspaceSpaceId: string | null): string =>
+  workspaceSpaceId === null
+    ? `This workspace is in no InferLab Space; this binding watches Space ${bindingSpaceId}. Put the workspace in that Space first.`
+    : `This workspace is in InferLab Space ${workspaceSpaceId}; this binding watches Space ${bindingSpaceId}.`;
 const DISCONNECTED = "This InferLab operations connection has been disconnected.";
 
 /** What each hook type is, in the words the approval prompt uses. */
@@ -495,7 +499,7 @@ export class ProjectEventHookController extends WorkerEntrypoint<Cloudflare.Env,
     if (!receivesEventsFor(this.env, spaceId)) throw new Error(EVENTS_NOT_CONFIGURED);
     // Events for a Space reach only a workspace in that Space: the link the workspace holds, never
     // which Space a person has active.
-    if (target.spaceId === null || target.spaceId !== spaceId) throw new Error(WORKSPACE_NOT_IN_SPACE);
+    if (target.spaceId !== spaceId) throw new Error(workspaceNotInSpace(spaceId, target.spaceId));
     await eventDriver(this.ctx.exports).register(key, { ...registration, linkedSpaceId: target.spaceId }, {
       // @ts-expect-error Worker RPC's mapped types can't relate a stub taking an ApprovalQueue to itself.
       delivery,
@@ -521,7 +525,23 @@ type Capabilities = HookCapabilities<ProjectEventHookTarget, StoredEvent>;
 export class ProjectEventDriver extends DurableObject<Cloudflare.Env> {
   #hooks = new HookRegistry<ProjectEventHookTarget, StoredEvent, EventRegistration>(this.ctx.storage.kv, () => {
     logger.warn("dropped an InferLab event after repeated delivery failures", { event: "events.delivery.dropped" });
+  }, (key, registration, event, spaceId) => {
+    // Checked again at delivery, against the registration as stored now and the workspace's link at
+    // this firing: a message queued before an upgrade or a move is never delivered to another Space.
+    if (delivers(registration, event) && spaceId === event.workspaceId) return true;
+    this.#heldOnce(key, registration, spaceId);
+    return false;
   });
+  /** Logs once per hook key (stored, `held:{key}`) that its events are held, however many arrive. */
+  #heldOnce(key: string, registration: EventRegistration, spaceId?: string | null): void {
+    if (this.ctx.storage.kv.get(HELD_PREFIX + key) !== undefined) return;
+    this.ctx.storage.kv.put(HELD_PREFIX + key, true);
+    const workspace = spaceId === undefined ? "" : `, workspace in ${spaceId ?? "no Space"}`;
+    logger.warn("held InferLab events from a hook whose workspace is not in their Space", {
+      event: "events.delivery.unlinked", hookKey: key,
+      reason: `binding Space ${registration.workspaceId}, hook linked to ${registration.linkedSpaceId ?? "nothing"}${workspace}`,
+    });
+  }
 
   /** Enable hook `key`, unless its connection was disconnected before or while it was approved. */
   async register(key: string, registration: EventRegistration, capabilities: Capabilities): Promise<void> {
@@ -532,6 +552,7 @@ export class ProjectEventDriver extends DurableObject<Cloudflare.Env> {
   /** Disable hook `key`: forget it and end its queued deliveries. */
   async unregister(key: string): Promise<void> {
     this.#hooks.remove(key);
+    this.ctx.storage.kv.delete(HELD_PREFIX + key);
     await this.#reconcileAlarm();
   }
 
@@ -571,9 +592,7 @@ export class ProjectEventDriver extends DurableObject<Cloudflare.Env> {
       const watching = this.#hooks.entries().filter(([key, registration]) => {
         if (!watches(registration, event)) return false;
         if (delivers(registration, event)) return true;
-        logger.warn("held an InferLab event from a hook whose workspace is not in its Space", {
-          event: "events.delivery.unlinked", hookKey: key, eventId: event.eventId,
-        });
+        this.#heldOnce(key, registration);
         return false;
       });
       for (const [key] of watching) this.#hooks.enqueue(key, event.eventId, event, now);

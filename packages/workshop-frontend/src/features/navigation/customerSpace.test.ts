@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { groupWorkspaces, navigationFor, readCompany, readIsCurrent, spaceHint, withoutSpaceHint } from './customerSpace'
+import { groupWorkspaces, navigationFor, offersSpaceMove, readCompany, spaceHint, versionIsCurrent, withoutSpaceHint } from './customerSpace'
 
 const user = 'subject~http%3A%2F%2Flocalhost%3A37780~owner'
 const DRONE = '00000000-0000-4000-8000-000000000011'
@@ -7,7 +7,8 @@ const ELECTRICAL = '00000000-0000-4000-8000-000000000021'
 const context = {
   principalId: 'owner',
   activeSpaceId: DRONE,
-  activeSpaceUpdatedAt: '2026-12-09T10:00:00.000Z',
+  activeSpaceVersion: '7',
+  name: 'Acme Electrical',
   spaces: [{ spaceId: ELECTRICAL, spaceName: 'Electrical' }, { spaceId: DRONE, spaceName: 'Drone' }],
   pod: { inferlab: 'http://localhost:32700/mind?tab=pages#source', work: 'http://localhost:32704',
     workBySpace: { [ELECTRICAL]: 'http://localhost:32730', [DRONE]: 'http://localhost:32731' },
@@ -15,7 +16,8 @@ const context = {
 }
 
 it('reads the active Space, and tells a deployment without one (legacy) from one with none chosen', () => {
-  expect(readCompany(context, user)).toMatchObject({ activeSpaceId: DRONE, activeSpaceUpdatedAt: '2026-12-09T10:00:00.000Z' })
+  expect(readCompany(context, user)).toMatchObject({ activeSpaceId: DRONE, activeSpaceVersion: '7', companyName: 'Acme Electrical' })
+  expect(readCompany({ ...context, activeSpaceVersion: 'x' }, user).activeSpaceVersion).toBeNull()
   expect(readCompany({ ...context, activeSpaceId: null }, user).activeSpaceId).toBeNull()
   const { activeSpaceId: _, ...legacy } = context
   expect(readCompany(legacy, user).activeSpaceId).toBeUndefined()
@@ -25,10 +27,19 @@ it('refuses a context for another account', () => {
   expect(() => readCompany({ ...context, principalId: 'other' }, user)).toThrow('accounts changed')
 })
 
-it('links each app for the Space: inferlab by ?space=, Work and CRM by their instance for it', () => {
+it('links each app for the Space with one canonical ?space=, Work and CRM by their instance for it', () => {
   expect(navigationFor(readCompany(context, user), DRONE)).toEqual({ spaceId: DRONE, spaceName: 'Drone',
     inferlab: `http://localhost:32700/mind?tab=pages&space=${DRONE}#source`,
-    work: 'http://localhost:32731/', crm: 'http://localhost:32741/' })
+    work: `http://localhost:32731/?space=${DRONE}`, crm: `http://localhost:32741/?space=${DRONE}` })
+  // A configured URL carrying a stale or conflicting hint gets exactly one, for this Space.
+  const stale = company({ inferlab: `http://localhost:32700/?workspace=${ELECTRICAL}&space=${ELECTRICAL}`,
+    workBySpace: { [DRONE]: `http://localhost:32731/?workspace=${ELECTRICAL}` } })
+  const links = navigationFor(stale, DRONE)
+  for (const href of [links.inferlab, links.work!]) {
+    const params = new URL(href).searchParams
+    expect(params.getAll('space')).toEqual([DRONE])
+    expect(params.has('workspace')).toBe(false)
+  }
   expect(() => navigationFor(readCompany(context, user), 'foreign')).toThrow('not available')
 })
 
@@ -49,11 +60,13 @@ it('takes ?space=, accepts ?workspace= as its alias, and refuses two different S
   expect(withoutSpaceHint(`?space=${DRONE}`)).toBe('')
 })
 
-it('drops a read older than the change shown', () => {
-  expect(readIsCurrent(null, null)).toBe(true)
-  expect(readIsCurrent('2026-12-09T10:00:00.000Z', '2026-12-09T10:00:01.000Z')).toBe(true)
-  expect(readIsCurrent('2026-12-09T10:00:00.000Z', '2026-12-09T09:59:59.000Z')).toBe(false)
-  expect(readIsCurrent('2026-12-09T10:00:00.000Z', null)).toBe(false)
+it('drops an answer older than the choice shown, by version as a bigint, and takes an equal one', () => {
+  expect(versionIsCurrent(null, null)).toBe(true)
+  expect(versionIsCurrent('9', '10')).toBe(true)
+  expect(versionIsCurrent('10', '9')).toBe(false)
+  expect(versionIsCurrent('10', '10')).toBe(true)
+  expect(versionIsCurrent('9007199254740993', '9007199254740992')).toBe(false)
+  expect(versionIsCurrent('3', null)).toBe(false)
 })
 
 it('groups workspaces: the active Space, other Spaces, none, then Spaces no longer open', () => {
@@ -72,4 +85,15 @@ it('groups workspaces: the active Space, other Spaces, none, then Spaces no long
   expect(groupWorkspaces([{ id: 'b', spaceId: null }], spaces, ELECTRICAL).map(group => [group.kind, group.items.length]))
     .toEqual([['active', 0], ['none', 1]])
   expect(groupWorkspaces([{ id: 'c', spaceId: DRONE }], spaces, null).map(group => group.kind)).toEqual(['space'])
+  // With no Spaces left to open, the list still groups.
+  expect(groupWorkspaces([{ id: 'b', spaceId: null }, { id: 'c', spaceId: DRONE }], [], null)
+    .map(group => [group.label, group.items.map(w => w.id)]))
+    .toEqual([['Not in a Space', ['b']], ["Spaces you can't open", ['c']]])
+})
+
+it('offers the owner a move whenever there is somewhere to go, and unlinking even with no Spaces', () => {
+  expect(offersSpaceMove(true, context.spaces, null)).toBe(true)
+  expect(offersSpaceMove(true, [], DRONE)).toBe(true)
+  expect(offersSpaceMove(true, [], null)).toBe(false)
+  expect(offersSpaceMove(false, context.spaces, DRONE)).toBe(false)
 })

@@ -3,6 +3,7 @@
 // made in its old Space, is still in it.
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
+import { RpcStub as NativeRpcStub } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { GatekeeperSubject } from "@gadgets/workshop-shared/gatekeeper";
 import { OverseerDurableObject } from "../src/overseer.js";
@@ -17,6 +18,18 @@ const ISSUER = "http://localhost:8080";
 const SPACE = "00000000-0000-4000-8000-000000000011";
 const OTHER_SPACE = "00000000-0000-4000-8000-000000000021";
 const subject = (id: string): GatekeeperSubject => ({issuer: ISSUER, subject: id});
+
+/** A storage singleton that tells its subscribers of each put. */
+function singleton<T>(value: T) {
+  let subscribers = new Set<{update(value: T): void}>();
+  return {
+    get: () => value,
+    put(next: T) { value = next; for (let s of subscribers) s.update(next); },
+    subscribe(s: {update(value: T): void}) { subscribers.add(s); },
+    unsubscribe(s: {update(value: T): void}) { subscribers.delete(s); },
+    subscribers: () => subscribers.size,
+  };
+}
 
 /** An InferLab authority holding a fixed set of `account|space` grants. */
 class FakeSpaces implements SpaceAuthority {
@@ -107,6 +120,54 @@ describe("moving a workspace between Spaces", () => {
     expect((await fixture.listed())?.spaceId).toBeNull();
   });
 
+  // FAC-438 round 2: Attention admitted under one link publishes only while its version holds.
+  it("bumps the link version on every change, and not on a no-op", async () => {
+    let spaces = new FakeSpaces();
+    let fixture = await setup(spaces);
+    spaces.grants.add(`${fixture.ownerName}|${SPACE}`);
+    const version = () => withImpl(fixture.workspace, impl => impl.storage.spaceVersion.get());
+    expect(await version()).toBe(0);
+    await fixture.move(SPACE);
+    expect(await version()).toBe(1);
+    await fixture.move(SPACE);
+    expect(await version()).toBe(1);
+    await fixture.move(null);
+    await fixture.move(SPACE);
+    expect(await version()).toBe(3);
+  });
+
+  // FAC-438 round 2: the suite links only an unlinked workspace, and never overwrites another link.
+  it("moves with an expected Space only if the workspace is still in it", async () => {
+    let spaces = new FakeSpaces();
+    let fixture = await setup(spaces);
+    spaces.grants.add(`${fixture.ownerName}|${SPACE}`);
+    spaces.grants.add(`${fixture.ownerName}|${OTHER_SPACE}`);
+    const cas = (spaceId: string | null, expected: string | null) => withImpl(fixture.workspace, impl => {
+      impl.spaceAuthority = () => spaces;
+      return impl.changeSpace(spaceId, expected);
+    });
+    await cas(SPACE, null);
+    expect(await fixture.linked()).toBe(SPACE);
+    await cas(SPACE, null);  // already there: idempotent
+    expect(await fixture.linked()).toBe(SPACE);
+    await expect(cas(OTHER_SPACE, null)).rejects.toThrow(`This workspace is already in InferLab Space ${SPACE}.`);
+    expect(await fixture.linked()).toBe(SPACE);
+  });
+
+  it("refuses a compare-and-set when another link lands while InferLab is being asked", async () => {
+    let fixture = await setup(null);
+    let refused = await withImpl(fixture.workspace, async impl => {
+      impl.spaceAuthority = () => ({holdsSpace: async () => {
+        // The owner links the workspace elsewhere while the script's grant check is in flight.
+        impl.storage.spaceId.put(OTHER_SPACE);
+        return true;
+      }});
+      return impl.changeSpace(SPACE, null).then(() => "(moved)", (error: Error) => error.message);
+    });
+    expect(refused).toBe(`This workspace is already in InferLab Space ${OTHER_SPACE}.`);
+    expect(await fixture.linked()).toBe(OTHER_SPACE);
+  });
+
   it("refuses a move into a Space the owner holds no grant in, and changes nothing", async () => {
     let spaces = new FakeSpaces();
     let fixture = await setup(spaces);
@@ -132,6 +193,38 @@ describe("moving a workspace between Spaces", () => {
     }
     expect(await fixture.linked()).toBe(SPACE);
     await expect(withImpl(fixture.workspace, impl => impl.adoptCreationSpace(OTHER_SPACE))).rejects.toThrow(/set only once/);
+  });
+
+  // FAC-438 round 2: what each firing of the workspace's hook reports, which the InferLab gatekeeper
+  // checks before delivering, still names the Space after a refused move.
+  it("keeps reporting its Space to each hook firing after a refused move", async () => {
+    let spaces = new FakeSpaces();
+    let fixture = await setup(spaces);
+    spaces.grants.add(`${fixture.ownerName}|${SPACE}`);
+    spaces.grants.add(`${fixture.ownerName}|${OTHER_SPACE}`);
+    await fixture.move(SPACE);
+    await withImpl(fixture.workspace, impl => {
+      impl.storage.gatekeepers.put({id: 7, class: {vendorId: "inferlabops"}, resourceTitle: "Main yard",
+        resourceUrl: `inferops://project/location/${SPACE}`} as never);
+      impl.storage.boundHooks.put({id: 1, gatekeeperId: 7, vendorId: "inferlabops", enabled: true} as never);
+    });
+    await expect(fixture.move(OTHER_SPACE)).rejects.toThrow(/Remove this workspace's InferLab bindings first/);
+    // No admin config is stored: a firing reads the defaults, as on a fresh deployment.
+    const fire = (hookId: number) => runInDurableObject(fixture.workspace, (instance: OverseerDurableObject) => {
+      Object.assign(instance, {env: {...(instance as unknown as {env: object}).env, BLUEPRINTS: {get: async () => null}}});
+      return instance.startHook(hookId);
+    });
+    expect((await fire(1)).spaceId).toBe(SPACE);
+    await withImpl(fixture.workspace, impl => {
+      impl.storage.boundHooks.delete(1);
+      impl.storage.gatekeepers.delete(7);
+    });
+    await fixture.move(OTHER_SPACE);
+    await withImpl(fixture.workspace, impl => {
+      impl.storage.boundHooks.put({id: 2, gatekeeperId: 8, vendorId: "email", enabled: true} as never);
+    });
+    let firing = await fire(2);
+    expect(firing.spaceId).toBe(OTHER_SPACE);
   });
 
   it("refuses a move when the binding arrives while InferLab is being asked", async () => {
@@ -168,7 +261,8 @@ describe("who may move a workspace", () => {
     let owner = await openFakeOverseer({}, {impl: {changeSpace}});
     await owner.setSpace(SPACE.toUpperCase());
     await owner.setSpace(null);
-    expect(changeSpace.mock.calls).toEqual([[SPACE], [null]]);
+    await owner.setSpace(SPACE, OTHER_SPACE.toUpperCase());
+    expect(changeSpace.mock.calls).toEqual([[SPACE, undefined], [null, undefined], [SPACE, OTHER_SPACE]]);
 
     let shared = {chatMeta: {list: () => []}, nextChatSequences: {get: () => undefined}};
     let builder = await openFakeOverseer(shared, {userId: "builder-id", impl: {changeSpace}});
@@ -176,7 +270,29 @@ describe("who may move a workspace", () => {
     let viewer = await openFakeOverseer({}, {role: "use", impl: {changeSpace}});
     await expect(viewer.setSpace(SPACE)).rejects.toThrow();
     await expect(owner.setSpace("drone")).rejects.toThrow("An InferLab Space id is a UUID.");
-    expect(changeSpace).toHaveBeenCalledTimes(2);
+    expect(changeSpace).toHaveBeenCalledTimes(3);
+  });
+
+  // FAC-438 round 2: a viewer sees a move as it happens, as a builder does.
+  it("tells both build and use subscribers when the link changes, until they unsubscribe", async () => {
+    for (let role of ["build", "use"] as const) {
+      let space = singleton<string | null>(null);
+      let storage = {spaceId: space, totalCost: singleton(undefined),
+        ownerInvitesOnly: singleton(undefined), title: singleton("Test Workspace"),
+        containsRestrictedData: singleton(false), deleting: {get: () => false},
+        chatMeta: {list: () => []}, nextChatSequences: {get: () => undefined}};
+      let overseer = await openFakeOverseer(storage, {role, userId: "viewer-id",
+        impl: {storage: storage as never}});
+      // The fixture puts plain title and restricted-data reads in; these tests subscribe to them.
+      Object.assign(storage, {title: singleton("Test Workspace"), containsRestrictedData: singleton(false)});
+      let seen: (string | null | undefined)[] = [];
+      let lease = await overseer.subscribeToMetadata(new NativeRpcStub(
+          (metadata: {spaceId?: string | null}) => { seen.push(metadata.spaceId); }) as never);
+      space.put(SPACE);
+      await vi.waitFor(() => expect(seen, role).toEqual([null, SPACE]));
+      (lease as unknown as Disposable)[Symbol.dispose]();
+      await vi.waitFor(() => expect(space.subscribers(), role).toBe(0));
+    }
   });
 
   it("reads a workspace stored before the link existed as in no Space", async () => {

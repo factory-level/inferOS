@@ -9,7 +9,7 @@ import { describeMute } from '../../features/notifications/notificationMute'
 import { isImeComposing } from '../../keyboardEvent'
 import { useUnreadState } from '../../features/notifications/UnreadStateBridge'
 import { UnreadBadge } from '../../features/notifications/UnreadBadge'
-import type { SpaceSummary } from '../../features/navigation/customerSpace'
+import { offersSpaceMove, type SpaceSummary } from '../../features/navigation/customerSpace'
 
 function initials(title: string | undefined): string {
   const t = (title || 'Untitled').trim()
@@ -155,8 +155,9 @@ export default function SidebarGadgetRow({
                     <UserPlus size={13} /> Invite to workspace
                   </DropdownMenu.Item>
                 )}
-                {/* Only the owner can move a workspace between Spaces; the server checks their grant. */}
-                {!gadget.owner && onMoveSpace && spaces.length > 0 && (
+                {/* Only the owner can move a workspace between Spaces; the server checks their grant.
+                    Taking it out of a Space needs no grant, so it is offered even with no Spaces. */}
+                {onMoveSpace && offersSpaceMove(!gadget.owner, spaces, gadget.spaceId) && (
                   <DropdownMenu.Sub>
                     <DropdownMenu.SubTrigger className={MENU_ITEM}>
                       <FolderSimple size={13} /> Move to Space…

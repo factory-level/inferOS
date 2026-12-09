@@ -76,18 +76,29 @@ const CAPABILITIES = "caps:";
  * }
  * ```
  */
+/**
+ * Whether hook `key`, registered as `registration`, may receive `message` now, from a firing whose
+ * workspace is in InferLab Space `spaceId` (null: in none, or the initiator doesn't say).
+ */
+export type Admission<Registration, Message> =
+  (key: string, registration: Registration, message: Message, spaceId: string | null) => boolean;
+
 export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
   readonly #kv: KvScannable;
   readonly #queue: HookDeliveryQueue<Message>;
+  readonly #admits?: Admission<Registration, Message>;
   #running?: Promise<void>;
 
   /**
    * @param kv The driver's `ctx.storage.kv`.
    * @param onDrop Called once for each message dropped after repeated delivery failures.
+   * @param admits Checked at each delivery, after the firing starts, with the hook's registration
+   *   as stored now and the firing's workspace Space: false finishes the message undelivered.
    */
-  constructor(kv: KvScannable, onDrop: () => void) {
+  constructor(kv: KvScannable, onDrop: () => void, admits?: Admission<Registration, Message>) {
     this.#kv = kv;
     this.#queue = new HookDeliveryQueue<Message>(kv, onDrop);
+    this.#admits = admits;
   }
 
   /**
@@ -156,6 +167,11 @@ export class HookRegistry<Hook extends RpcTarget, Message, Registration> {
       // failure; disabling the hook ends the retries. Awaited, not pipelined: workerd can't pass a
       // property of a pending result into another call.
       using firing = await capabilities.initiator.startHook();
+      if (this.#admits) {
+        // Re-read after the await: the registration may have been replaced or removed meanwhile.
+        const registration = this.#kv.get<Registration>(REGISTRATIONS + key);
+        if (registration === undefined || !this.#admits(key, registration, message, firing.spaceId ?? null)) return;
+      }
       await capabilities.delivery.deliver(firing.callback, firing.approvalQueue, message);
     } finally {
       disposeStubs(capabilities);

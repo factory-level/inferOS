@@ -1423,6 +1423,10 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // field existed reads null: nothing is backfilled.
       spaceId: <string | null>null,
 
+      // Bumped on every change of `spaceId`: Attention admitted under one link publishes only if
+      // it is still the current one (FAC-438).
+      spaceVersion: 0,
+
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
       // should be treated as referring to this gadget ID.

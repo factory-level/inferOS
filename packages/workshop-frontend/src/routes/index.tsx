@@ -1,5 +1,5 @@
 import { classifyRpcError, logRpcFailure, rpcFailureDescription } from "../rpcErrors";
-import { useActiveSpace } from '../features/navigation/useActiveSpace';
+import { useCreationSpace } from '../features/navigation/useActiveSpace';
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useKumoToastManager } from "@cloudflare/kumo";
@@ -108,17 +108,15 @@ export function HomePageContent({ prompt }: HomeSearch) {
 
   // Pre-create a provisional gadget as soon as the user starts interacting, so that navigation
   // after submit is instant. Same pattern as before — disposed on unmount if never consumed.
-  const provisionalOverseerRef = useRef<{ stub: RpcStub<Overseer> } | null>(null);
-
-  // A new workspace goes in the Space the person has active in InferLab; the server checks their
-  // grant there. With no active Space it is in none.
-  const activeSpaceId = useActiveSpace().space?.spaceId;
+  // It is made in no Space: the Space is the one active when the workspace is submitted, and is set
+  // then (the server checks the person's grant), so a switch while typing is honoured.
+  const provisionalOverseerRef = useRef<{ stub: RpcStub<Overseer>; spaceId: string | null } | null>(null);
+  const creationSpace = useCreationSpace();
   const ensureProvisionalGadget = useCallback(() => {
     if (!provisionalOverseerRef.current) {
-      const overseer = authenticatedApi.newWorkspace(activeSpaceId ? { spaceId: activeSpaceId } : undefined);
-      provisionalOverseerRef.current = { stub: overseer };
+      provisionalOverseerRef.current = { stub: authenticatedApi.newWorkspace(), spaceId: null };
     }
-  }, [authenticatedApi, activeSpaceId]);
+  }, [authenticatedApi]);
 
   useEffect(() => {
     return () => {
@@ -136,8 +134,14 @@ export function HomePageContent({ prompt }: HomeSearch) {
       formats?: MessageFormatRef[],
     ) => {
       try {
+        const spaceId = await creationSpace();
         ensureProvisionalGadget();
-        const overseer = provisionalOverseerRef.current!.stub;
+        const provisional = provisionalOverseerRef.current!;
+        const overseer = provisional.stub;
+        if (provisional.spaceId !== spaceId) {
+          await overseer.setSpace(spaceId);
+          provisional.spaceId = spaceId;
+        }
         // Pipeline both independent calls in one batch, but settle both before releasing the stub.
         const [chat, {id}] = await Promise.all([
           overseer.newChat(message, modelId, capsules, attachments, formats),
@@ -165,7 +169,7 @@ export function HomePageContent({ prompt }: HomeSearch) {
         throw err;
       }
     },
-    [ensureProvisionalGadget, navigate, toasts],
+    [creationSpace, ensureProvisionalGadget, navigate, toasts],
   );
 
   const getOverseer = useCallback((): RpcStub<Overseer> => {

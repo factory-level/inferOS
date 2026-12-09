@@ -71,7 +71,9 @@ import { visibleName } from "./label";
 
 import { INFERCRM_RESOURCE, INFERLAB_MCP_RESOURCE, inferlabMcpEndpoint, parseInferlabMcpResource } from "./mcp-resource";
 import { type InferlabMcpProps, shareableToolsOf } from "./mcp";
-import { isValidToolName } from "@gadgets/mcp-shared/client";
+import { isValidToolName } from "@gadgets/mcp-shared/client";import { NO_SPACE_CONNECTION } from "./space-access";
+
+
 export { InferlabMcpGatekeeper } from "./mcp";
 export { OperationsAccount, SubjectIndex };
 export { ProjectEventDriver, ProjectEventHookController } from "./events";
@@ -1566,7 +1568,8 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
    */
   async holdsSpace(subject: GatekeeperSubject, spaceId: string): Promise<boolean> {
     const account = await this.#account(subject);
-    if (!account) return false;
+    // Said apart from "no grant", so the person knows to connect InferLab rather than ask for access.
+    if (!account) throw new Error(NO_SPACE_CONNECTION);
     const company = await account.company();
     return company.workspaces.some(space => space.id === spaceId.toLowerCase());
   }

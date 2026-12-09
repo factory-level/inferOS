@@ -1,5 +1,5 @@
 import {
-  legacy, navigationFor, readCompany, readIsCurrent, spaceHint,
+  legacy, navigationFor, readCompany, spaceHint, spaceVersion, versionIsCurrent,
   type CompanyContext, type CustomerSpaceNavigation, type SpaceSummary,
 } from './customerSpace'
 
@@ -12,28 +12,36 @@ export type ActiveSpaceView = {
   notice?: string
   /** This InferOps has no active Space (before FAC-439): no switcher, `?space=` for this page only. */
   legacy: boolean
+  /** The company's name, for the "<company> · <Space>" header. */
+  companyName?: string
   spaces: SpaceSummary[]
-  /** The Space shown: the active one, or in legacy mode the page's `?space=`. */
+  /** The Space shown: the active one, or in legacy mode this page's own `?space=`. */
   space?: SpaceSummary
   /** The Space shown is only this page's `?space=` (legacy mode). */
   forThisPage: boolean
   navigation?: CustomerSpaceNavigation
   switching: boolean
-  /** The hand-off this page carried, once it is adopted, so the page can drop it from its URL. */
-  handledHint?: string
+  /**
+   * The Space a new workspace is created in: the active Space InferOps holds, or null. Never a
+   * legacy page hint, which is shown but persists nothing. Undefined until it is known.
+   */
+  creationSpaceId?: string | null
+  /** Hand-offs InferOps accepted, by URL occurrence: the page drops each from its own URL. */
+  accepted: ReadonlyMap<string, string>
 }
 
 type State = {
   company?: CompanyContext
-  /** The active Space shown, and when InferOps says it last changed. */
+  /** The active Space shown, and the version of the choice it came from. */
   activeSpaceId: string | null
-  shownAt: string | null
+  shownVersion: string | null
   error?: string
   notice?: string
-  switching: boolean
+  /** The sequence number of the switch whose answer is awaited, if any. */
+  switching?: number
+  /** Legacy mode only: the current URL's own `?space=`. */
   pageHint?: string
-  pendingHint?: string
-  handledHint?: string
+  accepted: ReadonlyMap<string, string>
 }
 
 const PUT_REFUSALS: Record<string, string> = {
@@ -50,16 +58,19 @@ const refusal = async (response: Response): Promise<string> => {
 /**
  * The active Space for one person on one InferLab origin. Reads `/auth/company` on load, focus and
  * visibility, never writing on them; writes `PUT /auth/active-space` only for a hand-off or a
- * switch, and shows a Space only once InferOps has accepted it. Each request is numbered: a read
- * sent before the last accepted switch, or answering an older change, is dropped.
+ * switch, and shows a Space only once InferOps has accepted it. Every answer, read or write, is
+ * ordered by the choice's version: one older than what is shown is dropped. Only the latest switch
+ * started may set the busy state or a notice.
  */
 export class ActiveSpaceStore {
-  #state: State = { activeSpaceId: null, shownAt: null, switching: false }
+  #state: State = { activeSpaceId: null, shownVersion: null, accepted: new Map() }
   #view: ActiveSpaceView
   #listeners = new Set<() => void>()
   #sequence = 0
-  #lastSwitch = 0
-  #handled = new Set<string>()
+  #reading?: Promise<void>
+  /** URL occurrences whose hand-off was taken, so each is PUT once, whatever Space it names. */
+  #offered = new Set<string>()
+  #pending: { occurrence: string; spaceId: string }[] = []
   #abort?: AbortController
 
   constructor(private origin: string, private userId: string, private fetcher: typeof fetch = (...args) => fetch(...args)) {
@@ -77,21 +88,27 @@ export class ActiveSpaceStore {
     }
   }
 
-  /** Reads the active Space from InferOps. */
-  async read(): Promise<void> {
-    const sequence = ++this.#sequence
+  /** Reads the active Space from InferOps. Concurrent calls share one request. */
+  read(): Promise<void> {
+    return this.#reading ??= this.#read().finally(() => { this.#reading = undefined })
+  }
+
+  async #read(): Promise<void> {
     try {
       const response = await this.fetcher(new URL('/auth/company', this.origin), {
         credentials: 'include', cache: 'no-store', signal: this.#abort?.signal,
       })
       if (!response.ok) throw new Error('Could not verify your Space. Return to inferlab to sign in.')
       const company = readCompany(await response.json(), this.userId)
-      if (sequence < this.#lastSwitch) return
-      if (!legacy(company) && this.#state.company && !legacy(this.#state.company)
-          && !readIsCurrent(this.#state.shownAt, company.activeSpaceUpdatedAt)) return
-      this.#set({ company, error: undefined,
-        activeSpaceId: company.activeSpaceId ?? null, shownAt: company.activeSpaceUpdatedAt })
-      await this.#takeHint()
+      if (!legacy(company) && !versionIsCurrent(this.#state.shownVersion, company.activeSpaceVersion)) {
+        // An older choice than the one shown: keep showing that one, with this read's Space list.
+        this.#set({ company: { ...company, activeSpaceId: this.#state.activeSpaceId,
+          activeSpaceVersion: this.#state.shownVersion }, error: undefined })
+      } else {
+        this.#set({ company, error: undefined,
+          activeSpaceId: company.activeSpaceId ?? null, shownVersion: company.activeSpaceVersion })
+      }
+      this.#takeHandoffs()
     } catch (error) {
       if (this.#abort?.signal.aborted) return
       this.#set({ error: error instanceof Error ? error.message : 'Could not verify your Space.' })
@@ -99,19 +116,23 @@ export class ActiveSpaceStore {
   }
 
   /**
-   * Offers this page's `?space=` hand-off, handled once per hint: in legacy mode it is shown for
-   * this page only; otherwise it becomes the active Space only if InferOps accepts it.
+   * Offers the `?space=` hand-off of URL occurrence `occurrence` (one visit to one history entry),
+   * once. In legacy mode it is shown for this page only; otherwise it is PUT, even when it names
+   * the Space already shown, and becomes the active Space only if InferOps accepts it.
    */
-  offer(search: string): void {
+  offer(search: string, occurrence: string): void {
     const hint = spaceHint(search)
+    const pageHint = hint && 'spaceId' in hint ? hint.spaceId : undefined
+    if (pageHint !== this.#state.pageHint) this.#set({ pageHint })
     if (hint === null) return
     if ('error' in hint) {
       if (this.#state.notice !== hint.error) this.#set({ notice: hint.error })
       return
     }
-    if (this.#handled.has(hint.spaceId) || this.#state.pendingHint === hint.spaceId) return
-    this.#set({ pendingHint: hint.spaceId })
-    if (this.#state.company) void this.#takeHint()
+    if (this.#offered.has(occurrence)) return
+    this.#offered.add(occurrence)
+    this.#pending.push({ occurrence, spaceId: hint.spaceId })
+    if (this.#state.company) this.#takeHandoffs()
   }
 
   /** Makes `spaceId` the person's active Space in InferOps, and shows it once InferOps accepts. */
@@ -120,40 +141,52 @@ export class ActiveSpaceStore {
       throw new Error('This inferlab version has no active Space to switch.')
     }
     const sequence = ++this.#sequence
-    this.#set({ switching: true, notice: undefined })
+    const latest = () => this.#state.switching === sequence
+    this.#set({ switching: sequence, notice: undefined })
     try {
       const response = await this.fetcher(new URL('/auth/active-space', this.origin), {
         method: 'PUT', credentials: 'include', cache: 'no-store',
         headers: { 'content-type': 'application/json' }, body: JSON.stringify({ spaceId }),
       })
       if (!response.ok) {
-        this.#set({ switching: false, notice: await refusal(response) })
+        const notice = await refusal(response)
+        if (latest()) this.#set({ switching: undefined, notice })
         return false
       }
-      const body = await response.json() as { activeSpaceId?: unknown; activeSpaceUpdatedAt?: unknown }
+      const body = await response.json() as { activeSpaceId?: unknown; activeSpaceVersion?: unknown }
       if (typeof body.activeSpaceId !== 'string') throw new Error('inferlab answered without a Space.')
-      this.#lastSwitch = Math.max(this.#lastSwitch, sequence)
-      this.#set({ switching: false, activeSpaceId: body.activeSpaceId,
-        shownAt: typeof body.activeSpaceUpdatedAt === 'string' ? body.activeSpaceUpdatedAt : null })
+      const version = spaceVersion(body.activeSpaceVersion)
+      // Shown only if no newer choice is: an older answer landing last never replaces a newer one.
+      const patch: Partial<State> = versionIsCurrent(this.#state.shownVersion, version)
+        ? { activeSpaceId: body.activeSpaceId, shownVersion: version } : {}
+      this.#set(latest() ? { ...patch, switching: undefined } : patch)
       return true
     } catch (error) {
-      this.#set({ switching: false, notice: error instanceof Error ? error.message : 'Could not switch Space.' })
+      if (latest()) {
+        this.#set({ switching: undefined, notice: error instanceof Error ? error.message : 'Could not switch Space.' })
+      }
       return false
     }
   }
 
-  async #takeHint(): Promise<void> {
-    const spaceId = this.#state.pendingHint
+  /** Forgets an accepted hand-off once the page has dropped it from its URL. */
+  acknowledge(occurrence: string): void {
+    if (!this.#state.accepted.has(occurrence)) return
+    const accepted = new Map(this.#state.accepted)
+    accepted.delete(occurrence)
+    this.#set({ accepted })
+  }
+
+  #takeHandoffs(): void {
     const company = this.#state.company
-    if (!spaceId || !company) return
-    this.#handled.add(spaceId)
-    this.#set({ pendingHint: undefined })
-    if (legacy(company)) {
-      this.#set({ pageHint: spaceId })
-      return
-    }
-    if (spaceId === this.#state.activeSpaceId || await this.switchTo(spaceId)) {
-      this.#set({ handledHint: spaceId })
+    if (!company) return
+    const pending = this.#pending.splice(0)
+    // Legacy mode persists nothing: the hint is only shown, while the page's URL carries it.
+    if (legacy(company)) return
+    for (const { occurrence, spaceId } of pending) {
+      void this.switchTo(spaceId).then(ok => {
+        if (ok) this.#set({ accepted: new Map(this.#state.accepted).set(occurrence, spaceId) })
+      })
     }
   }
 
@@ -180,16 +213,15 @@ export class ActiveSpaceStore {
   }
 
   #render(): ActiveSpaceView {
-    const { company, error, notice, switching, handledHint } = this.#state
+    const { company, error, notice, accepted } = this.#state
+    const switching = this.#state.switching !== undefined
     if (!company) {
       return { status: error ? 'error' : 'loading', error, notice, legacy: false, spaces: [],
-        forThisPage: false, switching }
+        forThisPage: false, switching, accepted }
     }
     const isLegacy = legacy(company)
-    // Legacy mode shows the page's own hint, or the only Space; it never picks among several.
-    const shownId = isLegacy
-      ? this.#state.pageHint ?? (company.spaces.length === 1 ? company.spaces[0]!.spaceId : null)
-      : this.#state.activeSpaceId
+    // Legacy mode shows only the page's own hint: it never picks a Space for the person.
+    const shownId = isLegacy ? this.#state.pageHint ?? null : this.#state.activeSpaceId
     let navigation: CustomerSpaceNavigation | undefined
     let shownError = error
     if (shownId) {
@@ -199,10 +231,11 @@ export class ActiveSpaceStore {
     }
     return {
       status: shownError && !navigation ? 'error' : 'ready',
-      error: shownError, notice, legacy: isLegacy, spaces: company.spaces,
+      error: shownError, notice, legacy: isLegacy, companyName: company.companyName, spaces: company.spaces,
       space: navigation && { spaceId: navigation.spaceId, spaceName: navigation.spaceName },
-      forThisPage: isLegacy && navigation !== undefined && this.#state.pageHint === navigation.spaceId,
-      navigation, switching, handledHint,
+      forThisPage: isLegacy && navigation !== undefined,
+      navigation, switching, accepted,
+      creationSpaceId: isLegacy ? null : navigation?.spaceId ?? null,
     }
   }
 }

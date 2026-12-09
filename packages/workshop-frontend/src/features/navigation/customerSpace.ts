@@ -15,14 +15,19 @@ export type CustomerSpaceNavigation = {
 
 /** `GET /auth/company`, as inferOS uses it. */
 export type CompanyContext = {
+  /** The company's name, shown before the Space ("<company> · <Space>"). */
+  companyName?: string
   spaces: SpaceSummary[]
   /**
    * The person's active Space; null when none is chosen. Undefined when this InferOps predates the
    * active Space (FAC-439): inferOS then works in legacy mode (see `legacy`).
    */
   activeSpaceId: string | null | undefined
-  /** When the active Space last changed (ISO time), for ordering reads; null when never. */
-  activeSpaceUpdatedAt: string | null
+  /**
+   * The active Space choice's version (a decimal bigint), null when the person never chose. Reads
+   * and switch answers are ordered by it (space-contract.md rev 3).
+   */
+  activeSpaceVersion: string | null
   pod: Record<string, unknown> | undefined
 }
 
@@ -56,11 +61,11 @@ export const readCompany = (value: unknown, nativeUserId: string): CompanyContex
     typeof space?.spaceId === 'string' && typeof space.spaceName === 'string'
       ? [{ spaceId: space.spaceId, spaceName: space.spaceName }] : [])
   const active = context.activeSpaceId
-  const updatedAt = context.activeSpaceUpdatedAt
   return {
+    ...(typeof context.name === 'string' && context.name ? { companyName: context.name } : {}),
     spaces,
     activeSpaceId: !('activeSpaceId' in context) ? undefined : typeof active === 'string' ? active : null,
-    activeSpaceUpdatedAt: typeof updatedAt === 'string' ? updatedAt : null,
+    activeSpaceVersion: spaceVersion(context.activeSpaceVersion),
     pod: record(context.pod),
   }
 }
@@ -88,32 +93,43 @@ export const withoutSpaceHint = (search: string): string => {
   return rest ? `?${rest}` : ''
 }
 
+/** `value` as a Space choice version (a decimal bigint string), or null. */
+export const spaceVersion = (value: unknown): string | null =>
+  typeof value === 'string' && /^\d+$/.test(value) ? value : null
+
 /**
- * Where the apps are for Space `spaceId`: InferLab's link carries `?space=`; Work and CRM use the
- * instance mapped for that Space, never a generic one in its place. Throws when the person can't
- * open that Space.
+ * Whether an answer with version `next` may replace what is shown, at version `shown`: an older one
+ * may not. An equal one is the same choice read again, and is taken (its Space list may be newer).
+ */
+export const versionIsCurrent = (shown: string | null, next: string | null): boolean =>
+  shown === null || (next !== null && BigInt(next) >= BigInt(shown))
+
+/** `url` with exactly one canonical `?space=spaceId`, and no stale `?workspace=` alias. */
+const withSpace = (url: string, spaceId: string): string => {
+  const link = new URL(url)
+  link.searchParams.delete('workspace')
+  link.searchParams.set('space', spaceId)
+  return link.href
+}
+
+/**
+ * Where the apps are for Space `spaceId`. Each link carries one canonical `?space=` and no stale
+ * `?workspace=`; Work and CRM use the instance mapped for that Space, never a generic one in its
+ * place. Throws when the person can't open that Space.
  */
 export const navigationFor = (company: CompanyContext, spaceId: string): CustomerSpaceNavigation => {
   const space = company.spaces.find(candidate => candidate.spaceId === spaceId)
   if (!space) throw new Error('This Space is not available to your account.')
   const lab = safeUrl(company.pod?.inferlab)
   if (!lab) throw new Error('The inferlab destination is unavailable.')
-  const inferlab = new URL(lab)
-  inferlab.searchParams.set('space', spaceId)
   const destination = (name: 'work' | 'crm') => {
     const mapping = company.pod?.[`${name}BySpace`]
-    return safeUrl(mapping === undefined ? company.pod?.[name] : record(mapping)?.[spaceId])
+    const url = safeUrl(mapping === undefined ? company.pod?.[name] : record(mapping)?.[spaceId])
+    return url && withSpace(url, spaceId)
   }
-  return { spaceId, spaceName: space.spaceName, inferlab: inferlab.href,
+  return { spaceId, spaceName: space.spaceName, inferlab: withSpace(lab, spaceId),
     work: destination('work'), crm: destination('crm') }
 }
-
-/**
- * Whether a read answering `readAt` may replace what is shown, last changed at `shownAt`: not
- * when it is older. Orders reads across tabs and apps, since InferOps stamps each change.
- */
-export const readIsCurrent = (shownAt: string | null, readAt: string | null): boolean =>
-  shownAt === null || (readAt !== null && Date.parse(readAt) >= Date.parse(shownAt))
 
 export type WorkspaceGroup<T> = {
   key: string
@@ -153,3 +169,11 @@ export const groupWorkspaces = <T extends { spaceId?: string | null }>(
   }
   return groups
 }
+
+/**
+ * Whether a workspace row offers "Move to Space…": only to its owner, and whenever there is
+ * somewhere to go. Taking it out of a Space needs no grant, so a linked workspace offers it even
+ * when its owner can open no Space now.
+ */
+export const offersSpaceMove = (isOwner: boolean, spaces: readonly SpaceSummary[], spaceId?: string | null): boolean =>
+  isOwner && (spaces.length > 0 || Boolean(spaceId))

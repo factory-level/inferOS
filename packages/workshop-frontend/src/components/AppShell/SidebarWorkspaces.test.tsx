@@ -27,11 +27,12 @@ vi.mock('@cloudflare/kumo', async (original) => ({
   ...await original<typeof import('@cloudflare/kumo')>(), useKumoToastManager: () => toasts,
 }))
 vi.mock('../../AuthContext', () => ({ useAuthenticatedApi: () => ({ authenticatedApi: api }) }))
+const active = vi.hoisted(() => ({ spaces: [] as { spaceId: string; spaceName: string }[], spaceId: undefined as string | undefined }))
 vi.mock('../../features/navigation/useActiveSpace', () => ({
   useActiveSpace: () => ({
-    status: 'ready', legacy: false, forThisPage: false, switching: false,
-    spaces: [{ spaceId: ELECTRICAL, spaceName: 'Electrical' }, { spaceId: DRONE, spaceName: 'Drone' }],
-    space: { spaceId: DRONE, spaceName: 'Drone' },
+    status: 'ready', legacy: false, forThisPage: false, switching: false, store: {},
+    spaces: active.spaces,
+    space: active.spaces.find(space => space.spaceId === active.spaceId),
   }),
 }))
 vi.mock('../../features/notifications/UnreadStateBridge', () => ({ useUnreadState: () => null }))
@@ -52,6 +53,8 @@ describe('Sidebar workspaces by InferLab Space', () => {
   let container: HTMLDivElement | undefined
 
   beforeEach(async () => {
+    active.spaces = [{ spaceId: ELECTRICAL, spaceName: 'Electrical' }, { spaceId: DRONE, spaceName: 'Drone' }]
+    active.spaceId = DRONE
     setSpace.mockReset()
     toasts.add.mockReset()
     container = document.createElement('div')
@@ -95,5 +98,15 @@ describe('Sidebar workspaces by InferLab Space', () => {
       title: 'Could not move the workspace', description: "You don't have access to that InferLab Space.", variant: 'error',
     }))
     expect(rowsUnder('Not in a Space')).toEqual(['Loose'])
+  })
+
+  // FAC-438 round 2: someone who can open no Space still sees their list grouped.
+  it('still groups when the person can open no Space', async () => {
+    active.spaces = []
+    active.spaceId = undefined
+    await act(async () => root!.render(
+      <SidebarWorkspacesProvider><SidebarWorkspacesLists /><Probe /></SidebarWorkspacesProvider>))
+    expect(sections()).toEqual(['Favorites', 'Not in a Space', "Spaces you can't open"])
+    expect(rowsUnder("Spaces you can't open")).toEqual(['Panels', 'Survey'])
   })
 })

@@ -327,6 +327,8 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   // hands it an initiator whose firings reach `startHook()` here, delivering to a RecordingHook.
 
   #hook: HookState = { arrived: [], received: [], observations: [], refuse: false, failures: 0, slowMs: 0 };
+  /** The test workspace's InferLab Space link, as the Workshop reports it at each firing (FAC-438). */
+  #workspaceSpace: string | null = null;
 
   /** Subscribe through `key`'s session, with its facet's ctx.restore() routed back here. */
   async subscribe(key: string, types?: string[]): Promise<{ description?: HookDescription; error?: string }> {
@@ -346,6 +348,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   async enableHook(spaceId: string | null): Promise<string | null> {
     const initiator = (this.ctx.exports as unknown as HookExports).TestHookInitiator({ props: { hooks: this.ctx.id.toString() } });
+    this.#workspaceSpace = spaceId;
     try {
       await this.#controller().enable(initiator as never, { workspaceId: "test-workspace", spaceId });
       return null;
@@ -365,7 +368,13 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       this.#hook.failures--;
       throw new Error("The test Workshop failed to start the firing.");
     }
-    return { callback: new RecordingHook(this.#hook), approvalQueue: new RpcStub(new FiringQueue(this.#hook)) };
+    return { callback: new RecordingHook(this.#hook), approvalQueue: new RpcStub(new FiringQueue(this.#hook)),
+      spaceId: this.#workspaceSpace };
+  }
+
+  /** The test workspace's link changes, as an owner's move would (FAC-438). */
+  moveWorkspace(spaceId: string | null): void {
+    this.#workspaceSpace = spaceId;
   }
 
   /** What a delivery stub the facet minted reaches: the facet's own `[restore]()` target. */
