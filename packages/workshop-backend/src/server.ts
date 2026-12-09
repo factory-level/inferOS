@@ -4,6 +4,8 @@ import type { JWTPayload } from "jose";
 import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, AUTH_ERROR_CODES, createAuthError, CONNECTION_KEY_ERROR_CODES, CONNECTION_KEY_ERROR_MESSAGES, createConnectionKeyError, type ConnectionKeyErrorCode, type GadgetConnection, SIGN_OUT_ERROR_CODES, SIGN_OUT_ERROR_MESSAGES, createSignOutError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia } from '@gadgets/workshop-shared/api';
 import type { UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
 import type { AttentionItem, AttentionPersonalState, UnreadStateScope } from "@gadgets/workshop-shared/api";
+import type { NewWorkspaceOptions } from "@gadgets/workshop-shared/api";
+import { creationSpace, spaceAuthorityFrom } from "./workspace-space";
 import { backendVersion, getServerConfig } from "./deployment-config.js";
 import {
   isDeploymentAdmin, isPasswordAuthEnabled, getAuthGatekeeperAllowlist, getAuthGatekeeperIssuer,
@@ -487,9 +489,19 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return this.#openWorkspaceInternal(id, shareKey, configureObservers);
   }
 
-  async newWorkspace(): Promise<RpcStub<Overseer>> {
+  // The Space a new workspace is created in: canonical, and only after the creator's live grant
+  // there is checked. Null when none was asked for.
+  #creationSpace(options?: NewWorkspaceOptions): Promise<string | null> {
+    return creationSpace(spaceAuthorityFrom(this.env), this.#userId.name!, options);
+  }
+
+  async newWorkspace(options?: NewWorkspaceOptions): Promise<RpcStub<Overseer>> {
+    let spaceId = await this.#creationSpace(options);
     let id = this.overseers.newUniqueId().toString();
-    await this.#user.newWorkspace(id, "Untitled Workspace");
+    if (spaceId !== null) {
+      await this.overseers.get(this.overseers.idFromString(id)).adoptCreationSpace(spaceId);
+    }
+    await this.#user.newWorkspace(id, "Untitled Workspace", spaceId);
     recordAnalytics(this.ctx, this.env, {
       event_name: "gadget_created",
       user_id: this.#userId.toString(),
@@ -652,15 +664,21 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
 
   async newWorkspaceFromBlueprint(
     blueprintId: string,
-    bindings: Record<string, BlueprintBindingAssignment>
+    bindings: Record<string, BlueprintBindingAssignment>,
+    options?: NewWorkspaceOptions,
   ): Promise<RpcStub<Overseer>> {
     // 1. Read blueprint from KV.
     let kvRecord = await readBlueprintKvRecord(this.env, blueprintId);
     if (!kvRecord) throw new Error("Blueprint not found.");
+    let spaceId = await this.#creationSpace(options);
 
-    // 2. Create new Overseer DO (same as newWorkspace()).
+    // 2. Create new Overseer DO (same as newWorkspace()). Its Space is set before its bindings, so
+    //    a Space-scoped hook among them enables against it.
     let id = this.overseers.newUniqueId().toString();
-    await this.#user.newWorkspace(id, kvRecord.metadata.title);
+    if (spaceId !== null) {
+      await this.overseers.get(this.overseers.idFromString(id)).adoptCreationSpace(spaceId);
+    }
+    await this.#user.newWorkspace(id, kvRecord.metadata.title, spaceId);
     let overseerResult = await this.#openWorkspaceInternal(id);
 
     // 3. Initialize from the blueprint's code. The Overseer reads it for itself, as the version

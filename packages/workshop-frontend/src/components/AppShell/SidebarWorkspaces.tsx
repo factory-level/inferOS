@@ -29,6 +29,8 @@ import { useAuthenticatedApi } from '../../AuthContext'
 import ShareModal from '../../ShareModal'
 import DeleteConfirmationDialog from '../DeleteConfirmationDialog'
 import SidebarGadgetRow from './SidebarGadgetRow'
+import { useActiveSpace } from '../../features/navigation/useActiveSpace'
+import { groupWorkspaces, type SpaceSummary, type WorkspaceGroup } from '../../features/navigation/customerSpace'
 
 // Cap on items shown in the Recent list before the user clicks through to /workspaces.
 const RECENT_INITIAL_LIMIT = 6
@@ -47,17 +49,23 @@ type WorkspacesContextValue = {
   gadgetsLoading: boolean
   favorites: WorkspaceMetadataWithTimestamps[]
   recent: WorkspaceMetadataWithTimestamps[]
+  /** `recent` grouped by InferLab Space (active first); null when there are no Spaces to group by. */
+  recentBySpace: WorkspaceGroup<WorkspaceMetadataWithTimestamps>[] | null
+  /** The Spaces a workspace can be moved to; empty without InferLab. */
+  spaces: SpaceSummary[]
 
   onTogglePin: (g: WorkspaceMetadataWithTimestamps) => void
   onRename: (g: WorkspaceMetadataWithTimestamps, newTitle: string) => void
   onShare: (g: WorkspaceMetadataWithTimestamps) => void
   onNotificationMuteChange: (g: WorkspaceMetadataWithTimestamps, mute: NotificationMute | undefined) => void
   onDelete: (g: WorkspaceMetadataWithTimestamps) => void
+  onMoveSpace: (g: WorkspaceMetadataWithTimestamps, spaceId: string | null) => void
 }
 
 const WorkspacesContext = createContext<WorkspacesContextValue | null>(null)
 
-function useWorkspacesContext(): WorkspacesContextValue {
+/** The sidebar's shared workspaces state; exported for tests. */
+export function useWorkspacesContext(): WorkspacesContextValue {
   const ctx = useContext(WorkspacesContext)
   if (!ctx) throw new Error('Sidebar workspaces components must be rendered inside SidebarWorkspacesProvider')
   return ctx
@@ -78,6 +86,7 @@ export function SidebarWorkspacesProvider({ children }: { children: ReactNode })
   const [gadgetsLoading, setGadgetsLoading] = useState(true)
 
   const [search, setSearch] = useState('')
+  const activeSpace = useActiveSpace()
 
   // Delete / share dialog state (workspaces).
   const [deleteTarget, setDeleteTarget] = useState<WorkspaceMetadataWithTimestamps | null>(null)
@@ -138,6 +147,24 @@ export function SidebarWorkspacesProvider({ children }: { children: ReactNode })
     rest.sort(byActive)
     return { favorites: favs, recent: rest }
   }, [gadgets, matchText])
+
+  // Grouping only orders the person's own list by each workspace's Space link; it grants nothing.
+  const recentBySpace = useMemo(() => activeSpace.spaces.length === 0 ? null
+    : groupWorkspaces(recent, activeSpace.spaces, activeSpace.legacy ? null : activeSpace.space?.spaceId ?? null),
+  [recent, activeSpace.spaces, activeSpace.legacy, activeSpace.space?.spaceId])
+
+  const onMoveSpace = useCallback(async (g: WorkspaceMetadataWithTimestamps, spaceId: string | null) => {
+    const overseer = authenticatedApi.openWorkspace(g.id)
+    try {
+      await overseer.setSpace(spaceId)
+      setGadgets((prev) => prev.map((x) => (x.id === g.id ? { ...x, spaceId } : x)))
+    } catch (err) {
+      logRpcFailure('Failed to move workspace to a Space:', err)
+      toasts.add({ title: 'Could not move the workspace', description: err instanceof Error ? err.message : undefined, variant: 'error' })
+    } finally {
+      overseer[Symbol.dispose]()
+    }
+  }, [authenticatedApi, toasts])
 
   // --- Workspace actions ---------------------------------------------------
 
@@ -220,11 +247,14 @@ export function SidebarWorkspacesProvider({ children }: { children: ReactNode })
     gadgetsLoading,
     favorites,
     recent,
+    recentBySpace,
+    spaces: activeSpace.legacy ? [] : activeSpace.spaces,
     onTogglePin,
     onRename,
     onShare,
     onNotificationMuteChange,
     onDelete: setDeleteTarget,
+    onMoveSpace,
   }
 
   return (
@@ -301,16 +331,21 @@ export function SidebarWorkspacesLists({ collapsed = false }: { collapsed?: bool
     search,
     favorites,
     recent,
+    recentBySpace,
+    spaces,
     gadgetsLoading,
     onTogglePin,
     onRename,
     onShare,
     onNotificationMuteChange,
     onDelete,
+    onMoveSpace,
   } = useWorkspacesContext()
+  const rowActions = { onTogglePin, onRename, onShare, onNotificationMuteChange, onDelete, onMoveSpace, spaces }
 
   const [favOpen, setFavOpen] = useState(true)
   const [recentOpen, setRecentOpen] = useState(true)
+  const [closedGroups, setClosedGroups] = useState<ReadonlySet<string>>(new Set())
 
   if (collapsed) {
     const compact = [...favorites, ...recent].slice(0, 8)
@@ -321,11 +356,7 @@ export function SidebarWorkspacesLists({ collapsed = false }: { collapsed?: bool
             key={g.id}
             gadget={g}
             collapsed
-            onTogglePin={onTogglePin}
-            onRename={onRename}
-            onShare={onShare}
-            onNotificationMuteChange={onNotificationMuteChange}
-            onDelete={onDelete}
+            {...rowActions}
           />
         ))}
       </div>
@@ -355,19 +386,42 @@ export function SidebarWorkspacesLists({ collapsed = false }: { collapsed?: bool
               <SidebarGadgetRow
                 key={g.id}
                 gadget={g}
-                onTogglePin={onTogglePin}
-                onRename={onRename}
-                onShare={onShare}
-                onNotificationMuteChange={onNotificationMuteChange}
-                onDelete={onDelete}
+                {...rowActions}
               />
             ))}
           </div>
         )}
       </SidebarSection>
 
+      {/* With InferLab Spaces, recent workspaces are grouped by Space, the active one first. */}
+      {!gadgetsLoading && recentBySpace?.map((group) => (
+        <SidebarSection
+          key={group.key}
+          label={group.kind === 'active' ? `${group.label} · active Space` : group.label}
+          count={group.items.length}
+          open={!closedGroups.has(group.key)}
+          onToggle={() => setClosedGroups((closed) => {
+            const next = new Set(closed)
+            if (!next.delete(group.key)) next.add(group.key)
+            return next
+          })}
+        >
+          {group.items.length === 0 ? (
+            <p className="px-2.5 py-1.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-inactive">
+              {search ? 'No matches.' : 'No workspaces in this Space yet.'}
+            </p>
+          ) : (
+            <div className="flex flex-col">
+              {group.items.slice(0, RECENT_INITIAL_LIMIT).map((g) => (
+                <SidebarGadgetRow key={g.id} gadget={g} {...rowActions} />
+              ))}
+            </div>
+          )}
+        </SidebarSection>
+      ))}
+
       {/* Recent workspaces — no count here; the "Show all (N)" link already carries it. */}
-      <SidebarSection
+      {(gadgetsLoading || !recentBySpace) && <SidebarSection
         label="Recent workspaces"
         open={recentOpen}
         onToggle={() => setRecentOpen((o) => !o)}
@@ -389,11 +443,7 @@ export function SidebarWorkspacesLists({ collapsed = false }: { collapsed?: bool
                 <SidebarGadgetRow
                   key={g.id}
                   gadget={g}
-                  onTogglePin={onTogglePin}
-                  onRename={onRename}
-                  onShare={onShare}
-                  onNotificationMuteChange={onNotificationMuteChange}
-                  onDelete={onDelete}
+                  {...rowActions}
                 />
               ))}
             </div>
@@ -406,7 +456,16 @@ export function SidebarWorkspacesLists({ collapsed = false }: { collapsed?: bool
             </Link>
           </>
         )}
-      </SidebarSection>
+      </SidebarSection>}
+      {!gadgetsLoading && recentBySpace && recent.length > 0 && (
+        <Link
+          to="/workspaces"
+          className="mx-2 mt-1 flex h-7 items-center gap-1 rounded-md px-2.5 text-[12px] font-medium tracking-[-0.2px] text-kumo-subtle transition-colors hover:bg-kumo-tint hover:text-kumo-default"
+        >
+          {`Show all (${recent.length})`}
+          <ArrowRight size={11} weight="bold" />
+        </Link>
+      )}
     </div>
   )
 }

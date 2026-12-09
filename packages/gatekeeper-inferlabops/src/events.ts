@@ -39,7 +39,7 @@ import { ISSUER_PATTERN, ISSUER_MAX_LENGTH, readConfig, readDestinationsState, r
 import type { SpaceHookType } from "./space-connection";
 import type { ProjectBusinessEventType, ProjectEventHook, ProjectEventType } from "./types";
 
-type EventLogFields = { vendorId: string; reason: string; destinationKey: string; eventId: string; duplicate: boolean };
+type EventLogFields = { vendorId: string; reason: string; destinationKey: string; eventId: string; duplicate: boolean; hookKey: string };
 const logger = createLogger<EventLogFields>({ component: "gatekeeper.inferlabops.events", vendorId: VENDOR_ID });
 
 /** The headers FAC-234 sends (inferops `domain/ts/dispatch/shared/signature.ts`). */
@@ -429,7 +429,9 @@ export type ProjectEventDelivery = HookDelivery<ProjectEventHookTarget, StoredEv
 
 /**
  * What the driver selects a hook's events by: its binding's own scope, captured when it subscribed;
- * and the connection it was bound through, whose disconnecting drops it.
+ * and the connection it was bound through, whose disconnecting drops it. `workspaceId` is the
+ * binding's InferLab Space, under the name stored registrations and the InferOps event contract
+ * still use (FAC-330).
  */
 export type EventRegistration = {
   accountId: string; tenantId: string; workspaceId: string; projectId: string;
@@ -441,13 +443,22 @@ export type EventRegistration = {
   scope?: "space";
   /** A Space Hook's connection, whose own token re-reads each delivery. */
   connectionId?: string;
+  /**
+   * The InferLab Space of the InferOS workspace the hook delivers into, when it was enabled
+   * (FAC-438). Events go only to hooks whose workspace is in the event's Space. Absent on hooks
+   * stored before this field existed, which therefore get no events until bound again.
+   */
+  linkedSpaceId?: string;
 };
 
 /** Everything a hook needs once enabled, captured when the facet binds it. */
 export type ProjectEventHookProps = EventRegistration & { key: string; delivery: RpcStub<ProjectEventDelivery> };
 
-/** Refused when a hook is subscribed where no destination delivers its workspace's events. */
-export const EVENTS_NOT_CONFIGURED = "This deployment receives no InferOps events for this workspace.";
+/** Refused when a hook is subscribed where no destination delivers its Space's events. */
+export const EVENTS_NOT_CONFIGURED = "This deployment receives no InferOps events for this Space.";
+/** Refused when a hook's InferOS workspace is not in the Space its binding watches. */
+export const WORKSPACE_NOT_IN_SPACE =
+  "This workspace is not in the InferLab Space this binding watches. Put the workspace in that Space first.";
 const DISCONNECTED = "This InferLab operations connection has been disconnected.";
 
 /** What each hook type is, in the words the approval prompt uses. */
@@ -478,10 +489,14 @@ export const eventHookDescription = (projectId: string,
 @validateRpc()
 export class ProjectEventHookController extends WorkerEntrypoint<Cloudflare.Env, ProjectEventHookProps>
     implements HookController<ProjectEventHookTarget> {
-  async enable(initiator: Fetcher<HookInitiator<ProjectEventHookTarget>>, _target: HookTargetMetadata): Promise<void> {
+  async enable(initiator: Fetcher<HookInitiator<ProjectEventHookTarget>>, target: HookTargetMetadata): Promise<void> {
     const { key, delivery, ...registration } = this.ctx.props;
-    if (!receivesEventsFor(this.env, registration.workspaceId)) throw new Error(EVENTS_NOT_CONFIGURED);
-    await eventDriver(this.ctx.exports).register(key, registration, {
+    const spaceId = registration.workspaceId;
+    if (!receivesEventsFor(this.env, spaceId)) throw new Error(EVENTS_NOT_CONFIGURED);
+    // Events for a Space reach only a workspace in that Space: the link the workspace holds, never
+    // which Space a person has active.
+    if (target.spaceId === null || target.spaceId !== spaceId) throw new Error(WORKSPACE_NOT_IN_SPACE);
+    await eventDriver(this.ctx.exports).register(key, { ...registration, linkedSpaceId: target.spaceId }, {
       // @ts-expect-error Worker RPC's mapped types can't relate a stub taking an ApprovalQueue to itself.
       delivery,
       initiator,
@@ -553,7 +568,14 @@ export class ProjectEventDriver extends DurableObject<Cloudflare.Env> {
     const queued = this.ctx.storage.transactionSync(() => {
       if (this.ctx.storage.kv.get(checkpoint) !== undefined) return null;
       this.ctx.storage.kv.put(checkpoint, now);
-      const watching = this.#hooks.entries().filter(([, registration]) => watches(registration, event));
+      const watching = this.#hooks.entries().filter(([key, registration]) => {
+        if (!watches(registration, event)) return false;
+        if (delivers(registration, event)) return true;
+        logger.warn("held an InferLab event from a hook whose workspace is not in its Space", {
+          event: "events.delivery.unlinked", hookKey: key, eventId: event.eventId,
+        });
+        return false;
+      });
       for (const [key] of watching) this.#hooks.enqueue(key, event.eventId, event, now);
       return watching.length;
     });
@@ -605,6 +627,15 @@ export function watches(registration: EventRegistration, event: StoredEvent): bo
   // A Space Hook: any business change of its Space and types, with or without a Project (D-13).
   if (registration.scope === "space") return isBusinessEvent(event);
   return !isBusinessEvent(event) || event.projectId === registration.projectId;
+}
+
+/**
+ * Whether a hook that watches `event` gets it: only when the InferOS workspace it delivers into was
+ * in the event's Space when the hook was enabled (FAC-438). A hook stored without that link gets
+ * nothing.
+ */
+export function delivers(registration: EventRegistration, event: StoredEvent): boolean {
+  return watches(registration, event) && registration.linkedSpaceId === event.workspaceId;
 }
 
 const SPACE_TYPE_WORDS: Record<SpaceHookType, string> = {

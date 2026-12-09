@@ -1,4 +1,5 @@
 import { classifyRpcError, logRpcFailure, rpcFailureDescription } from "../rpcErrors";
+import { useActiveSpace } from '../features/navigation/useActiveSpace';
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useKumoToastManager } from "@cloudflare/kumo";
@@ -109,12 +110,15 @@ export function HomePageContent({ prompt }: HomeSearch) {
   // after submit is instant. Same pattern as before — disposed on unmount if never consumed.
   const provisionalOverseerRef = useRef<{ stub: RpcStub<Overseer> } | null>(null);
 
+  // A new workspace goes in the Space the person has active in InferLab; the server checks their
+  // grant there. With no active Space it is in none.
+  const activeSpaceId = useActiveSpace().space?.spaceId;
   const ensureProvisionalGadget = useCallback(() => {
     if (!provisionalOverseerRef.current) {
-      const overseer = authenticatedApi.newWorkspace();
+      const overseer = authenticatedApi.newWorkspace(activeSpaceId ? { spaceId: activeSpaceId } : undefined);
       provisionalOverseerRef.current = { stub: overseer };
     }
-  }, [authenticatedApi]);
+  }, [authenticatedApi, activeSpaceId]);
 
   useEffect(() => {
     return () => {

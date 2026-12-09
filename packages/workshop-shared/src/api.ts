@@ -1193,9 +1193,12 @@ export interface AuthenticatedApi extends RpcTarget {
    * workspace's id with Overseer.getMetadata() before letting it go, and later opens the workspace
    * with openWorkspace().
    *
+   * `options.spaceId` puts the new workspace in that InferLab Space. The server checks the caller's
+   * live grant for it first and refuses the creation without one.
+   *
    * @reportsId workspace getMetadata().id
    */
-  newWorkspace(): Promise<RpcStub<Overseer>>;
+  newWorkspace(options?: NewWorkspaceOptions): Promise<RpcStub<Overseer>>;
 
   /**
    * List metadata about all the user's workspaces, which hold their gadgets. Used to display the
@@ -1424,7 +1427,8 @@ export interface AuthenticatedApi extends RpcTarget {
    */
   newWorkspaceFromBlueprint(
     blueprintId: string,
-    bindings: Record<string, BlueprintBindingAssignment>
+    bindings: Record<string, BlueprintBindingAssignment>,
+    options?: NewWorkspaceOptions,
   ): Promise<RpcStub<Overseer>>;
 
   /**
@@ -3169,6 +3173,13 @@ export type WorkspaceMetadata = {
    */
   defaultGadgetId?: WorkpieceId;
 
+  /**
+   * The InferLab Space this workspace belongs to, or null when it is in none. This is an InferLab
+   * Space id, never an InferOS workspace id. Absent on records from before the field existed, which
+   * means the same as null.
+   */
+  spaceId?: string | null;
+
   // TODO:
   // - created / modified / activity times
   // - icon? thumbnail?
@@ -3178,6 +3189,12 @@ export type WorkspaceMetadata = {
  * WorkspaceMetadata extended with timestamps. These are available when listing workspaces from the
  * user's collection (listWorkspaces()), but not from the Overseer (which doesn't track them).
  */
+/** Options for creating a workspace. */
+export type NewWorkspaceOptions = {
+  /** The InferLab Space to put the new workspace in. Absent means in no Space. */
+  spaceId?: string;
+};
+
 export type WorkspaceMetadataWithTimestamps = WorkspaceMetadata & {
   created: Date;
   lastActive: Date;
@@ -3603,6 +3620,14 @@ export interface Overseer extends RpcTarget {
 
   /** Rename the workspace: change its title. */
   setTitle(title: string): Promise<void>;
+
+  /**
+   * Put the workspace in InferLab Space `spaceId`, or take it out of any Space with null. Owner
+   * only. A Space needs the owner's live grant, checked with their own InferLab connection. Refused
+   * while the workspace holds an InferLab binding (`inferops://`), so nothing bound in one Space is
+   * carried into another: remove those bindings first.
+   */
+  setSpace(spaceId: string | null): Promise<void>;
 
   /**
    * Instruct the workspace to delete itself, removing it from the User's workspace list and

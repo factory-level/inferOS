@@ -305,7 +305,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   }
 
   /** The attention authority, as the Workshop's ATTENTION_AUTHORITY binding reaches it. */
-  async attention(method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested",
+  async attention(method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested" | "holdsSpace",
       ...args: unknown[]): Promise<unknown> {
     const authority = new InferLabAttentionAuthority(this.ctx as unknown as ExecutionContext, this.env);
     try {
@@ -344,10 +344,10 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     }
   }
 
-  async enableHook(): Promise<string | null> {
+  async enableHook(spaceId: string | null): Promise<string | null> {
     const initiator = (this.ctx.exports as unknown as HookExports).TestHookInitiator({ props: { hooks: this.ctx.id.toString() } });
     try {
-      await this.#controller().enable(initiator as never, { workspaceId: "test-workspace" });
+      await this.#controller().enable(initiator as never, { workspaceId: "test-workspace", spaceId });
       return null;
     } catch (error) {
       return (error as Error).message;

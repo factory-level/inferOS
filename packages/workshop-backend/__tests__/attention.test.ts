@@ -131,6 +131,7 @@ async function setup(authority: FakeAuthority) {
   await withImpl(workspace, async impl => {
     impl.storage.version.put(OVERSEER_STORAGE_VERSION);
     impl.storage.ownerId.put(owner.id.toString());
+    impl.storage.spaceId.put(INTENT.audience.workspaceId);
     impl.ownerId = owner.id.toString();
     impl.ownerProfileId = ownerName;
     for (let id of [100, 101]) {
@@ -210,6 +211,18 @@ describe("env.ATTENTION: no unrestricted notify(user, url)", () => {
     ]) {
       expect(await refusal(raise(fixture, authority, INTENT, caller)), JSON.stringify(caller))
         .toBe("Attention is only available to an accepted gadget's own code.");
+    }
+    expect(await stored(fixture.owner)).toEqual([]);
+  });
+
+  // FAC-438: attention for a Space comes only from a workspace in that Space.
+  it("refuses attention from a workspace in no Space, or in another Space", async () => {
+    let authority = new FakeAuthority();
+    let fixture = await setup(authority);
+    authority.events.set(INTENT.sourceEventId, eventOf(INTENT));
+    for (let spaceId of [null, "00000000-0000-4000-8000-000000000012"]) {
+      await withImpl(fixture.workspace, async impl => { impl.storage.spaceId.put(spaceId); });
+      await expect(raise(fixture, authority, INTENT)).rejects.toThrow(/not in that InferLab Space/);
     }
     expect(await stored(fixture.owner)).toEqual([]);
   });

@@ -1411,6 +1411,8 @@ type RequestedAttention = {
   target: { tenantId: string; kind: "project/gate-record"; id: string };
   createdAt: string;
 };
+/** The InferOS workspace raising attention (workshop-backend `AttentionWorkspace`). */
+type AttentionWorkspace = { workspaceId: string; spaceId: string | null; owner: GatekeeperSubject };
 type AttentionIntent = {
   target: AttentionTarget;
   audience: { kind: "permission-holders"; workspaceId: string; permission: string };
@@ -1543,14 +1545,30 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
   }
 
   @skipRpcValidation()
-  async approves(workspace: { workspaceId: string; owner: GatekeeperSubject }, intent: AttentionIntent): Promise<boolean> {
+  async approves(workspace: AttentionWorkspace, intent: AttentionIntent): Promise<boolean> {
     const config = configOrThrow(this.env);
     if (intent.target.tenantId.toLowerCase() !== config.tenantId) return false;
+    // `audience.workspaceId` is the audience's InferLab Space under its contract name (FAC-330).
+    const spaceId = intent.audience.workspaceId.toLowerCase();
+    // Only a workspace in that Space may raise attention for it (FAC-438).
+    if (workspace.spaceId !== spaceId) return false;
     const owner = await this.#account(workspace.owner);
     if (!owner) return false;
     const company = await owner.company();
-    if (!company.workspaces.some(w => w.id === intent.audience.workspaceId.toLowerCase())) return false;
-    return this.#sees(owner, intent.target, intent.audience.workspaceId.toLowerCase());
+    if (!company.workspaces.some(space => space.id === spaceId)) return false;
+    return this.#sees(owner, intent.target, spaceId);
+  }
+
+  /**
+   * Whether `subject` holds a live grant in InferLab Space `spaceId` now (FAC-438), read from
+   * InferLab with their own connection. False when they have none or no grant there; an InferLab
+   * failure throws. Decides whether they may put an InferOS workspace in that Space.
+   */
+  async holdsSpace(subject: GatekeeperSubject, spaceId: string): Promise<boolean> {
+    const account = await this.#account(subject);
+    if (!account) return false;
+    const company = await account.company();
+    return company.workspaces.some(space => space.id === spaceId.toLowerCase());
   }
 
   /**
@@ -1626,7 +1644,7 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
    * mismatch is false; an answer InferOps can't give throws.
    */
   @skipRpcValidation()
-  async verifyEvent(workspace: { workspaceId: string; owner: GatekeeperSubject }, intent: AttentionIntent): Promise<boolean> {
+  async verifyEvent(workspace: AttentionWorkspace, intent: AttentionIntent): Promise<boolean> {
     const config = configOrThrow(this.env);
     const target = intent.target;
     const types = Object.hasOwn(EVENT_TYPES_FOR_REASON, intent.reason) ? EVENT_TYPES_FOR_REASON[intent.reason]! : [];

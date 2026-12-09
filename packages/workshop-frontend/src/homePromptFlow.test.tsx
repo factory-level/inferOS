@@ -34,6 +34,7 @@ vi.mock("./AuthContext", () => ({
     authenticatedApi: testState.authenticatedApi,
     currentUser: testState.currentUser,
   }),
+  useOptionalAuthenticatedApi: () => null,
 }));
 
 vi.mock("./features/chat/composer/ChatComposer", () => ({

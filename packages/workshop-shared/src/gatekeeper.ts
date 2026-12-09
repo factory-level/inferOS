@@ -1952,6 +1952,12 @@ export type HookTargetMetadata = {
   workspaceId: string;
 
   /**
+   * The InferLab Space that workspace belongs to, or null when it is in none. A gatekeeper whose
+   * hook is scoped to a Space refuses to enable when this is not that Space.
+   */
+  spaceId: string | null;
+
+  /**
    * The specific gadget within that workspace, when the hook is pinned to one. Absent means the
    * workspace's current default gadget.
    */

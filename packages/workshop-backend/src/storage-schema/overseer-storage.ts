@@ -1418,6 +1418,11 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
       // The workspace title. (Each chat, gatekeeper, and gadget has its own title, elsewhere.)
       title: "Untitled Workspace",
 
+      // The InferLab Space this workspace belongs to, or null when it is in none. Set only by
+      // `setSpace` or at creation, each after a live grant check. A workspace stored before this
+      // field existed reads null: nothing is backfilled.
+      spaceId: <string | null>null,
+
       // If present, this gadget was migrated from version zero, when a workspace had only one
       // gadget. Many stored records that normally contain a `gadgetId` might be missing it; they
       // should be treated as referring to this gadget ID.

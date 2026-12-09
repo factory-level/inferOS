@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { BellSlash, DotsThree, Star, Trash, Pencil, UserPlus } from '@phosphor-icons/react'
+import { BellSlash, DotsThree, FolderSimple, Star, Trash, Pencil, UserPlus } from '@phosphor-icons/react'
 import { DropdownMenu } from '@cloudflare/kumo'
 import { MENU_CONTENT, MENU_ITEM, MENU_ITEM_DANGER, MENU_POSITIONER_STYLE } from '../menuStyles'
 import { useState, useEffect, useRef } from 'react'
@@ -9,6 +9,7 @@ import { describeMute } from '../../features/notifications/notificationMute'
 import { isImeComposing } from '../../keyboardEvent'
 import { useUnreadState } from '../../features/notifications/UnreadStateBridge'
 import { UnreadBadge } from '../../features/notifications/UnreadBadge'
+import type { SpaceSummary } from '../../features/navigation/customerSpace'
 
 function initials(title: string | undefined): string {
   const t = (title || 'Untitled').trim()
@@ -30,6 +31,8 @@ export default function SidebarGadgetRow({
   onShare,
   onNotificationMuteChange,
   onDelete,
+  spaces = [],
+  onMoveSpace,
 }: {
   gadget: WorkspaceMetadataWithTimestamps
   collapsed?: boolean
@@ -38,6 +41,9 @@ export default function SidebarGadgetRow({
   onShare: (g: WorkspaceMetadataWithTimestamps) => void
   onNotificationMuteChange: (g: WorkspaceMetadataWithTimestamps, mute: NotificationMute | undefined) => void
   onDelete: (g: WorkspaceMetadataWithTimestamps) => void
+  /** The InferLab Spaces the owner can move this workspace to; none hides the choice. */
+  spaces?: SpaceSummary[]
+  onMoveSpace?: (g: WorkspaceMetadataWithTimestamps, spaceId: string | null) => void
 }) {
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState(gadget.title || '')
@@ -148,6 +154,32 @@ export default function SidebarGadgetRow({
                   >
                     <UserPlus size={13} /> Invite to workspace
                   </DropdownMenu.Item>
+                )}
+                {/* Only the owner can move a workspace between Spaces; the server checks their grant. */}
+                {!gadget.owner && onMoveSpace && spaces.length > 0 && (
+                  <DropdownMenu.Sub>
+                    <DropdownMenu.SubTrigger className={MENU_ITEM}>
+                      <FolderSimple size={13} /> Move to Space…
+                    </DropdownMenu.SubTrigger>
+                    <DropdownMenu.SubContent className={MENU_CONTENT} style={MENU_POSITIONER_STYLE}>
+                      <DropdownMenu.RadioGroup value={gadget.spaceId ?? ''}
+                        onValueChange={(value: string) => {
+                          const spaceId = value === '' ? null : value
+                          if (spaceId !== (gadget.spaceId ?? null)) onMoveSpace(gadget, spaceId)
+                        }}>
+                        {spaces.map((space) => (
+                          <DropdownMenu.RadioItem key={space.spaceId} value={space.spaceId} closeOnClick className={MENU_ITEM}>
+                            {space.spaceName}
+                            <DropdownMenu.RadioItemIndicator />
+                          </DropdownMenu.RadioItem>
+                        ))}
+                        <DropdownMenu.RadioItem value="" closeOnClick className={MENU_ITEM}>
+                          Not in a Space
+                          <DropdownMenu.RadioItemIndicator />
+                        </DropdownMenu.RadioItem>
+                      </DropdownMenu.RadioGroup>
+                    </DropdownMenu.SubContent>
+                  </DropdownMenu.Sub>
                 )}
                 <WorkspaceNotificationsMenu
                   workspaceId={gadget.id}

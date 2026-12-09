@@ -16,7 +16,8 @@ import {
 import { apiRequest, exchangeCode, logout, refreshGrant } from "../src/inferops-api.js";
 import {
   BUSINESS_EVENT_KINDS, CONTRACT_PATTERNS, MAX_EVENT_BYTES, PROJECT_HOOK_TYPES, TOLERANCE_SECONDS, isCommittedEvent,
-  isCommittedEventV2, isCommittedEventV3, BUSINESS_EVENT_KINDS_V3, parseEnvelope,
+  isCommittedEventV2, isCommittedEventV3, BUSINESS_EVENT_KINDS_V3, parseEnvelope, WORKSPACE_NOT_IN_SPACE, delivers,
+  type EventRegistration, type StoredEvent,
 } from "../src/events.js";
 import committedEventSchema from "../../../scripts/inferlab-contracts/schemas/inferlab.committed-event.v1.schema.json";
 import committedEventFixtures from "../../../scripts/inferlab-contracts/fixtures/inferlab.committed-event.v1.json";
@@ -504,7 +505,7 @@ const hooks = () => env.TEST_HOOKS.getByName("hooks");
 type Outcome = { value?: any; error?: string };
 const call = (key: string, method: string, ...args: unknown[]) =>
   hooks().call(key, method, ...args) as unknown as Promise<Outcome>;
-const attention = (method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested", ...args: unknown[]) =>
+const attention = (method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested" | "holdsSpace", ...args: unknown[]) =>
   hooks().attention(method, ...args) as unknown as Promise<any>;
 
 let counter = 0;
@@ -931,6 +932,27 @@ describe("attention authority", () => {
     audience: { kind: "permission-holders", workspaceId: WS, permission: "location:read" },
   };
 
+  // FAC-438: attention for a Space comes only from a workspace in that Space.
+  it("approves only a workspace in the intent's Space", async () => {
+    const owner = await connect("owner");
+    const ownerS = (await hooks().subjectOf(owner.label))!;
+    expect(await attention("approves", { workspaceId: "w", spaceId: WS, owner: ownerS }, intent)).toBe(true);
+    expect(await attention("approves", { workspaceId: "w", spaceId: null, owner: ownerS }, intent)).toBe(false);
+    expect(await attention("approves", { workspaceId: "w", spaceId: WS2, owner: ownerS }, intent)).toBe(false);
+  });
+
+  it("holdsSpace answers from the person's own live grants", async () => {
+    const owner = await connect("owner");
+    const observer = await connect("observer");
+    const ownerS = (await hooks().subjectOf(owner.label))!;
+    expect(await attention("holdsSpace", ownerS, WS)).toBe(true);
+    expect(await attention("holdsSpace", ownerS, WS2.toUpperCase())).toBe(true);
+    expect(await attention("holdsSpace", ownerS, OTHER_WS)).toBe(false);
+    expect(await attention("holdsSpace", (await hooks().subjectOf(observer.label))!, WS2)).toBe(false);
+    expect(await attention("holdsSpace", { issuer: ORIGIN, subject: "00000000-0000-4000-8000-0000000000aa" }, WS))
+      .toBe(false);
+  });
+
   it("answers with each person's own access: no connection or no grant sees nothing", async () => {
     const owner = await connect("owner");
     const observer = await connect("observer");
@@ -938,7 +960,7 @@ describe("attention authority", () => {
     const subj = async (l: string) => (await hooks().subjectOf(l))!;
     const stranger = { issuer: ORIGIN, subject: "00000000-0000-4000-8000-0000000000aa" };
     const ownerS = await subj(owner.label);
-    expect(await attention("approves", { workspaceId: "w", owner: ownerS }, intent)).toBe(true);
+    expect(await attention("approves", { workspaceId: "w", spaceId: WS, owner: ownerS }, intent)).toBe(true);
     expect(await attention("eligible", intent, [ownerS, await subj(observer.label), await subj(nomember.label), stranger]))
       .toEqual([ownerS, await subj(observer.label)]);
     expect(await attention("visible", await subj(observer.label), [target, { ...target, tenantId: OTHER_COMPANY }]))
@@ -968,22 +990,22 @@ describe("attention authority", () => {
     const again = await connect("owner");
     const ownerS = (await hooks().subjectOf(first.label))!;
     await hooks().revoke(again.label);
-    expect(await attention("approves", { workspaceId: "w", owner: ownerS }, intent)).toBe(true);
+    expect(await attention("approves", { workspaceId: "w", spaceId: WS, owner: ownerS }, intent)).toBe(true);
     expect(await attention("eligible", intent, [ownerS])).toEqual([ownerS]);
     expect(await attention("visible", ownerS, [target])).toEqual([true]);
     // The other order (the Workshop keeps the new one and revokes the old) still answers too.
     const third = await connect("owner");
     await hooks().revoke(first.label);
-    expect(await attention("approves", { workspaceId: "w", owner: ownerS }, intent)).toBe(true);
+    expect(await attention("approves", { workspaceId: "w", spaceId: WS, owner: ownerS }, intent)).toBe(true);
     // Revoking the last live one leaves nothing.
     await hooks().revoke(third.label);
-    expect(await attention("approves", { workspaceId: "w", owner: ownerS }, intent)).toBe(false);
+    expect(await attention("approves", { workspaceId: "w", spaceId: WS, owner: ownerS }, intent)).toBe(false);
     expect(await attention("visible", ownerS, [target])).toEqual([false]);
   });
 
   it("verifyEvent: true only for a committed event the OWNER can read that matches the intent", async () => {
     const owner = await connect("owner");
-    const ws = { workspaceId: "w", owner: (await hooks().subjectOf(owner.label))! };
+    const ws = { workspaceId: "w", spaceId: WS, owner: (await hooks().subjectOf(owner.label))! };
     expect(await attention("verifyEvent", ws, intent)).toBe(true);
     // The request went to the event read, with the audience workspace, on the owner's own token.
     const read = seen.find(r => r.path === `/project/locations/${LOC}/events/${EVENT}`)!;
@@ -1012,14 +1034,14 @@ describe("attention authority", () => {
     eventEdit = {};
     // An owner with no connection, or whose grant is gone, can cite nothing.
     const stranger = { issuer: ORIGIN, subject: "00000000-0000-4000-8000-0000000000aa" };
-    expect(await attention("verifyEvent", { workspaceId: "w", owner: stranger }, intent)).toBe(false);
+    expect(await attention("verifyEvent", { workspaceId: "w", spaceId: WS, owner: stranger }, intent)).toBe(false);
     grantRevoked.add("owner");
     expect(await attention("verifyEvent", ws, intent)).toBe(false);
   });
 
   it("verifyEvent: an outage or an unreadable answer throws", async () => {
     const owner = await connect("owner");
-    const ws = { workspaceId: "w", owner: (await hooks().subjectOf(owner.label))! };
+    const ws = { workspaceId: "w", spaceId: WS, owner: (await hooks().subjectOf(owner.label))! };
     eventEdit = null;
     expect(await attention("verifyEvent", ws, intent)).toEqual({ thrown: expect.stringMatching(/unreadable/) });
     eventEdit = {};
@@ -1364,7 +1386,7 @@ describe("hooks on a Project's events", () => {
     await deliverEvent();
     await drain();
     expect(await received()).toEqual([]);
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     const id = await deliverEvent();
     const body = JSON.stringify(envelope(id));
     expect((await deliver(body)).json).toEqual({ accepted: true, duplicate: true });
@@ -1384,9 +1406,23 @@ describe("hooks on a Project's events", () => {
       .toBe(true);
   });
 
+  // FAC-438: events for a Space reach only a workspace in that Space.
+  it("refuses to enable a hook in a workspace outside the binding's Space", async () => {
+    await subscribed();
+    expect(await hooks().enableHook(null)).toBe(WORKSPACE_NOT_IN_SPACE);
+    expect(await hooks().enableHook(WS2)).toBe(WORKSPACE_NOT_IN_SPACE);
+    await deliverEvent();
+    await drain();
+    expect(await received()).toEqual([]);
+    expect(await hooks().enableHook(WS)).toBeNull();
+    await deliverEvent();
+    await waitForReceived(1);
+    expect((await received()).length).toBe(1);
+  });
+
   it("re-checks admission at delivery: a revoked grant receives nothing", async () => {
     await subscribed();
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     grantRevoked.add("owner");
     await deliverEvent();
     await drain();
@@ -1396,7 +1432,7 @@ describe("hooks on a Project's events", () => {
 
   it("never delivers another Project's Location", async () => {
     await subscribed();
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     await deliverEvent(nextEventId(), LOC_ELSEWHERE);
     await drain();
     expect(await received()).toEqual([]);
@@ -1404,13 +1440,13 @@ describe("hooks on a Project's events", () => {
 
   it("a disabled hook receives nothing, and a deleted hook's firing discloses nothing", async () => {
     await subscribed();
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     await hooks().disableHook();
     await deliverEvent();
     await drain();
     expect(await received()).toEqual([]);
     // Enabled again, then deleted in the Workshop: its firings are refused.
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     await hooks().setHook({ refuse: true });
     await deliverEvent();
     await drain();
@@ -1420,7 +1456,7 @@ describe("hooks on a Project's events", () => {
 
   it("a restart before delivery still delivers exactly once", async () => {
     await subscribed();
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     const id = await deliverEvent();
     await evictDurableObject(driver());
     await drain();
@@ -1432,7 +1468,7 @@ describe("hooks on a Project's events", () => {
 
   it("acknowledges once recorded, not when the hook has run: a slow hook doesn't delay the 202", async () => {
     await subscribed();
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     await hooks().setHook({ slowMs: 4000 });
     const started = Date.now();
     const id = nextEventId();
@@ -1449,7 +1485,7 @@ describe("hooks on a Project's events", () => {
       await state.storage.deleteAll();
     });
     await subscribed();
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     await drain();
     // The next setAlarm fails, as an interrupted object or a failed write would leave it: the event
     // and its queued delivery are committed, but nothing is scheduled to deliver them.
@@ -1482,12 +1518,12 @@ describe("hooks on a Project's events", () => {
 
   it("disconnecting drops the connection's hooks, and refuses enabling them again", async () => {
     const { label } = await subscribed();
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     await hooks().revoke(label);
     await deliverEvent();
     await drain();
     expect(await received()).toEqual([]);
-    expect(await hooks().enableHook()).toBe("This InferLab operations connection has been disconnected.");
+    expect(await hooks().enableHook(WS)).toBe("This InferLab operations connection has been disconnected.");
   });
 });
 
@@ -1569,7 +1605,7 @@ describe("business events (FAC-408)", () => {
   it("a hook that asked for work item changes receives its Project's, read again as the person", async () => {
     const bound = await subscribed(["project.work_item.state_changed"]);
     expect(bound.description).toMatch(/a work item changes State in this Project/);
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
 
     const id = nextEventId();
     expect(await deliverV2(stateChanged(id))).toBe(202);
@@ -1596,7 +1632,7 @@ describe("business events (FAC-408)", () => {
 
   it("the default hook still receives only review requests", async () => {
     await subscribed();
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     expect(await deliverV2(stateChanged(nextEventId()))).toBe(202);
     await drain();
     expect((await hooks().readHook()).received).toEqual([]);
@@ -1604,7 +1640,7 @@ describe("business events (FAC-408)", () => {
 
   it("delivers nothing the person can't read now, or that InferOps no longer answers the same", async () => {
     await subscribed(["project.work_item.state_changed", "invoice.invoice.paid"]);
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     // InferOps doesn't answer it (another Space, or gone).
     const gone = nextEventId();
     expect(await deliverV2(stateChanged(gone))).toBe(202);
@@ -1637,7 +1673,7 @@ describe("business events (FAC-408)", () => {
 
   it("D-13: a CRM deal and an invoice with no project are acknowledged, and no hook receives them", async () => {
     await subscribed([...PROJECT_HOOK_TYPES]);
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     const deal = nextEventId();
     const unprojected = nextEventId();
     expect(await deliverV2(dealWon(deal))).toBe(202);
@@ -1667,7 +1703,7 @@ describe("business events (FAC-408)", () => {
 
     it("verifyEvent: through event.get, true only for an event of the reason's types about the target", async () => {
       const owner = await connect("owner");
-      const ws = { workspaceId: "w", owner: (await hooks().subjectOf(owner.label))! };
+      const ws = { workspaceId: "w", spaceId: WS, owner: (await hooks().subjectOf(owner.label))! };
       const id = nextEventId();
       busEvents.set(id, stateChanged(id));
       expect(await attention("verifyEvent", ws, intent(id))).toBe(true);
@@ -1741,7 +1777,7 @@ describe("gate approval requests (FAC-409)", () => {
   it("a hook that asked for approval requests receives its Project's, and a v2 type sent as v3 is refused", async () => {
     const bound = await subscribed(["project.gate.approval_requested"]);
     expect(bound.description).toMatch(/an approval is asked for on a gate in this Project/);
-    expect(await hooks().enableHook()).toBeNull();
+    expect(await hooks().enableHook(WS)).toBeNull();
     const id = nextEventId();
     expect(await deliverV2(approvalRequested(id))).toBe(202);
     expect(await deliverV2(approvalRequested(nextEventId(), { v: 2 }))).toBe(400);
@@ -1761,7 +1797,7 @@ describe("gate approval requests (FAC-409)", () => {
 
     it("verifyEvent: true only for the approval request on that record, never its outcome", async () => {
       const owner = await connect("owner");
-      const ws = { workspaceId: "w", owner: (await hooks().subjectOf(owner.label))! };
+      const ws = { workspaceId: "w", spaceId: WS, owner: (await hooks().subjectOf(owner.label))! };
       const id = nextEventId();
       busEvents.set(id, approvalRequested(id));
       expect(await attention("verifyEvent", ws, intent(id))).toBe(true);
@@ -2715,7 +2751,7 @@ describe("Space connections (FAC-408 D-13)", () => {
       const { bound } = await subscribed(["invoice.invoice.overdue", "crm.deal.stage_changed"]);
       expect(bound.description?.title).toBe(`Watch InferOps Space ${WS}`);
       expect(bound.description?.description).toMatch(/an invoice becomes overdue, or when a CRM deal changes stage/);
-      expect(await hooks().enableHook()).toBeNull();
+      expect(await hooks().enableHook(WS)).toBeNull();
       const overdue = nextEventId();
       const deal = nextEventId();
       expect(await deliverV2(overdueUnmatched(overdue))).toBe(202);
@@ -2748,7 +2784,7 @@ describe("Space connections (FAC-408 D-13)", () => {
       const key = `ev-${++eventCounter}`;
       await hooks().open(owner.label, ADDRESS, key);
       expect((await hooks().subscribe(key, [...PROJECT_HOOK_TYPES])).error).toBeUndefined();
-      expect(await hooks().enableHook()).toBeNull();
+      expect(await hooks().enableHook(WS)).toBeNull();
       expect(await deliverV2(overdueUnmatched(nextEventId()))).toBe(202);
       expect(await deliverV2(dealWon(nextEventId()))).toBe(202);
       await drain();
@@ -2773,7 +2809,7 @@ describe("Space connections (FAC-408 D-13)", () => {
       const first = `sh-${++eventCounter}`;
       await hooks().open(label, SPACE_ADDRESS, first);
       expect((await hooks().subscribe(first, ["invoice.invoice.overdue"])).error).toBeUndefined();
-      expect(await hooks().enableHook()).toBeNull();
+      expect(await hooks().enableHook(WS)).toBeNull();
       expect((await hooks().spaceConfigurator(label, "hooks", SPACE_ADDRESS)).value)
         .toEqual([{ types: ["invoice.invoice.overdue"], active: true }]);
       // Connected again: the earlier connection is replaced and signed out.
@@ -2795,7 +2831,7 @@ describe("Space connections (FAC-408 D-13)", () => {
       const key = `sh-${++eventCounter}`;
       await hooks().open(label, SPACE_ADDRESS, key);
       expect((await hooks().subscribe(key, ["invoice.invoice.overdue"])).error).toBeUndefined();
-      expect(await hooks().enableHook()).toBeNull();
+      expect(await hooks().enableHook(WS)).toBeNull();
       const listed = (await hooks().spaceConfigurator(label, "hooks", SPACE_ADDRESS)).value as { active: boolean }[];
       expect(listed.map(h => h.active).toSorted()).toEqual([false, true]);
       const id = nextEventId();
@@ -2806,7 +2842,7 @@ describe("Space connections (FAC-408 D-13)", () => {
 
     it("a hook of a Space whose connection ended is inactive with the ended reason", async () => {
       const { label } = await subscribed(["invoice.invoice.overdue"]);
-      expect(await hooks().enableHook()).toBeNull();
+      expect(await hooks().enableHook(WS)).toBeNull();
       // Revoked in Settings, and the access token forgotten: the next read's refresh is refused,
       // which ends the connection here. The list then says so.
       for (const c of spaceConnections.values()) c.revoked = true;
@@ -2822,7 +2858,7 @@ describe("Space connections (FAC-408 D-13)", () => {
 
     it("a connection revoked in InferLab drops the delivery", async () => {
       await subscribed(["invoice.invoice.overdue"]);
-      expect(await hooks().enableHook()).toBeNull();
+      expect(await hooks().enableHook(WS)).toBeNull();
       for (const c of spaceConnections.values()) c.revoked = true;
       const info = vi.spyOn(console, "info");
       const log = vi.spyOn(console, "log");
@@ -2838,7 +2874,7 @@ describe("Space connections (FAC-408 D-13)", () => {
 
     it("a resource InferOps refuses to the connection drops the delivery as refused, before the hook runs", async () => {
       await subscribed(["invoice.invoice.overdue"]);
-      expect(await hooks().enableHook()).toBeNull();
+      expect(await hooks().enableHook(WS)).toBeNull();
       refuseSpaceResource = true;
       const info = vi.spyOn(console, "info");
       const log = vi.spyOn(console, "log");
@@ -2877,7 +2913,7 @@ describe("Space connections (FAC-408 D-13)", () => {
 
     it("a deal with a CRM id reaches a Space Hook, re-read by that id verbatim", async () => {
       await subscribed(["crm.deal.stage_changed"]);
-      expect(await hooks().enableHook()).toBeNull();
+      expect(await hooks().enableHook(WS)).toBeNull();
       const ids: string[] = [];
       for (const dealId of [CRM_DEAL, CRM_UUIDISH_DEAL]) {
         const id = nextEventId();
@@ -2899,7 +2935,7 @@ describe("Space connections (FAC-408 D-13)", () => {
 
     it("a replay is delivered once, and each delivery is checked again with InferOps", async () => {
       await subscribed(["invoice.invoice.overdue"]);
-      expect(await hooks().enableHook()).toBeNull();
+      expect(await hooks().enableHook(WS)).toBeNull();
       const id = nextEventId();
       const event = overdueUnmatched(id);
       expect(await deliverV2(event)).toBe(202);
@@ -2929,5 +2965,27 @@ describe("the worker entry module", () => {
       .filter(([, v]) => typeof v !== "function" && (typeof v !== "object" || v === null))
       .map(([name, v]) => `${name}: ${typeof v}`);
     expect(plain).toEqual([]);
+  });
+});
+
+// FAC-438: a hook delivers only events of the Space its workspace was in when it was enabled.
+describe("Space link on delivery", () => {
+  const registration: EventRegistration = {
+    accountId: "a", tenantId: COMPANY, workspaceId: WS, projectId: PROJECT,
+    types: ["project.location.review_requested"], linkedSpaceId: WS,
+  };
+  const event = {
+    eventId: "00000000-0000-4000-8000-0000000000e1", type: "project.location.review_requested",
+    occurredAt: "2026-12-01T00:00:00.000Z", tenantId: COMPANY, workspaceId: WS, locationId: LOC, revision: "1",
+  } as StoredEvent;
+
+  it("delivers to a hook linked to the event's Space", () => {
+    expect(delivers(registration, event)).toBe(true);
+  });
+
+  it("delivers nothing to a hook stored without a link, or linked elsewhere", () => {
+    const { linkedSpaceId: _, ...legacy } = registration;
+    expect(delivers(legacy, event)).toBe(false);
+    expect(delivers({ ...registration, linkedSpaceId: WS2 }, event)).toBe(false);
   });
 });
