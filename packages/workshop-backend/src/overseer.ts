@@ -1,7 +1,7 @@
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import type { ChatTimelineHead } from "@gadgets/workshop-shared/api";
 import { validateRpc } from "capnweb-validate";
-import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind } from '@gadgets/workshop-shared/api'
+import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, GadgetConnection, GadgetConnectionKeyInfo, GadgetConnectionMetadata, CONNECTION_KEY_ERROR_CODES, CONNECTION_KEY_LIFETIME_MS, MAX_CONNECTION_KEYS_PER_GADGET, createConnectionKeyError, getOpenWorkspaceErrorCode } from '@gadgets/workshop-shared/api'
 import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange,
   MAX_CODE_CHANGE_SIZE, transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   requireTextFiles, type FileContent, type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
@@ -20,7 +20,8 @@ import {
   type BlueprintGadgetRecord, type BoundHookRecord, type ChatBindingEntry,
   type ChatChangeBoundaryRecord, type ChatChangeRecord, type ChatFanoutStart, type CompactionCheckpoint,
   type ExternalChatRecord, type ExternalMessageRecord, type GadgetRecord, type GatekeeperCaller,
-  type GatekeeperClass, type GatekeeperRecord, type ObserverRecord, type OverseerStorage,
+  type GadgetConnectionKeyRecord, type GatekeeperClass, type GatekeeperRecord, type ObserverRecord,
+  type OverseerStorage,
   type StoredAssistantMessage, type StoredChatMessage, type StoredChatMetadata,
   type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
@@ -78,6 +79,7 @@ import { WebFetchEnv, validateWebFetchUrl } from "./web-fetch";
 import { UserDurableObject, type UserChatContext } from "./user";
 import type { AgentSpawnerBinding, CallableAgent, SpawnCallableOptions } from "./agent-spawner-binding";
 import { recordAnalytics } from "./analytics";
+import { newSecretToken } from "./connect-handoff";
 import { reportIssue } from "@gadgets/observability/error-reporting";
 import type { ProductAnalyticsConnectionType, ProductAnalyticsGadgetInput } from "./analytics";
 import { checkUsageAndBalance } from "./ai-gateway-billing/limits/usage-checker";
@@ -2220,6 +2222,7 @@ class OverseerImpl implements AgentHooks {
 
     let affectedChats = this.#chatsProposing(id);
     let facetName = this.gadgetFacetName(id);
+    this.storage.gadgetConnectionKeys.byGadget.delete(id);
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
     this.#runningChatIds.delete(id);
     this.ctx.facets.delete(facetName);
@@ -2228,6 +2231,68 @@ class OverseerImpl implements AgentHooks {
       affectedChats.add(chatId);
     }
     this.#rebroadcastChatMeta(affectedChats);
+  }
+
+  // --- Gadget connection keys (see GadgetClient.createConnectionKey) ---
+
+  async createConnectionKey(gadgetId: WorkpieceId, label: string, createdBy: AiChatAuthorInfo,
+                            creatorUserId: string): Promise<{key: string, info: GadgetConnectionKeyInfo}> {
+    this.getGadgetRecord(gadgetId);  // validate it exists
+    label = label.trim();
+    if (label.length < 1 || label.length > 100) {
+      throw new Error("A connection key's label must be 1 to 100 characters.");
+    }
+    let now = new Date();
+    this.#dropExpiredConnectionKeys(gadgetId, now);
+    if (Array.from(this.storage.gadgetConnectionKeys.byGadget.get(gadgetId)).length
+        >= MAX_CONNECTION_KEYS_PER_GADGET) {
+      throw new Error(`This gadget already has ${MAX_CONNECTION_KEYS_PER_GADGET} connection keys. ` +
+          "Revoke one first.");
+    }
+    let {secret, hash} = await newSecretToken();
+    // The gadget may have been removed while the hash was computed.
+    this.getGadgetRecord(gadgetId);
+    let record: GadgetConnectionKeyRecord = {
+      hash, id: crypto.randomUUID(), gadgetId, label, createdBy, creatorUserId,
+      createdAt: now, expiresAt: new Date(now.getTime() + CONNECTION_KEY_LIFETIME_MS),
+    };
+    this.storage.gadgetConnectionKeys.put(record);
+    return {key: `${this.ctx.id.toString()}:${secret.toHex()}`, info: connectionKeyInfo(record)};
+  }
+
+  listConnectionKeys(gadgetId: WorkpieceId): GadgetConnectionKeyInfo[] {
+    this.getGadgetRecord(gadgetId);
+    this.#dropExpiredConnectionKeys(gadgetId, new Date());
+    return [...this.storage.gadgetConnectionKeys.byGadget.get(gadgetId)].map(connectionKeyInfo);
+  }
+
+  revokeConnectionKey(gadgetId: WorkpieceId, id: string): void {
+    let record = this.storage.gadgetConnectionKeys.byId.get(id);
+    // A key of another gadget is not this gadget's to revoke; it is treated as already gone.
+    if (record?.gadgetId === gadgetId) this.storage.gadgetConnectionKeys.delete(record.hash);
+  }
+
+  // The live key record whose secret hashes to `hash`, or a CONNECTION_KEY_ERROR_CODES.invalid
+  // refusal. Marks the key used, to the nearest minute.
+  liveConnectionKey(hash: string): GadgetConnectionKeyRecord {
+    let record = this.storage.gadgetConnectionKeys.get(hash);
+    let now = new Date();
+    if (!record || record.expiresAt <= now || this.storage.deleting.get() ||
+        this.storage.gadgets.get(record.gadgetId)?.type !== "gadget") {
+      if (record) this.storage.gadgetConnectionKeys.delete(hash);
+      throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.invalid);
+    }
+    if (!record.lastUsedAt || now.getTime() - record.lastUsedAt.getTime() >= 60_000) {
+      record = {...record, lastUsedAt: now};
+      this.storage.gadgetConnectionKeys.put(record);
+    }
+    return record;
+  }
+
+  #dropExpiredConnectionKeys(gadgetId: WorkpieceId, now: Date): void {
+    for (let record of Array.from(this.storage.gadgetConnectionKeys.byGadget.get(gadgetId))) {
+      if (record.expiresAt <= now) this.storage.gadgetConnectionKeys.delete(record.hash);
+    }
   }
 
   // Chat deletion's workpiece cleanup: remove the gadgets and worktrees still provisional to the
@@ -11556,6 +11621,37 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         ensureCapsules);
   }
 
+  /**
+   * Opens the gadget a connection key reaches, as the key's creator (see PublicApi.connectGadget).
+   * `keyHash` is the SHA-256 hex of the key's secret. The creator is admitted exactly as their own
+   * open() would admit them, so their access is checked here every time; only a "build" admission
+   * counts. `notifyClosed` is as for open().
+   */
+  async connectGadget(keyHash: string, notifyClosed: NativeRpcStub<() => void>)
+      : Promise<GadgetConnection> {
+    let key = this.impl.liveConnectionKey(keyHash);
+    let overseer: Overseer;
+    try {
+      overseer = await this.open(key.creatorUserId, key.createdBy.id, notifyClosed);
+    } catch (err) {
+      let code = getOpenWorkspaceErrorCode(err);
+      if (code === OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound) {
+        throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.invalid);
+      }
+      if (code === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied) {
+        throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.forbidden);
+      }
+      throw err;
+    }
+    if (!(overseer instanceof OverseerClientInterface)) {
+      // A "use" admission: the creator can no longer build here.
+      if (overseer instanceof UseOverseerInterface) overseer[Symbol.dispose]();
+      throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.forbidden);
+    }
+    let gadget = await overseer.getGadget(key.gadgetId);
+    return new GadgetConnectionImpl(this.impl, keyHash, key.gadgetId, overseer, gadget);
+  }
+
   #getExternalChat(externalChatKey: string): ExternalChatRecord | undefined {
     let externalChat = this.impl.storage.externalChats.get(externalChatKey);
     if (externalChat && !this.impl.storage.chatMeta.get(externalChat.chatId)) {
@@ -14161,6 +14257,19 @@ class GadgetClientImpl extends RpcTarget implements GadgetClient {
     return this.impl.exportGadget(this.id, formatId, chatId);
   }
 
+  async createConnectionKey(label: string): Promise<{key: string, info: GadgetConnectionKeyInfo}> {
+    let createdBy = await retryOnDoReset(() => this.#clientUser.whoami(), this.impl.logger);
+    return this.impl.createConnectionKey(this.id, label, createdBy, this.clientUserId);
+  }
+
+  async listConnectionKeys(): Promise<GadgetConnectionKeyInfo[]> {
+    return this.impl.listConnectionKeys(this.id);
+  }
+
+  async revokeConnectionKey(id: string): Promise<void> {
+    this.impl.revokeConnectionKey(this.id, id);
+  }
+
   async listBindings(chatId?: number): Promise<GadgetBindingInfo[]> {
     let record = this.impl.getGadgetRecord(this.id);
     // Edges pending in other chats are those chats' unaccepted proposals, so they aren't listed.
@@ -14447,6 +14556,11 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
   async remove(): Promise<void> { this.#deny(); }
+  async createConnectionKey(_label: string): Promise<{key: string, info: GadgetConnectionKeyInfo}> {
+    this.#deny();
+  }
+  async listConnectionKeys(): Promise<GadgetConnectionKeyInfo[]> { this.#deny(); }
+  async revokeConnectionKey(_id: string): Promise<void> { this.#deny(); }
   async listBindings(): Promise<GadgetBindingInfo[]> { this.#deny(); }
   async getBinding(_name: string): Promise<GatekeeperClient<any> | null> { this.#deny(); }
   async bind(_name: string, _target: WorkpieceId): Promise<void> { this.#deny(); }
@@ -14466,6 +14580,85 @@ class UseGadgetClientInterface extends RpcTarget implements GadgetClient {
                        _options: {modelId: string | null, allowUnrelated?: boolean})
       : Promise<ApplyBlueprintResult> {
     this.#deny();
+  }
+}
+
+// A gadget connection key's record as GadgetClient.listConnectionKeys() shows it: no hash.
+function connectionKeyInfo(record: GadgetConnectionKeyRecord): GadgetConnectionKeyInfo {
+  let {id, label, createdBy, createdAt, expiresAt, lastUsedAt} = record;
+  return {id, label, createdBy, createdAt, expiresAt, ...(lastUsedAt ? {lastUsedAt} : {})};
+}
+
+// What a connection key opens (see PublicApi.connectGadget): one gadget, through the "build"
+// session OverseerDurableObject.connectGadget() opened as the key's creator. Every call first checks
+// that the key is still live, so revoking it, or its expiry, ends the connection at its next call.
+@validateRpc()
+class GadgetConnectionImpl extends RpcTarget implements GadgetConnection {
+  constructor(private impl: OverseerImpl, private keyHash: string, private gadgetId: WorkpieceId,
+              private overseer: OverseerClientInterface, private gadget: RpcStub<GadgetClient>) {
+    super();
+  }
+
+  [Symbol.dispose]() {
+    this.gadget[Symbol.dispose]();
+    this.overseer[Symbol.dispose]();
+  }
+
+  async getMetadata(): Promise<GadgetConnectionMetadata> {
+    let key = this.impl.liveConnectionKey(this.keyHash);
+    return {
+      workspaceId: this.impl.ctx.id.toString(), gadgetId: this.gadgetId,
+      keyId: key.id, connectedAs: key.createdBy,
+    };
+  }
+
+  async listBindings(): Promise<GadgetBindingInfo[]> {
+    this.impl.liveConnectionKey(this.keyHash);
+    return this.gadget.listBindings();
+  }
+
+  async connectToGadget(): Promise<RpcStub<any>> {
+    this.impl.liveConnectionKey(this.keyHash);
+    return this.gadget.connectToGadget();
+  }
+
+  async listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter})
+      : Promise<ActionHistoryPage> {
+    this.impl.liveConnectionKey(this.keyHash);
+    let bound = this.#boundGatekeepers();
+    let page = await this.overseer.listActions(options);
+    return {
+      ...page,
+      entries: page.entries.filter(entry =>
+          entry.gatekeeperId !== undefined && bound.has(entry.gatekeeperId)),
+    };
+  }
+
+  async approveAction(id: number): Promise<void> {
+    this.#assertActionInScope(id);
+    return this.overseer.approveAction(id);
+  }
+
+  async rejectAction(id: number): Promise<void> {
+    this.#assertActionInScope(id);
+    return this.overseer.rejectAction(id);
+  }
+
+  // The gatekeepers this gadget binds, by accepted edges only.
+  #boundGatekeepers(): Set<WorkpieceId> {
+    let record = this.impl.getGadgetRecord(this.gadgetId);
+    return new Set(this.impl.visibleBindings(record).map(([, edge]) => edge.target));
+  }
+
+  #assertActionInScope(id: number): void {
+    this.impl.liveConnectionKey(this.keyHash);
+    let action = this.impl.storage.actions.get(id);
+    // Never a creation: approving one needs the approver's own account choice.
+    if (!action || action.type !== "action" || action.action === "create" ||
+        !this.#boundGatekeepers().has(action.gatekeeperId)) {
+      // Same answer as for an action that doesn't exist, so the key reveals nothing outside its gadget.
+      throw new Error(`No such action: ${id}`);
+    }
   }
 }
 

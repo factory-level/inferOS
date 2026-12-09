@@ -1,7 +1,7 @@
 import { RpcStub, RpcTarget, newHttpBatchRpcResponse, newWebSocketRpcSession, RpcSessionOptions } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import type { JWTPayload } from "jose";
-import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, AUTH_ERROR_CODES, createAuthError, SIGN_OUT_ERROR_CODES, SIGN_OUT_ERROR_MESSAGES, createSignOutError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia } from '@gadgets/workshop-shared/api';
+import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overseer, WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, RedactedAiModelConfig, AiGatewayInfo, ModelKind, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, ObserverConfigCallback, BlueprintLibrarySummary, BlueprintPublicInfo, BlueprintUserSummary, BlueprintBindingAssignment, AgentSpawnerConfig, WorkpieceId, BLUEPRINT_SCREENSHOT_PATH_PREFIX, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ServerConfig, CloudflareUsageInfo, CloudflareAccountOption, LoginAttempt, GatekeeperAppInfo, AdminApi, GatekeeperVendorInfo, OutputFormatOffer, ListOutputsResult, UserDirectoryRecord, createOpenWorkspaceError, getOpenWorkspaceErrorCode, OPEN_WORKSPACE_ERROR_CODES, AUTH_ERROR_CODES, createAuthError, CONNECTION_KEY_ERROR_CODES, CONNECTION_KEY_ERROR_MESSAGES, createConnectionKeyError, type ConnectionKeyErrorCode, type GadgetConnection, SIGN_OUT_ERROR_CODES, SIGN_OUT_ERROR_MESSAGES, createSignOutError, ConnectFlowStart, NotificationSubscriber, NotificationMute, WebPushSubscription, type UnreadStateSubscriber, AdminVia } from '@gadgets/workshop-shared/api';
 import type { UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
 import type { AttentionItem, AttentionPersonalState, UnreadStateScope } from "@gadgets/workshop-shared/api";
 import { backendVersion, getServerConfig } from "./deployment-config.js";
@@ -1005,6 +1005,52 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
     });
     return new AuthenticatedApiImpl(this.ctx, this.env, userId, this.#connection, this.via,
         { jwt: this.accessSession.jwt, expiresAt: (this.accessSession.payload.exp ?? 0) * 1000 });
+  }
+
+  async connectGadget(key: string): Promise<GadgetConnection> {
+    this.#limitCli();
+    if (this.env.CF_ACCESS_AUD) {
+      throw new Error("This deployment requires Cloudflare Access authentication.");
+    }
+    // `<workspaceId>:<secret>`. Anything that cannot name a workspace and a secret is refused as an
+    // unknown key, so a malformed key and a wrong one look the same.
+    let [workspaceId, secret, ...rest] = key.split(":");
+    let keyHash = rest.length === 0 && secret !== undefined ? hashPresentedSecret(secret) : undefined;
+    let overseers = this.ctx.exports.OverseerDurableObject;
+    let overseerId;
+    try {
+      overseerId = overseers.idFromString(workspaceId!);
+    } catch {
+      throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.invalid);
+    }
+    if (keyHash === undefined) throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.invalid);
+
+    // Close the client's connection if the one to the workspace's DO is lost, as
+    // AuthenticatedApiImpl.#openWorkspaceInternal() does, so the client reconnects.
+    let closed = false;
+    let started = false;
+    let notifyClosed = () => {
+      closed = true;
+    };
+    (notifyClosed as any)[Symbol.dispose] = () => {
+      if (started && !closed) {
+        this.#connection?.close(new Error(`lost connection to workspace DO (gadget ${workspaceId})`));
+      }
+    };
+    let connection;
+    try {
+      connection = await overseers.get(overseerId).connectGadget(await keyHash, notifyClosed);
+    } catch (error) {
+      // Native RPC from the workspace's DO keeps the message but not the code; the client reads the code.
+      let code = error instanceof Error ? (Object.keys(CONNECTION_KEY_ERROR_MESSAGES) as ConnectionKeyErrorCode[])
+          .find(code => CONNECTION_KEY_ERROR_MESSAGES[code] === error.message) : undefined;
+      if (code) throw createConnectionKeyError(code);
+      throw error;
+    }
+    started = true;
+    // @ts-expect-error Cap'n Web RPC stubs and native RPC stubs are compatible but the type
+    //     system doesn't know this.
+    return connection;
   }
 
   async login(username: string, passwordHash: Uint8Array): Promise<string | null> {

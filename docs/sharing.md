@@ -201,6 +201,16 @@ The same abort serves a second purpose, though, and there the trigger is a *gran
 
 The abort has a third use, unrelated to access. A workspace can get stuck with every call it makes to a User DO failing on "Subrequest depth limit exceeded. This request looped back into the Workers runtime too many times." until its Overseer DO is replaced. When one of the workspace's own User DO calls is rejected with that error, `OverseerImpl.restartIfLoopLimited` schedules the same restart, at most once per instance and never in an instance's first 60 seconds. The rejected call still fails. Errors thrown by gadgets, agents or gatekeeper facets are not checked, so they cannot restart a shared workspace.
 
+### Gadget connection keys
+
+A connection key lets a program outside the Workshop reach one gadget, as the person who made the key. A collaborator who can build makes one with `GadgetClient.createConnectionKey(label)`; the program connects with `PublicApi.connectGadget(key)`. The key is `<workspaceId>:<secret>`, shown once. The workspace stores only the secret's SHA-256 hash, in `gadgetConnectionKeys`, with the label, the creator, and when it was made, expires (30 days) and was last used.
+
+A key is not a sign-in. No session or provider sign-in backs it, so signing out, or the end of the sign-in behind a session, leaves it working. It is the person's own grant, separate from sign-in: they make it on purpose and can list and revoke it (`listConnectionKeys`, `revokeConnectionKey`).
+
+Each connect admits the creator through `open()` exactly as their own sign-in would, so the live permission graph decides. A creator with no access, or only `use` access, is refused with `CONNECTION_KEY_FORBIDDEN`. A key that is unknown, revoked or expired, or whose gadget or workspace is gone, is refused with `CONNECTION_KEY_INVALID`. Removing a gadget deletes its keys.
+
+The connection (`GadgetConnection`) reaches only its gadget: its accepted bindings, its server side, and the actions of the gatekeepers it binds. It can't approve a creation, which needs the approver's own account choice. `getMetadata()` names the workspace, gadget, key and person it acts as, so a program can check it holds the key it meant to. The CLI treats `connectGadget` as a credential method, never a command, and a deployment behind Cloudflare Access refuses it, as it refuses password sign-in. Every call checks the key again, so revoking it ends open connections at their next call. Reads still go through the gadget's bindings, so each gatekeeper's own checks, such as an expired operational connection, still decide.
+
 ## Future work
 
 - **More permission levels.** Beyond `build` and `use` of a gadget, planned levels include: chat-only (can create chats but not merge to mainline) and read-only.

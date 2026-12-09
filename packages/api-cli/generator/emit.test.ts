@@ -149,7 +149,7 @@ test("roots the table at authenticate()'s result, with the entry as public, less
   assert.equal(table.root, "FixtureAuthedApi");
   assert.equal(table.public, "FixturePublicApi");
   assert.deepEqual(Object.keys(table.nodes.FixturePublicApi!.commands), ["download", "ping"]);
-  assert.deepEqual(CREDENTIAL_METHODS, ["authenticate", "authenticateFromCfAccess", "createAccount", "login"]);
+  assert.deepEqual(CREDENTIAL_METHODS, ["authenticate", "authenticateFromCfAccess", "createAccount", "login", "connectGadget"]);
   assert.deepEqual(Object.keys(table.nodes), ["FixtureAdmin", "FixtureAuthedApi", "FixturePublicApi", "Notebook"]);
   assert.deepEqual(table.constants, { SERVICE_SALT: [1, 2, 254, 255] });
 

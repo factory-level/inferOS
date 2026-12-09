@@ -133,6 +133,18 @@ export interface PublicApi extends RpcTarget {
   authenticateFromCfAccess(): Promise<AuthenticatedApi>;
 
   /**
+   * Connects to one gadget with a connection key (`GadgetClient.createConnectionKey()`), for a
+   * program outside the Workshop that the gadget's collaborator let in. The key is not a sign-in:
+   * signing out, or the end of the sign-in behind a session, does not end it. The connection acts as
+   * the key's creator, whose access to the workspace is checked again on every connect.
+   *
+   * Refuses with `CONNECTION_KEY_ERROR_CODES.invalid` a key that is unknown, revoked or expired, or
+   * whose gadget or workspace is gone, and with `CONNECTION_KEY_ERROR_CODES.forbidden` one whose
+   * creator can no longer build in the workspace.
+   */
+  connectGadget(key: string): Promise<GadgetConnection>;
+
+  /**
    * Login with username and password.
    *
    * Returns a token to store in local storage and pass to `authenticate()` in the future.
@@ -731,6 +743,98 @@ export const createGatekeeperError = gatekeeperErrors.create;
 
 /** Reads the machine-readable code from a gatekeeper refusal. */
 export const getGatekeeperErrorCode = gatekeeperErrors.getCode;
+
+/** Stable error codes attached to refusals of a gadget connection key (`PublicApi.connectGadget`). */
+export const CONNECTION_KEY_ERROR_CODES = {
+  /** The key is unknown, revoked or expired, or its gadget or workspace is gone. */
+  invalid: "CONNECTION_KEY_INVALID",
+  /** The key's creator can no longer build in the workspace. */
+  forbidden: "CONNECTION_KEY_FORBIDDEN",
+} as const;
+
+/** An expected connection key refusal code. */
+export type ConnectionKeyErrorCode =
+    typeof CONNECTION_KEY_ERROR_CODES[keyof typeof CONNECTION_KEY_ERROR_CODES];
+
+/**
+ * Messages for connection key refusals. Native RPC from the workspace's Durable Object keeps an
+ * error's message but not its code, so the Workshop matches the message to restore the code. Change
+ * one only with that match.
+ */
+export const CONNECTION_KEY_ERROR_MESSAGES: Record<ConnectionKeyErrorCode, string> = {
+  [CONNECTION_KEY_ERROR_CODES.invalid]: "This connection key is not valid. It may have been revoked or expired.",
+  [CONNECTION_KEY_ERROR_CODES.forbidden]: "The person who made this connection key can no longer build in its workspace.",
+};
+
+const connectionKeyErrors = codedErrorFamily(CONNECTION_KEY_ERROR_MESSAGES);
+
+/** Creates a connection key refusal with a machine-readable code. */
+export const createConnectionKeyError = connectionKeyErrors.create;
+
+/** Reads the machine-readable code from a connection key refusal. */
+export const getConnectionKeyErrorCode = connectionKeyErrors.getCode;
+
+/** How long a gadget connection key lasts after it is made: 30 days. */
+export const CONNECTION_KEY_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** The most connection keys one gadget holds at a time. */
+export const MAX_CONNECTION_KEYS_PER_GADGET = 20;
+
+/** A gadget connection key as `GadgetClient.listConnectionKeys()` shows it, without its secret. */
+export type GadgetConnectionKeyInfo = {
+  /** Identifies the key to `GadgetClient.revokeConnectionKey()`. Not a secret. */
+  id: string;
+  /** What the person named the key for, such as the program that holds it. */
+  label: string;
+  /** Who made the key. The connection acts as them. */
+  createdBy: AiChatAuthorInfo;
+  /** When the key was made. */
+  createdAt: Date;
+  /** When the key stops working. */
+  expiresAt: Date;
+  /** When the key last connected, to the nearest minute; absent if it never has. */
+  lastUsedAt?: Date;
+};
+
+/**
+ * Connection to one gadget opened with a connection key (`PublicApi.connectGadget()`). It reaches
+ * only that gadget, as the key's creator, and stops working once the key is revoked or expires.
+ * Every read still goes through the gadget's bindings, so each binding's own checks still decide.
+ */
+/** What a `GadgetConnection` reaches, and as whom. */
+export type GadgetConnectionMetadata = {
+  workspaceId: string;
+  gadgetId: WorkpieceId;
+  /** The key this connection was opened with. */
+  keyId: string;
+  /** The key's creator, as whom the connection acts. */
+  connectedAs: AiChatAuthorInfo;
+};
+
+export interface GadgetConnection extends RpcTarget {
+  /** What this connection reaches, and as whom, so a service can check it holds the key it meant to. */
+  getMetadata(): Promise<GadgetConnectionMetadata>;
+
+  /** Lists the gadget's accepted bindings, as `GadgetClient.listBindings()` does with no chat. */
+  listBindings(): Promise<GadgetBindingInfo[]>;
+
+  /** Opens an RPC connection to the gadget's server side, as `GadgetClient.connectToGadget()` does with no chat. */
+  // @ts-ignore - TODO: Fix type instantiation issue
+  connectToGadget(): Promise<RpcStub<any>>;
+
+  /**
+   * Lists the workspace's action history (`Overseer.listActions()`), keeping only the entries of
+   * gatekeepers this gadget binds. A page may so hold fewer entries than another; `nextBeforeId`
+   * still says whether an older page exists.
+   */
+  listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter}): Promise<ActionHistoryPage>;
+
+  /** Approves a pending action of a gatekeeper this gadget binds, as the key's creator (`Overseer.approveAction()`). */
+  approveAction(id: number): Promise<void>;
+
+  /** Rejects a pending action of a gatekeeper this gadget binds, as the key's creator (`Overseer.rejectAction()`). */
+  rejectAction(id: number): Promise<void>;
+}
 
 /**
  * One user as listed in the deployment-wide user directory (see
@@ -6699,6 +6803,29 @@ export interface GadgetClient extends WorkpieceClient {
    */
   applyBlueprint(blueprintId: string, options: {modelId: string | null, allowUnrelated?: boolean})
       : Promise<ApplyBlueprintResult>;
+
+  // --- Connection keys ---
+  //
+  // A connection key lets a program outside the Workshop reach this one gadget
+  // (`PublicApi.connectGadget()`), as the person who made the key. It is the person's own grant, made
+  // on purpose, and no sign-in makes or ends it. Only a collaborator who can build makes, lists or
+  // revokes keys.
+
+  /**
+   * Makes a connection key for this gadget, named `label` (1 to 100 characters), lasting
+   * `CONNECTION_KEY_LIFETIME_MS`. Returns the key, `<workspaceId>:<secret>`, this once: only a hash
+   * of the secret is kept. Throws if the gadget already holds `MAX_CONNECTION_KEYS_PER_GADGET` keys.
+   */
+  createConnectionKey(label: string): Promise<{key: string, info: GadgetConnectionKeyInfo}>;
+
+  /** Lists this gadget's connection keys that have not expired, never with their secrets. */
+  listConnectionKeys(): Promise<GadgetConnectionKeyInfo[]>;
+
+  /**
+   * Revokes one of this gadget's connection keys. Connections opened with it stop working at their
+   * next call. Revoking a key that is already gone does nothing.
+   */
+  revokeConnectionKey(id: string): Promise<void>;
 }
 
 /**

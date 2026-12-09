@@ -1188,6 +1188,28 @@ export type ShareKeyAliasRecord = {
 export type ShareKeyRecord = ShareLinkRecord | ShareKeyAliasRecord;
 
 /**
+ * Storage record of a gadget connection key (see `GadgetClient.createConnectionKey()`). Keyed by
+ * the SHA-256 hex of the key's secret, which is never stored. No session or sign-in backs it, so
+ * signing out never touches it; it ends when revoked, when it expires, or when its gadget goes.
+ */
+export type GadgetConnectionKeyRecord = {
+  /** SHA-256 hex of the secret. Primary key. */
+  hash: string;
+  /** The id the key is listed and revoked by; random, not secret. */
+  id: string;
+  /** The gadget the key reaches. */
+  gadgetId: WorkpieceId;
+  label: string;
+  /** Who made the key; the connection acts as them. `createdBy.id` is their profile id. */
+  createdBy: AiChatAuthorInfo;
+  /** The creator's user Durable Object id, as `OverseerDurableObject.open()` takes it. */
+  creatorUserId: string;
+  createdAt: Date;
+  expiresAt: Date;
+  lastUsedAt?: Date;
+};
+
+/**
  * Storage record of a non-owner collaborator's observer identity and the gatekeeper accounts they
  * chose for it. Their first admission -- to the workspace, for a "build" collaborator, or to one
  * gadget -- reserves it with no choices before registering its observerId with any gatekeeper, so
@@ -1801,6 +1823,22 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
             return record.state.type === "staged" ? record.state.uploadedAt : null;
           },
         },
+      }),
+
+      // Gadget connection keys (see GadgetConnectionKeyRecord), by the hash of their secret. A
+      // workspace from before keys existed simply has none, so no schema version step is needed.
+      gadgetConnectionKeys: collection<GadgetConnectionKeyRecord>()({
+        primaryKey: "hash",
+        uniqueIndexes: {
+          byId(record: GadgetConnectionKeyRecord) {
+            return record.id;
+          }
+        },
+        nonUniqueIndexes: {
+          byGadget(record: GadgetConnectionKeyRecord) {
+            return record.gadgetId;
+          }
+        }
       }),
 
       // Non-owner collaborators' observer identities, reserved at their first admission and kept,
