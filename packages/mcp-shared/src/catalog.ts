@@ -93,15 +93,15 @@ export async function scopedCatalog(request: CatalogRequest): Promise<ScopedCata
       // push a granted tool past the cut. The filter sees every scanned name, so it records the
       // portal evidence without spending budget on it. A scan that stops early is `truncated`,
       // which `looksLikePortal` already treats as a portal.
+      // A grant may set both: each narrows the listing, so both apply before the budget.
       let sawPortal = false;
-      const include = serverId
-        ? (tool: { name: string }) => toolBelongsToServer(tool.name, serverId)
-        : granted
-          ? (tool: { name: string }) => {
-            if (tool.name === PORTAL_LIST_SERVERS_TOOL) sawPortal = true;
-            return granted.includes(tool.name);
-          }
-          : undefined;
+      const include = serverId === undefined && granted === undefined
+        ? undefined
+        : (tool: { name: string }) => {
+          if (tool.name === PORTAL_LIST_SERVERS_TOOL) sawPortal = true;
+          return (serverId === undefined || toolBelongsToServer(tool.name, serverId))
+            && (granted === undefined || granted.includes(tool.name));
+        };
       const fetched = await fetchTools(
         request.env,
         request.account,

@@ -88,3 +88,13 @@ it("does not call an endpoint a portal without the evidence", async () => {
   const catalog = await scopedCatalog(request({ tools: ["crm_deal_get"] }));
   expect(catalog.isPortal).toBe(false);
 });
+
+it("applies both a server scope and a tool list before the catalog cut", async () => {
+  serve([
+    ...Array.from({ length: 5 }, (_, i) => ({ name: `crm_extra_${i}` })),
+    { name: "crm_deal_get", annotations: { readOnlyHint: true } },
+  ], 1);
+  const catalog = await scopedCatalog(request({ serverId: "crm", tools: ["crm_deal_get"] }));
+  expect(catalog.tools.map(t => t.tool.name)).toEqual(["crm_deal_get"]);
+  expect(catalog.truncated).toBe(false);
+});
