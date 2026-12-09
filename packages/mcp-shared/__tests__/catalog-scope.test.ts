@@ -33,13 +33,17 @@ function request(scope: { tools?: string[]; serverId?: string }) {
   };
 }
 
-beforeEach(() => {
-  fetchTools.mockReset();
+function serve(listing: McpTool[], cut: number) {
   // Like the real client: the include filter runs first, then a cut that a large catalog hits.
   fetchTools.mockImplementation(async (_env, _account, _endpoint, include?: (t: McpTool) => boolean) => {
-    const matching = include ? server.filter(include) : server;
-    return { tools: matching.slice(0, 100), truncated: matching.length > 100 };
+    const matching = include ? listing.filter(include) : listing;
+    return { tools: matching.slice(0, cut), truncated: matching.length > cut };
   });
+}
+
+beforeEach(() => {
+  fetchTools.mockReset();
+  serve(server, 100);
 });
 
 it("fetches a tool-list grant's own tools before the catalog cut", async () => {
@@ -48,7 +52,7 @@ it("fetches a tool-list grant's own tools before the catalog cut", async () => {
   expect(catalog.truncated).toBe(false);
 });
 
-it("keeps the portal's native tools as evidence for a tool-list grant", async () => {
+it("sees the portal from a tool-list grant's listing without keeping its native tools", async () => {
   const catalog = await scopedCatalog(request({ tools: ["crm_deal_get"] }));
   expect(catalog.isPortal).toBe(true);
   expect(catalog.tools.map(t => t.tool.name)).toEqual(["crm_deal_get"]);
@@ -57,4 +61,30 @@ it("keeps the portal's native tools as evidence for a tool-list grant", async ()
 it("leaves an unscoped grant's listing unfiltered", async () => {
   await scopedCatalog(request({}));
   expect(fetchTools.mock.calls[0]?.[3]).toBeUndefined();
+});
+
+it("does not let the portal's own tools displace a granted tool", async () => {
+  serve([
+    { name: "portal_list_servers" },
+    { name: "portal_toggle_servers" },
+    { name: "crm_deal_get", annotations: { readOnlyHint: true } },
+  ], 1);
+  const catalog = await scopedCatalog(request({ tools: ["crm_deal_get"] }));
+  expect(catalog.tools.map(t => t.tool.name)).toEqual(["crm_deal_get"]);
+  expect(catalog.truncated).toBe(false);
+  expect(catalog.isPortal).toBe(true);
+});
+
+it("remembers the portal evidence when the catalog is served from the cache", async () => {
+  const req = request({ tools: ["crm_deal_get"] });
+  await scopedCatalog(req);
+  const cached = await scopedCatalog(req);
+  expect(fetchTools).toHaveBeenCalledTimes(1);
+  expect(cached.isPortal).toBe(true);
+});
+
+it("does not call an endpoint a portal without the evidence", async () => {
+  serve([{ name: "crm_deal_get", annotations: { readOnlyHint: true } }], 100);
+  const catalog = await scopedCatalog(request({ tools: ["crm_deal_get"] }));
+  expect(catalog.isPortal).toBe(false);
 });
