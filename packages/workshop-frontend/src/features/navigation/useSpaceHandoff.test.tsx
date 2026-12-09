@@ -42,6 +42,8 @@ describe('useSpaceHandoff', () => {
     const history = createMemoryHistory({
       initialEntries: [`/?filter=a&space=${DRONE}&filter=b&tab=files#details`],
     })
+    // The entry's own state, which dropping the hint must keep.
+    history.replace(history.location.href, { ...history.location.state, sentinel: 'kept' } as never)
     const seen: string[] = []
     history.subscribe(({ location, action }) => seen.push(`${action.type} ${location.href}`))
     const router = createRouter({ routeTree: createRootRoute({ component: Page }), history })
@@ -51,5 +53,6 @@ describe('useSpaceHandoff', () => {
     expect(history.location.search).toBe('?filter=a&filter=b&tab=files')
     expect(history.location.hash).toBe('#details')
     expect(seen).toEqual([`REPLACE /?filter=a&filter=b&tab=files#details`])
+    expect((history.location.state as { sentinel?: string }).sentinel).toBe('kept')
   })
 })

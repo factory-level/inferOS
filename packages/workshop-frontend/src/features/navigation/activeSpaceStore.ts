@@ -109,7 +109,10 @@ export class ActiveSpaceStore {
         credentials: 'include', cache: 'no-store', signal: abort?.signal,
       })
       if (!response.ok) throw new Error('Could not verify your Space. Return to inferlab to sign in.')
-      const company = readCompany(await response.json(), this.userId)
+      const body: unknown = await response.json()
+      // Stopped while the body was read: a later subscriber reads anew, so this answer shows nothing.
+      if (abort?.signal.aborted) return
+      const company = readCompany(body, this.userId)
       if (!legacy(company) && !versionIsCurrent(this.#state.shownVersion, company.activeSpaceVersion)) {
         // An older choice than the one shown: keep showing that one, with this read's Space list.
         this.#set({ company: { ...company, activeSpaceId: this.#state.activeSpaceId,

@@ -147,6 +147,22 @@ async function tryKey(key: string): Promise<string | undefined> {
 
 const { invalid, forbidden } = CONNECTION_KEY_ERROR_CODES;
 
+
+/**
+ * Removes a collaborator. The revocation restart can overtake the call's reply on a loaded runner
+ * (as in observer-exclusion.test.ts): only that restart is accepted, and each caller then checks the
+ * persisted result itself.
+ */
+async function removeRacingRestart(
+  workspace: { removeCollaborator(profileId: string, keepUsers: string[]): Promise<unknown> }, profileId: string,
+): Promise<void> {
+  await workspace.removeCollaborator(profileId, []).catch((error: unknown) => {
+    if (!(error instanceof Error && error.message === "Gadget restarted to revoke access for a removed collaborator.")) {
+      throw error;
+    }
+  });
+}
+
 describe("making a connection key", () => {
   it("returns the key once and keeps only a hash of its secret", async () => {
     const { workspaceId, gadget, key, info } = await ownerWithKey();
@@ -526,7 +542,7 @@ describe("ending a key", () => {
     expect(await tryKey(key)).toBe("connected");
 
     // Removing them revokes their key in the same step: it is gone before anyone presents it.
-    await workspace.removeCollaborator(profileId, []);
+    await removeRacingRestart(workspace, profileId);
     await expect.poll(() => inWorkspace(workspaceId, ({ impl }) =>
       [...impl.storage.gadgetConnectionKeys.list()].filter(record => record.createdBy.id === profileId).length),
     { timeout: 5000 }).toBe(0);
@@ -609,7 +625,7 @@ describe("ending a key", () => {
     expect(await tryKey(key)).toBe("connected");
 
     // Removing Alice takes Bob's access with her, and his key with it.
-    await workspace.removeCollaborator(aliceId, []);
+    await removeRacingRestart(workspace, aliceId);
     await expect.poll(() => inWorkspace(workspaceId, ({ impl }) =>
       [...impl.storage.gadgetConnectionKeys.list()].filter(record => record.createdBy.id === bobId).length),
     { timeout: 5000 }).toBe(0);

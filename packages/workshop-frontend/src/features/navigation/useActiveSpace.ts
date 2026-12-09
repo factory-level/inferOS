@@ -60,7 +60,8 @@ export const useSpaceHandoff = (store: ActiveSpaceStore | undefined, accepted: R
     store.acknowledge(occurrence)
     if (!hint || !('spaceId' in hint) || hint.spaceId !== spaceId) return
     // The URL exactly as it was, less the hint: repeated keys, their order and the fragment kept.
-    router.history.replace(`${pathname}${withoutSpaceHint(search)}${hash}`)
+    // The entry's own state kept: only the URL changes.
+    router.history.replace(`${pathname}${withoutSpaceHint(search)}${hash}`, router.history.location.state)
   }, [store, accepted, occurrence, search, pathname, hash, router])
 }
 

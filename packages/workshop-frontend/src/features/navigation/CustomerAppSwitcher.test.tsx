@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const DRONE = '00000000-0000-4000-8000-00000000c200'
 const state = vi.hoisted(() => ({
   location: { pathname: '/', searchStr: '', hash: '', href: '/', state: { __TSR_key: 'visit-1' } as Record<string, string> },
-  replace: vi.fn<(href: string) => void>(),
+  replace: vi.fn<(href: string, entryState: unknown) => void>(),
   view: {} as Record<string, unknown>,
 }))
 
@@ -23,6 +23,7 @@ vi.mock('@tanstack/react-router', () => ({
         pathname: state.location.pathname,
         search: state.location.searchStr,
         hash: state.location.hash ? `#${state.location.hash}` : '',
+        state: state.location.state,
       },
     },
   }),
@@ -85,7 +86,7 @@ describe('CustomerAppSwitcher', () => {
     state.view = ready({ store: offered, accepted: new Map([['visit-1', DRONE]]) })
     await act(async () => root.render(<CustomerAppSwitcher />))
     expect(offered.acknowledge).toHaveBeenCalledWith('visit-1')
-    expect(state.replace).toHaveBeenCalledWith('/workspaces/w1?filter=a&filter=b&tab=files#details')
+    expect(state.replace).toHaveBeenCalledWith('/workspaces/w1?filter=a&filter=b&tab=files#details', state.location.state)
   })
 
   it('leaves a hint for another Space in place, though a visit was accepted', async () => {

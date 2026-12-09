@@ -232,4 +232,28 @@ describe('ActiveSpaceStore', () => {
     expect(store.view.error).toBeUndefined()
     expect(store.view.space?.spaceId).toBe(DRONE)
   })
+
+  // The stop can land after the response but before its body is read: that read must then publish
+  // nothing, neither the Space nor a hand-off taken on its answer.
+  it('publishes nothing from a read stopped while its body was still being read', async () => {
+    const calls: string[] = []
+    let releaseBody!: () => void
+    const fetcher = (async (input: URL, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${input.pathname}`)
+      const body = { principalId: 'owner', name: 'Acme', spaces, pod: { inferlab: ORIGIN },
+        activeSpaceId: DRONE, activeSpaceVersion: '4' }
+      // A body that resolves whatever the signal says, as one already buffered does.
+      return { ok: true, json: () => new Promise((resolve) => { releaseBody = () => resolve(body) }) }
+    }) as unknown as typeof fetch
+    const store = new ActiveSpaceStore(ORIGIN, user, fetcher)
+    const unsubscribe = store.subscribe(() => {})
+    store.offer(`?space=${ELECTRICAL}`, 'visit-1')
+    await settle()
+    unsubscribe()                        // stopped once the response is in, before its body is read
+    releaseBody()
+    await settle()
+    expect(calls).toEqual(['GET /auth/company'])
+    expect(store.view.space).toBeUndefined()
+    expect(store.view.error).toBeUndefined()
+  })
 })
