@@ -149,18 +149,25 @@ const { invalid, forbidden } = CONNECTION_KEY_ERROR_CODES;
 
 
 /**
- * Removes a collaborator. The revocation restart can overtake the call's reply on a loaded runner
- * (as in observer-exclusion.test.ts): only that restart is accepted, and each caller then checks the
- * persisted result itself.
+ * Removes a collaborator through the owner's own connection. Removal restarts the workspace to end
+ * the sessions of whoever lost access, about 100ms after the change is saved (scheduleAccessRestart,
+ * which predates connection keys). That delay only gives the reply a head start: on a loaded runner
+ * the restart can still reach the owner first (as observer-exclusion.test.ts allows). So: a reply
+ * that arrives must name the person removed; the restart's own error is the one failure accepted,
+ * and each caller then checks the saved result itself.
  */
 async function removeRacingRestart(
-  workspace: { removeCollaborator(profileId: string, keepUsers: string[]): Promise<unknown> }, profileId: string,
+  workspace: { removeCollaborator(profileId: string, keepUsers: string[]): Promise<{ profile: { id: string } }[]> },
+  profileId: string,
 ): Promise<void> {
-  await workspace.removeCollaborator(profileId, []).catch((error: unknown) => {
-    if (!(error instanceof Error && error.message === "Gadget restarted to revoke access for a removed collaborator.")) {
-      throw error;
-    }
-  });
+  let affected: { profile: { id: string } }[];
+  try {
+    affected = await workspace.removeCollaborator(profileId, []);
+  } catch (error) {
+    if (error instanceof Error && error.message === "Gadget restarted to revoke access for a removed collaborator.") return;
+    throw error;
+  }
+  expect(affected.map(a => a.profile.id)).toContain(profileId);
 }
 
 describe("making a connection key", () => {
