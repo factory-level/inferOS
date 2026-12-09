@@ -6821,7 +6821,7 @@ export interface GadgetClient extends WorkpieceClient {
    */
   createConnectionKey(label: string): Promise<{key: string, info: GadgetConnectionKeyInfo}>;
 
-  /** Lists this gadget's connection keys that have not expired, never with their secrets. */
+  /** The connection keys made here that have not expired, each without its secret. */
   listConnectionKeys(): Promise<GadgetConnectionKeyInfo[]>;
 
   /**
