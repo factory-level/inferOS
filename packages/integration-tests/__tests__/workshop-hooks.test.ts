@@ -134,7 +134,8 @@ it("an enabled hook fires into a restarted workspace; disabled and deleted hooks
   for (const hook of Object.values(hooks)) await ws.enableHook(hook.id);
   expect(await hookState(keys.live)).toEqual({
     enabled: true,
-    target: { workspaceId, gadgetId: hooks.live.gadgetId },
+    // FAC-438: the target names the workspace's InferLab Space; this one is in none.
+    target: { workspaceId, spaceId: null, gadgetId: hooks.live.gadgetId },
     disableCount: 0,
   });
 
