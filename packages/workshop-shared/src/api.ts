@@ -827,7 +827,8 @@ export interface GadgetConnection extends RpcTarget {
   /**
    * Lists this gadget's own actions, as `Overseer.listActions()` pages the workspace's: those the
    * gadget raised through a gatekeeper it binds now. Another gadget's actions on a shared gatekeeper
-   * are not listed, and pages count only the gadget's own entries.
+   * are not listed, and pages count only the gadget's own entries. Each call reads a bounded slice
+   * of history, so a page can be short, even empty, with `nextBeforeId` to continue from.
    */
   listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter}): Promise<ActionHistoryPage>;
 

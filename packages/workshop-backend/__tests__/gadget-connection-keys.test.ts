@@ -9,16 +9,17 @@ import { createExecutionContext, runInDurableObject } from "cloudflare:test";
 import { newWebSocketRpcSession, type RpcStub } from "capnweb";
 import {
   CONNECTION_KEY_ERROR_CODES, MAX_CONNECTION_KEYS_PER_GADGET, getConnectionKeyErrorCode,
-  type PublicApi,
+  type AiChatAuthorInfo, type PublicApi,
 } from "@gadgets/workshop-shared/api";
 import server from "../src/server.js";
+import { ACTION_REPLAY_PAGE_SIZE, GADGET_ACTION_SCAN_CHUNKS } from "../src/overseer.js";
 import type { LoginConnectCallbackImpl, PendingLogin } from "../src/auth/login-flow.js";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import type { UserDurableObject } from "../src/user.js";
 import { SIGN_IN_CHECK_INTERVAL_MS } from "../src/user.js";
 import type { Collection, Singleton } from "@gadgets/typed-storage";
 import type {
-  ActionRecord, GadgetConnectionKeyRecord, GadgetRecord,
+  ActionRecord, CollaboratorRecord, GadgetConnectionKeyRecord, GadgetRecord,
 } from "../src/storage-schema/overseer-storage.js";
 import { putAction } from "./fixtures.js";
 import type { LoginSessionRecord } from "../src/storage-schema/user-storage.js";
@@ -44,14 +45,20 @@ type UserInternals = {
   storage: { sessions: { list(): Iterable<LoginSessionRecord>; put(record: LoginSessionRecord): void } };
 };
 type OverseerInternals = {
-  impl: { storage: {
-    gadgetConnectionKeys: {
-      list(): Iterable<GadgetConnectionKeyRecord>; put(record: GadgetConnectionKeyRecord): void;
+  impl: {
+    storage: {
+      gadgetConnectionKeys: {
+        list(): Iterable<GadgetConnectionKeyRecord>; put(record: GadgetConnectionKeyRecord): void;
+      };
+      gadgets: { get(id: number): GadgetRecord | undefined; put(record: GadgetRecord): void };
+      actions: Collection<ActionRecord, number>;
+      nextActionId: Singleton<number>;
+      collaborators: { get(profileId: string): CollaboratorRecord | undefined; delete(profileId: string): void };
     };
-    gadgets: { get(id: number): GadgetRecord | undefined; put(record: GadgetRecord): void };
-    actions: Collection<ActionRecord, number>;
-    nextActionId: Singleton<number>;
-  } };
+    createConnectionKey(gadgetId: number, label: string, createdBy: AiChatAuthorInfo,
+                        creatorUserId: string): Promise<unknown>;
+    connectionKeySessionCount(hash: string): number;
+  };
 };
 
 // The issuer TestSubjectLoginCallback trusts for the vendor `inferlab`.
@@ -286,6 +293,40 @@ describe("connecting with a key", () => {
     expect(second.nextBeforeId).toBeUndefined();
   });
 
+  it("reads a bounded amount of history per call, however sparse its gadget's actions", async () => {
+    const { workspaceId, workspace, gadget, key } = await ownerWithKey();
+    const gadgetId = await gadget.getId();
+    using other = await workspace.createGadget("Other");
+    const otherId = await other.getId();
+    // This gadget's one action is the oldest of 5000; the rest are the other gadget's.
+    await inWorkspace(workspaceId, ({ impl }) => {
+      for (const id of [gadgetId, otherId]) {
+        const record = impl.storage.gadgets.get(id)!;
+        impl.storage.gadgets.put({ ...record, bindings: { PROJECT: { target: 901 } } });
+      }
+      for (let id = 1; id <= 5000; id++) {
+        putAction(impl.storage, id, { gatekeeperId: 901 });
+        impl.storage.actions.put({ ...impl.storage.actions.get(id)!,
+          caller: { from: "gadget", gadgetId: id === 1 ? gadgetId : otherId } } as never);
+      }
+    });
+
+    using api = await connect();
+    using connection = await api.connectGadget(key);
+    // Each call reads at most GADGET_ACTION_SCAN_CHUNKS chunks, then hands back where it stopped.
+    const calls: { entries: number[], nextBeforeId?: number }[] = [];
+    let beforeId: number | undefined;
+    do {
+      const page = await connection.listActions(beforeId === undefined ? undefined : { beforeId });
+      calls.push({ entries: page.entries.map(entry => entry.id), nextBeforeId: page.nextBeforeId });
+      beforeId = page.nextBeforeId;
+    } while (beforeId !== undefined && calls.length < 10);
+    const perCall = GADGET_ACTION_SCAN_CHUNKS * ACTION_REPLAY_PAGE_SIZE;
+    expect(calls.length).toBe(Math.ceil(5000 / perCall));
+    expect(calls[0]).toEqual({ entries: [], nextBeforeId: 5001 - perCall });
+    expect(calls.flatMap(call => call.entries)).toEqual([1]);
+  });
+
   it("records when the key was last used", async () => {
     const { gadget, key } = await ownerWithKey();
     expect((await gadget.listConnectionKeys())[0]!.lastUsedAt).toBeUndefined();
@@ -347,9 +388,14 @@ describe("ending a key", () => {
   it("revoking it ends the session it was opened on, and every capability handed out there", async () => {
     const { gadget, key, info } = await ownerWithKey();
     using api = await connect();
-    using connection = await api.connectGadget(key);
+    const connection = await api.connectGadget(key);
     using bridge = await connection.connectToGadget();
     const before = await (bridge as any).noSuchMethod().then(() => null, (error: Error) => error.message);
+    // The connection is let go; the bridge it handed out is kept, and still reaches the gadget.
+    connection[Symbol.dispose]();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(await (bridge as any).noSuchMethod().then(() => null, (error: Error) => error.message))
+      .toBe(before);
 
     await gadget.revokeConnectionKey(info.id);
 
@@ -368,13 +414,29 @@ describe("ending a key", () => {
       }
     });
     using api = await connect();
-    using connection = await api.connectGadget(key);
+    const connection = await api.connectGadget(key);
     using bridge = await connection.connectToGadget();
     expect(await connection.listBindings()).toEqual([]);
+    connection[Symbol.dispose]();  // only the bridge is kept
 
     await expect.poll(() => (bridge as any).noSuchMethod().then(() => "", (error: Error) => error.message),
       { timeout: 5000 }).toMatch(sessionEnded);
     expect(await tryKey(key)).toBe(invalid);
+  });
+
+  it("forgets a session once it has closed", async () => {
+    const { workspaceId, key } = await ownerWithKey();
+    const hash = await inWorkspace(workspaceId, ({ impl }) => [...impl.storage.gadgetConnectionKeys.list()][0]!.hash);
+    const count = () => inWorkspace(workspaceId, ({ impl }) => impl.connectionKeySessionCount(hash));
+    {
+      using api = await connect();
+      using _connection = await api.connectGadget(key);
+      expect(await count()).toBe(1);
+    }
+    // The next session's registration checks the others, and the closed one is gone.
+    using api = await connect();
+    using _connection = await api.connectGadget(key);
+    await expect.poll(count).toBe(1);
   });
 
   it("a gadget can't revoke another gadget's key", async () => {
@@ -455,6 +517,64 @@ describe("ending a key", () => {
     expect(await reopened.addCollaborator(userName(builder.token), "workspace")).not.toBeNull();
     await expect.poll(() => tryKey(key), { timeout: 5000 }).toBe(invalid);
   });
+
+  it("a mint in flight when its creator loses build access puts no key", async () => {
+    const { workspace, workspaceId, gadget } = await ownerWithKey();
+    const gadgetId = await gadget.getId();
+    const builder = await signIn();
+    expect(await workspace.addCollaborator(userName(builder.token), "workspace")).not.toBeNull();
+    using api = await connect();
+    using user = await api.authenticate(builder.token);
+    const profileId = (await user.whoami()).id;
+    using shared = await user.openWorkspace(workspaceId);
+
+    const outcome = await inWorkspace(workspaceId, async ({ impl }) => {
+      const before = [...impl.storage.gadgetConnectionKeys.list()].length;
+      const profile = impl.storage.collaborators.get(profileId)!.profile;
+      // The mint starts, and while it waits the creator's grant goes.
+      const mint = impl.createConnectionKey(gadgetId, "Racing", profile, "builder-user-do");
+      impl.storage.collaborators.delete(profileId);
+      const result = await mint.then(() => "minted", (error: Error) => error.message);
+      return { result, added: [...impl.storage.gadgetConnectionKeys.list()].length - before };
+    });
+    expect(outcome.result).not.toBe("minted");
+    expect(outcome.added).toBe(0);
+    void shared;
+  });
+
+  it("a key lost through the permission graph stays revoked when the access comes back", async () => {
+    const { owner, workspace, workspaceId, gadget } = await ownerWithKey();
+    const gadgetId = await gadget.getId();
+    // Alice is the owner's collaborator; Bob is Alice's, so Bob's access runs through Alice.
+    const alice = await signIn();
+    const bob = await signIn();
+    expect(await workspace.addCollaborator(userName(alice.token), "workspace")).not.toBeNull();
+    using aliceApi = await connect();
+    using aliceUser = await aliceApi.authenticate(alice.token);
+    const aliceId = (await aliceUser.whoami()).id;
+    using aliceWorkspace = await aliceUser.openWorkspace(workspaceId);
+    expect(await aliceWorkspace.addCollaborator(userName(bob.token), "workspace")).not.toBeNull();
+    using bobApi = await connect();
+    using bobUser = await bobApi.authenticate(bob.token);
+    const bobId = (await bobUser.whoami()).id;
+    using bobWorkspace = await bobUser.openWorkspace(workspaceId);
+    using bobGadget = await bobWorkspace.getGadget(gadgetId);
+    const { key } = await bobGadget.createConnectionKey("Bob's Work");
+    expect(await tryKey(key)).toBe("connected");
+
+    // Removing Alice takes Bob's access with her, and his key with it.
+    await workspace.removeCollaborator(aliceId, []);
+    await expect.poll(() => inWorkspace(workspaceId, ({ impl }) =>
+      [...impl.storage.gadgetConnectionKeys.list()].filter(record => record.createdBy.id === bobId).length),
+    { timeout: 5000 }).toBe(0);
+
+    // Bob's access comes back, directly from the owner; his key doesn't.
+    using ownerApi = await connect();
+    using ownerUser = await ownerApi.authenticate(owner.token);
+    using reopened = await ownerUser.openWorkspace(workspaceId);
+    expect(await reopened.addCollaborator(userName(bob.token), "workspace")).not.toBeNull();
+    await expect.poll(() => tryKey(key), { timeout: 5000 }).toBe(invalid);
+  }, 15000);
 
   it("allows no more than the per-gadget limit, even when minted at once", async () => {
     const { gadget } = await ownerWithKey();

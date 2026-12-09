@@ -864,11 +864,13 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
   users: DurableObjectNamespace<UserDurableObject>;
 
   // `abortSession` closes the connection; absent for a one-shot HTTP batch, which has none.
+  // `sessionClosed` says whether the connection has closed, by either end.
   constructor(private ctx: ExecutionContext, private env: Env,
       abortSession: ((reason: Error) => void) | undefined,
       private accessSession: { payload: JWTPayload; jwt: string } | undefined,
       private cliAdminsOnly: boolean,
-      private via: AdminVia) {
+      private via: AdminVia,
+      private sessionClosed: () => boolean = () => false) {
     super();
     this.users = this.ctx.exports.UserDurableObject;
     this.#connection = abortSession ? { close: abortSession, signingOut: false } : undefined;
@@ -1037,14 +1039,19 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
         this.#connection?.close(new Error(`lost connection to workspace DO (gadget ${workspaceId})`));
       }
     };
-    // Ends this whole API session when the key is revoked or expires, or its gadget is removed, so
-    // every capability the connection handed out ends with it.
+    // This whole API session, for the workspace to end when the key is revoked or expires, or its
+    // gadget is removed, so every capability handed out on it ends with the key.
     let endSession = () => {
       this.#connection?.close(createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.invalid));
     };
+    // Answers while this session is open; once it has closed it throws, and the workspace forgets
+    // the session (see OverseerImpl.addConnectionKeySession).
+    let pingSession = () => {
+      if (this.sessionClosed()) throw new Error("This API session has closed.");
+    };
     let connection;
     try {
-      connection = await overseers.get(overseerId).connectGadget(await keyHash, notifyClosed, endSession);
+      connection = await overseers.get(overseerId).connectGadget(await keyHash, notifyClosed, endSession, pingSession);
     } catch (error) {
       // Native RPC from the workspace's DO keeps the message but not the code; the client reads the code.
       let code = error instanceof Error ? (Object.keys(CONNECTION_KEY_ERROR_MESSAGES) as ConnectionKeyErrorCode[])
@@ -1258,6 +1265,8 @@ export default {
       // HACK: Implement `abortSession` callback by closing the websocket.
       // TODO: When ctx.abort() becomes non-experimental, consider using that instead.
       let abortController = new AbortController();
+      // Set when the WebSocket closes, from either end (see newWorkersWebSocketRpcResponse).
+      let socketClosed = false;
       let abortSession = (reason: Error) => {
         // Closing the socket fails no invocation, so nothing else logs this.
         logger.warn("aborting api session", { event: "session.abort", error: reason });
@@ -1276,8 +1285,9 @@ export default {
       let connected = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
       return await newWorkersRpcResponse(req,
           new PublicApiImpl(ctx, env, connected ? abortSession : undefined, accessSession,
-              !local && cli, cli ? "cli" : "api"),
-          { abortSignal: abortController.signal });
+              !local && cli, cli ? "cli" : "api",
+              () => socketClosed || abortController.signal.aborted),
+          { abortSignal: abortController.signal, onClose: () => { socketClosed = true; } });
     }
 
     return new Response("Not Found", {status: 404});
@@ -1292,6 +1302,8 @@ export default {
 type ExtendedRpcSessionOptions = RpcSessionOptions & {
   // Abort WebSocket sessions when this AbortSignal is aborted. (No effect on HTTP batch sessions.)
   abortSignal: AbortSignal;
+  // Called once the WebSocket closes or errors, from either end. (Never for HTTP batch sessions.)
+  onClose?: () => void;
 };
 
 // Clone of newWorkersRpcResponse() from Cap'n Web, except the `options` has been extended with
@@ -1322,6 +1334,10 @@ function newWorkersWebSocketRpcResponse(
   let pair = new WebSocketPair();
   let server = pair[0];
   server.accept()
+  if (options?.onClose) {
+    server.addEventListener("close", options.onClose);
+    server.addEventListener("error", options.onClose);
+  }
   let stub = newWebSocketRpcSession(server, localMain, options);
 
   // -- ADDED FOR GADGETS --

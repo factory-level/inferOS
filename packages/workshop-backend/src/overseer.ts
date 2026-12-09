@@ -2244,10 +2244,17 @@ class OverseerImpl implements AgentHooks {
     if (label.length < 1 || label.length > 100) {
       throw new Error("A connection key's label must be 1 to 100 characters.");
     }
+    let sharing = await this.getSharingManager();
+    let ownerProfileId = await this.getOwnerProfileId();
     let {secret, hash} = await newSecretToken();
     // From here to the put there is no await, so concurrent mints can't both pass the limit, and a
-    // gadget removed while the hash was computed is caught.
+    // gadget removed, or the creator's "build" access lost, while this mint waited is caught: a
+    // revocation sweep that ran in the meantime can't miss a key put after it.
     this.getGadgetRecord(gadgetId);
+    if (createdBy.id !== ownerProfileId &&
+        sharing.computeEffectiveAccess().get(createdBy.id)?.role !== "build") {
+      throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied);
+    }
     let now = new Date();
     this.#dropExpiredConnectionKeys(gadgetId, now);
     if (Array.from(this.storage.gadgetConnectionKeys.byGadget.get(gadgetId)).length
@@ -2275,28 +2282,76 @@ class OverseerImpl implements AgentHooks {
     if (record?.gadgetId === gadgetId) this.#deleteConnectionKey(record);
   }
 
-  // Sessions opened with each key (by hash), each with the callback that ends it. Deleting a key
-  // ends them, so nothing it handed out -- the gadget's server-side stub included -- outlives it.
-  #connectionKeySessions = new Map<string, Set<() => void>>();
+  // The API sessions opened with each key (by hash). A session is tracked for its own lifetime, not
+  // the GadgetConnection's: a capability it handed out (connectToGadget()'s stub) can outlive the
+  // connection, so only ending the session ends it. Deleting the key ends every session; each
+  // session also ends itself when the key expires. A session found gone (its ping fails) is
+  // forgotten; every new registration checks the others, so the map holds only live sessions.
+  #connectionKeySessions = new Map<string, Set<ConnectionKeySession>>();
 
-  // Registers a session opened with the key `hash`; returns its unregistration.
-  addConnectionKeySession(hash: string, end: () => void): () => void {
+  addConnectionKeySession(hash: string, end: NativeRpcStub<() => void>,
+                          ping: NativeRpcStub<() => void>): void {
+    this.#pruneConnectionKeySessions();
     let sessions = this.#connectionKeySessions.get(hash);
     if (!sessions) this.#connectionKeySessions.set(hash, sessions = new Set());
-    sessions.add(end);
-    return () => {
-      sessions.delete(end);
-      if (sessions.size === 0 && this.#connectionKeySessions.get(hash) === sessions) {
-        this.#connectionKeySessions.delete(hash);
+    let session: ConnectionKeySession = {end, ping};
+    sessions.add(session);
+    this.#armConnectionKeyExpiry(hash, session);
+  }
+
+  // Ends `session` once its key expires, re-arming while the expiry is beyond one timer's reach.
+  #armConnectionKeyExpiry(hash: string, session: ConnectionKeySession): void {
+    let record = this.storage.gadgetConnectionKeys.get(hash);
+    if (!record) return this.#endConnectionKeySession(hash, session);
+    let delay = Math.min(record.expiresAt.getTime() - Date.now(), MAX_TIMER_MS);
+    session.timer = setTimeout(() => {
+      try {
+        this.liveConnectionKey(hash);
+      } catch {
+        return;  // liveConnectionKey deleted the expired key, which ended its sessions
       }
-    };
+      this.#armConnectionKeyExpiry(hash, session);
+    }, Math.max(delay, 0));
+  }
+
+  #forgetConnectionKeySession(hash: string, session: ConnectionKeySession): void {
+    clearTimeout(session.timer);
+    let sessions = this.#connectionKeySessions.get(hash);
+    sessions?.delete(session);
+    if (sessions?.size === 0) this.#connectionKeySessions.delete(hash);
+    session.end[Symbol.dispose]();
+    session.ping[Symbol.dispose]();
+  }
+
+  #endConnectionKeySession(hash: string, session: ConnectionKeySession): void {
+    let ended = session.end();
+    this.#forgetConnectionKeySession(hash, session);
+    this.ctx.waitUntil(ended.catch(() => {}));  // a session already gone has nothing to end
+  }
+
+  // Forgets every tracked session whose ping fails: its API session has closed.
+  #pruneConnectionKeySessions(): void {
+    for (let [hash, sessions] of this.#connectionKeySessions) {
+      for (let session of sessions) {
+        this.ctx.waitUntil(session.ping().catch(() => {
+          if (this.#connectionKeySessions.get(hash)?.has(session)) {
+            this.#forgetConnectionKeySession(hash, session);
+          }
+        }));
+      }
+    }
+  }
+
+  // How many sessions are tracked under `hash`. For tests.
+  connectionKeySessionCount(hash: string): number {
+    return this.#connectionKeySessions.get(hash)?.size ?? 0;
   }
 
   #deleteConnectionKey(record: GadgetConnectionKeyRecord): void {
     this.storage.gadgetConnectionKeys.delete(record.hash);
-    let sessions = this.#connectionKeySessions.get(record.hash);
-    this.#connectionKeySessions.delete(record.hash);
-    for (let end of sessions ?? []) end();
+    // A copy: ending a session takes it out of the set.
+    let sessions = Array.from(this.#connectionKeySessions.get(record.hash) ?? []);
+    for (let session of sessions) this.#endConnectionKeySession(record.hash, session);
   }
 
   // Revokes the keys of everyone in `affected` who no longer holds "build" access: a key is the
@@ -11672,11 +11727,12 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * `keyHash` is the SHA-256 hex of the key's secret. The creator is admitted exactly as their own
    * open() would admit them, so their access is checked here every time; only a "build" admission
    * counts, and a creator found without it has their keys revoked. `notifyClosed` is as for
-   * open(). `endSession` ends the caller's whole API session; it is called when the key is revoked
-   * or expires, or its gadget is removed, so no capability the connection handed out outlives it.
+   * open(). `endSession` closes the caller's whole API session and `pingSession` answers while it is
+   * open: the session is ended when the key is revoked or expires, or its gadget is removed, so no
+   * capability handed out on it outlives the key.
    */
   async connectGadget(keyHash: string, notifyClosed: NativeRpcStub<() => void>,
-                      endSession: NativeRpcStub<() => void>)
+                      endSession: NativeRpcStub<() => void>, pingSession: NativeRpcStub<() => void>)
       : Promise<GadgetConnection> {
     let key = this.impl.liveConnectionKey(keyHash);
     let overseer: Overseer;
@@ -11700,8 +11756,8 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.forbidden);
     }
     let gadget = await overseer.getGadget(key.gadgetId);
-    return new GadgetConnectionImpl(this.impl, keyHash, key.gadgetId, overseer, gadget,
-        endSession.dup());
+    this.impl.addConnectionKeySession(keyHash, endSession.dup(), pingSession.dup());
+    return new GadgetConnectionImpl(this.impl, keyHash, key.gadgetId, overseer, gadget);
   }
 
   #getExternalChat(externalChatKey: string): ExternalChatRecord | undefined {
@@ -14646,55 +14702,30 @@ function connectionKeyInfo(record: GadgetConnectionKeyRecord): GadgetConnectionK
 // The longest setTimeout delay the runtime honors; a longer one fires at once.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
+/** Chunks of ACTION_REPLAY_PAGE_SIZE records one GadgetConnection.listActions() call reads at most. */
+export const GADGET_ACTION_SCAN_CHUNKS = 8;
+
+// The API session a connection key was opened on, as the Worker hands it to the workspace (see
+// PublicApiImpl.connectGadget): `end` closes it, `ping` answers while it is open.
+type ConnectionKeySession = {
+  end: NativeRpcStub<() => void>;
+  ping: NativeRpcStub<() => void>;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
 // What a connection key opens (see PublicApi.connectGadget): one gadget, through the "build"
 // session OverseerDurableObject.connectGadget() opened as the key's creator. Every call first checks
-// that the key is still live. Revoking the key, its expiry, or removing its gadget also ends the
-// caller's whole API session (`endSession`), so a capability handed out earlier -- the gadget's
-// server-side stub from connectToGadget() -- can't outlive the key either.
+// that the key is still live. Ending the key also ends the API session it was opened on (see
+// OverseerImpl.addConnectionKeySession), so a capability handed out earlier -- the gadget's
+// server-side stub from connectToGadget() -- can't outlive the key, even once this is disposed.
 @validateRpc()
 class GadgetConnectionImpl extends RpcTarget implements GadgetConnection {
-  #unregister: () => void;
-  #expiryTimer?: ReturnType<typeof setTimeout>;
-
   constructor(private impl: OverseerImpl, private keyHash: string, private gadgetId: WorkpieceId,
-              private overseer: OverseerClientInterface, private gadget: RpcStub<GadgetClient>,
-              private endSession: NativeRpcStub<() => void>) {
+              private overseer: OverseerClientInterface, private gadget: RpcStub<GadgetClient>) {
     super();
-    this.#unregister = impl.addConnectionKeySession(keyHash, () => this.#end());
-    this.#armExpiry();
-  }
-
-  // Ends the session once the key expires, re-arming when the expiry is beyond one timer's reach.
-  #armExpiry(): void {
-    let record = this.impl.storage.gadgetConnectionKeys.get(this.keyHash);
-    if (!record) return this.#end();
-    let delay = Math.min(record.expiresAt.getTime() - Date.now(), MAX_TIMER_MS);
-    this.#expiryTimer = setTimeout(() => {
-      try {
-        this.impl.liveConnectionKey(this.keyHash);
-      } catch {
-        return this.#end();  // liveConnectionKey deleted the expired key, which ended the session
-      }
-      this.#armExpiry();
-    }, Math.max(delay, 0));
-  }
-
-  #ended = false;
-  #end(): void {
-    if (this.#ended) return;
-    this.#ended = true;
-    clearTimeout(this.#expiryTimer);
-    this.#unregister();
-    this.impl.ctx.waitUntil(this.endSession().catch(() => {}).finally(() => {
-      this.endSession[Symbol.dispose]();
-    }));
   }
 
   [Symbol.dispose]() {
-    clearTimeout(this.#expiryTimer);
-    this.#unregister();
-    if (!this.#ended) this.endSession[Symbol.dispose]();
-    this.#ended = true;
     this.gadget[Symbol.dispose]();
     this.overseer[Symbol.dispose]();
   }
@@ -14727,24 +14758,29 @@ class GadgetConnectionImpl extends RpcTarget implements GadgetConnection {
       throw new TypeError(`Invalid beforeId: ${beforeId}`);
     }
     let bound = this.#boundGatekeepers();
+    // Nothing the gadget binds raised anything it can see: no history to read.
+    if (bound.size === 0) return {entries: []};
     let actions = this.impl.storage.actions;
     let matches: ActionRecord[] = [];
     let end = beforeId;
-    while (matches.length <= ACTION_HISTORY_PAGE_DEFAULT_LIMIT) {
+    // The work is bounded, not just the results: after GADGET_ACTION_SCAN_CHUNKS chunks a page
+    // ends where the scan stopped, perhaps short or empty, and `nextBeforeId` resumes from there.
+    for (let chunks = 0; chunks < GADGET_ACTION_SCAN_CHUNKS; chunks++) {
       let range = {end, reverse: true, limit: ACTION_REPLAY_PAGE_SIZE};
       let chunk = [...(filter === "all" ? actions.list(range) : actions.byHistoryFilter.get(filter, range))];
       for (let record of chunk) {
-        if (this.#inScope(record, bound)) matches.push(record);
+        if (!this.#inScope(record, bound)) continue;
+        if (matches.length === ACTION_HISTORY_PAGE_DEFAULT_LIMIT) {
+          return {entries: matches.map(actionRecordToLog), nextBeforeId: matches.at(-1)!.id};
+        }
+        matches.push(record);
       }
-      if (chunk.length < ACTION_REPLAY_PAGE_SIZE) break;
+      if (chunk.length < ACTION_REPLAY_PAGE_SIZE) {
+        return {entries: matches.map(actionRecordToLog)};
+      }
       end = chunk.at(-1)!.id;
     }
-    let more = matches.length > ACTION_HISTORY_PAGE_DEFAULT_LIMIT;
-    let page = matches.slice(0, ACTION_HISTORY_PAGE_DEFAULT_LIMIT);
-    return {
-      entries: page.map(actionRecordToLog),
-      nextBeforeId: more ? page.at(-1)!.id : undefined,
-    };
+    return {entries: matches.map(actionRecordToLog), nextBeforeId: end};
   }
 
   async approveAction(id: number): Promise<void> {
