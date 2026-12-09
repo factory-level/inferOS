@@ -140,7 +140,8 @@ export interface PublicApi extends RpcTarget {
    *
    * Refuses with `CONNECTION_KEY_ERROR_CODES.invalid` a key that is unknown, revoked or expired, or
    * whose gadget or workspace is gone, and with `CONNECTION_KEY_ERROR_CODES.forbidden` one whose
-   * creator can no longer build in the workspace.
+   * creator can no longer build in the workspace. Losing "build" access revokes the creator's keys
+   * for good: they stay refused even if the access comes back.
    */
   connectGadget(key: string): Promise<GadgetConnection>;
 
@@ -798,8 +799,9 @@ export type GadgetConnectionKeyInfo = {
 
 /**
  * Connection to one gadget opened with a connection key (`PublicApi.connectGadget()`). It reaches
- * only that gadget, as the key's creator, and stops working once the key is revoked or expires.
- * Every read still goes through the gadget's bindings, so each binding's own checks still decide.
+ * only that gadget, as the key's creator. Revoking the key, its expiry, removing the gadget or the
+ * creator losing "build" access ends the key, and ends the whole API session it was opened on, so
+ * nothing it handed out (such as `connectToGadget()`'s stub) outlives it. Every read still goes through the gadget's bindings, so each binding's own checks still decide.
  */
 /** What a `GadgetConnection` reaches, and as whom. */
 export type GadgetConnectionMetadata = {
@@ -823,16 +825,16 @@ export interface GadgetConnection extends RpcTarget {
   connectToGadget(): Promise<RpcStub<any>>;
 
   /**
-   * Lists the workspace's action history (`Overseer.listActions()`), keeping only the entries of
-   * gatekeepers this gadget binds. A page may so hold fewer entries than another; `nextBeforeId`
-   * still says whether an older page exists.
+   * Lists this gadget's own actions, as `Overseer.listActions()` pages the workspace's: those the
+   * gadget raised through a gatekeeper it binds now. Another gadget's actions on a shared gatekeeper
+   * are not listed, and pages count only the gadget's own entries.
    */
   listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter}): Promise<ActionHistoryPage>;
 
-  /** Approves a pending action of a gatekeeper this gadget binds, as the key's creator (`Overseer.approveAction()`). */
+  /** Approves one of this gadget's own pending actions (see listActions), as the key's creator. Never a creation. */
   approveAction(id: number): Promise<void>;
 
-  /** Rejects a pending action of a gatekeeper this gadget binds, as the key's creator (`Overseer.rejectAction()`). */
+  /** Rejects one of this gadget's own pending actions (see listActions), as the key's creator. */
   rejectAction(id: number): Promise<void>;
 }
 

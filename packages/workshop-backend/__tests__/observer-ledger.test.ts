@@ -282,7 +282,10 @@ describe("observation persistence", () => {
     seedConnection(impl);
     let sharing = await impl.getSharingManager();
     // A collaborator who joined through a link loses access once the owner invites only directly.
-    sharing.computeAffectedByOwnerInvitesOnly = () => ["link-user"];
+    sharing.computeAffectedByOwnerInvitesOnly = () => [{
+      profile: { type: "user", id: "link-user", name: "Link user" }, addedBy: [],
+      oldAccess: { role: "build" }, newAccess: null,
+    }] as never;
     impl.getSharingManager = async () => sharing;
     let before = impl.storage.nextActionId.get();
     let put = impl.storage.actions.put.bind(impl.storage.actions);

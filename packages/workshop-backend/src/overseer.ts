@@ -2222,7 +2222,9 @@ class OverseerImpl implements AgentHooks {
 
     let affectedChats = this.#chatsProposing(id);
     let facetName = this.gadgetFacetName(id);
-    this.storage.gadgetConnectionKeys.byGadget.delete(id);
+    for (let key of Array.from(this.storage.gadgetConnectionKeys.byGadget.get(id))) {
+      this.#deleteConnectionKey(key);
+    }
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
     this.#runningChatIds.delete(id);
     this.ctx.facets.delete(facetName);
@@ -2242,6 +2244,10 @@ class OverseerImpl implements AgentHooks {
     if (label.length < 1 || label.length > 100) {
       throw new Error("A connection key's label must be 1 to 100 characters.");
     }
+    let {secret, hash} = await newSecretToken();
+    // From here to the put there is no await, so concurrent mints can't both pass the limit, and a
+    // gadget removed while the hash was computed is caught.
+    this.getGadgetRecord(gadgetId);
     let now = new Date();
     this.#dropExpiredConnectionKeys(gadgetId, now);
     if (Array.from(this.storage.gadgetConnectionKeys.byGadget.get(gadgetId)).length
@@ -2249,9 +2255,6 @@ class OverseerImpl implements AgentHooks {
       throw new Error(`This gadget already has ${MAX_CONNECTION_KEYS_PER_GADGET} connection keys. ` +
           "Revoke one first.");
     }
-    let {secret, hash} = await newSecretToken();
-    // The gadget may have been removed while the hash was computed.
-    this.getGadgetRecord(gadgetId);
     let record: GadgetConnectionKeyRecord = {
       hash, id: crypto.randomUUID(), gadgetId, label, createdBy, creatorUserId,
       createdAt: now, expiresAt: new Date(now.getTime() + CONNECTION_KEY_LIFETIME_MS),
@@ -2269,7 +2272,49 @@ class OverseerImpl implements AgentHooks {
   revokeConnectionKey(gadgetId: WorkpieceId, id: string): void {
     let record = this.storage.gadgetConnectionKeys.byId.get(id);
     // A key of another gadget is not this gadget's to revoke; it is treated as already gone.
-    if (record?.gadgetId === gadgetId) this.storage.gadgetConnectionKeys.delete(record.hash);
+    if (record?.gadgetId === gadgetId) this.#deleteConnectionKey(record);
+  }
+
+  // Sessions opened with each key (by hash), each with the callback that ends it. Deleting a key
+  // ends them, so nothing it handed out -- the gadget's server-side stub included -- outlives it.
+  #connectionKeySessions = new Map<string, Set<() => void>>();
+
+  // Registers a session opened with the key `hash`; returns its unregistration.
+  addConnectionKeySession(hash: string, end: () => void): () => void {
+    let sessions = this.#connectionKeySessions.get(hash);
+    if (!sessions) this.#connectionKeySessions.set(hash, sessions = new Set());
+    sessions.add(end);
+    return () => {
+      sessions.delete(end);
+      if (sessions.size === 0 && this.#connectionKeySessions.get(hash) === sessions) {
+        this.#connectionKeySessions.delete(hash);
+      }
+    };
+  }
+
+  #deleteConnectionKey(record: GadgetConnectionKeyRecord): void {
+    this.storage.gadgetConnectionKeys.delete(record.hash);
+    let sessions = this.#connectionKeySessions.get(record.hash);
+    this.#connectionKeySessions.delete(record.hash);
+    for (let end of sessions ?? []) end();
+  }
+
+  // Revokes the keys of everyone in `affected` who no longer holds "build" access: a key is the
+  // creator's grant, so losing the access behind it ends it for good, even if access comes back.
+  // Call in the same synchronous step as the sharing change.
+  revokeConnectionKeysOfLostBuilders(affected: AffectedCollaborator[]): void {
+    let lost = new Set(affected.filter(a => a.newAccess?.role !== "build").map(a => a.profile.id));
+    if (lost.size === 0) return;
+    for (let record of Array.from(this.storage.gadgetConnectionKeys.list())) {
+      if (lost.has(record.createdBy.id)) this.#deleteConnectionKey(record);
+    }
+  }
+
+  // Revokes every key `creatorProfileId` made: they were found without "build" access.
+  revokeConnectionKeysOf(creatorProfileId: string): void {
+    for (let record of Array.from(this.storage.gadgetConnectionKeys.list())) {
+      if (record.createdBy.id === creatorProfileId) this.#deleteConnectionKey(record);
+    }
   }
 
   // The live key record whose secret hashes to `hash`, or a CONNECTION_KEY_ERROR_CODES.invalid
@@ -2279,7 +2324,7 @@ class OverseerImpl implements AgentHooks {
     let now = new Date();
     if (!record || record.expiresAt <= now || this.storage.deleting.get() ||
         this.storage.gadgets.get(record.gadgetId)?.type !== "gadget") {
-      if (record) this.storage.gadgetConnectionKeys.delete(hash);
+      if (record) this.#deleteConnectionKey(record);
       throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.invalid);
     }
     if (!record.lastUsedAt || now.getTime() - record.lastUsedAt.getTime() >= 60_000) {
@@ -2291,7 +2336,7 @@ class OverseerImpl implements AgentHooks {
 
   #dropExpiredConnectionKeys(gadgetId: WorkpieceId, now: Date): void {
     for (let record of Array.from(this.storage.gadgetConnectionKeys.byGadget.get(gadgetId))) {
-      if (record.expiresAt <= now) this.storage.gadgetConnectionKeys.delete(record.hash);
+      if (record.expiresAt <= now) this.#deleteConnectionKey(record);
     }
   }
 
@@ -6031,6 +6076,7 @@ class OverseerImpl implements AgentHooks {
 
       if (sharing && baseline) {
         let affected = sharing.computeAffectedByOwnerInvitesOnly(baseline);
+        this.revokeConnectionKeysOfLostBuilders(affected);
         if (affected.length > 0) {
           let refresh = this.refreshAffectedCollaboratorListings(affected);
           // Anyone who joined through a link or through another collaborator just lost access (or
@@ -11625,9 +11671,12 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * Opens the gadget a connection key reaches, as the key's creator (see PublicApi.connectGadget).
    * `keyHash` is the SHA-256 hex of the key's secret. The creator is admitted exactly as their own
    * open() would admit them, so their access is checked here every time; only a "build" admission
-   * counts. `notifyClosed` is as for open().
+   * counts, and a creator found without it has their keys revoked. `notifyClosed` is as for
+   * open(). `endSession` ends the caller's whole API session; it is called when the key is revoked
+   * or expires, or its gadget is removed, so no capability the connection handed out outlives it.
    */
-  async connectGadget(keyHash: string, notifyClosed: NativeRpcStub<() => void>)
+  async connectGadget(keyHash: string, notifyClosed: NativeRpcStub<() => void>,
+                      endSession: NativeRpcStub<() => void>)
       : Promise<GadgetConnection> {
     let key = this.impl.liveConnectionKey(keyHash);
     let overseer: Overseer;
@@ -11639,6 +11688,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
         throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.invalid);
       }
       if (code === OPEN_WORKSPACE_ERROR_CODES.workspaceAccessDenied) {
+        this.impl.revokeConnectionKeysOf(key.createdBy.id);
         throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.forbidden);
       }
       throw err;
@@ -11646,10 +11696,12 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
     if (!(overseer instanceof OverseerClientInterface)) {
       // A "use" admission: the creator can no longer build here.
       if (overseer instanceof UseOverseerInterface) overseer[Symbol.dispose]();
+      this.impl.revokeConnectionKeysOf(key.createdBy.id);
       throw createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.forbidden);
     }
     let gadget = await overseer.getGadget(key.gadgetId);
-    return new GadgetConnectionImpl(this.impl, keyHash, key.gadgetId, overseer, gadget);
+    return new GadgetConnectionImpl(this.impl, keyHash, key.gadgetId, overseer, gadget,
+        endSession.dup());
   }
 
   #getExternalChat(externalChatKey: string): ExternalChatRecord | undefined {
@@ -13765,6 +13817,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       : Promise<AffectedCollaborator[]> {
     let affected = (await this.impl.getSharingManager())
         .removeCollaborator(this.#sharingCaller(), profileId, keepUsers, gadgetId);
+    this.impl.revokeConnectionKeysOfLostBuilders(affected);
     let refresh = this.impl.refreshAffectedCollaboratorListings(affected);
     // Schedule the restart in the same synchronous step as the sharing mutation: the revoked
     // collaborator's live sessions must not outlive the cleanup below, which crosses gatekeeper
@@ -13794,6 +13847,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async revokeShareLink(linkId: string, keepUsers: string[]): Promise<AffectedCollaborator[]> {
     let affected = (await this.impl.getSharingManager())
         .revokeShareLink(this.#sharingCaller(), linkId, keepUsers);
+    this.impl.revokeConnectionKeysOfLostBuilders(affected);
     let refresh = this.impl.refreshAffectedCollaboratorListings(affected);
     // User DO cleanup is already journaled; restart live sessions before observer teardown.
     if (affected.length > 0) {
@@ -14589,17 +14643,58 @@ function connectionKeyInfo(record: GadgetConnectionKeyRecord): GadgetConnectionK
   return {id, label, createdBy, createdAt, expiresAt, ...(lastUsedAt ? {lastUsedAt} : {})};
 }
 
+// The longest setTimeout delay the runtime honors; a longer one fires at once.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 // What a connection key opens (see PublicApi.connectGadget): one gadget, through the "build"
 // session OverseerDurableObject.connectGadget() opened as the key's creator. Every call first checks
-// that the key is still live, so revoking it, or its expiry, ends the connection at its next call.
+// that the key is still live. Revoking the key, its expiry, or removing its gadget also ends the
+// caller's whole API session (`endSession`), so a capability handed out earlier -- the gadget's
+// server-side stub from connectToGadget() -- can't outlive the key either.
 @validateRpc()
 class GadgetConnectionImpl extends RpcTarget implements GadgetConnection {
+  #unregister: () => void;
+  #expiryTimer?: ReturnType<typeof setTimeout>;
+
   constructor(private impl: OverseerImpl, private keyHash: string, private gadgetId: WorkpieceId,
-              private overseer: OverseerClientInterface, private gadget: RpcStub<GadgetClient>) {
+              private overseer: OverseerClientInterface, private gadget: RpcStub<GadgetClient>,
+              private endSession: NativeRpcStub<() => void>) {
     super();
+    this.#unregister = impl.addConnectionKeySession(keyHash, () => this.#end());
+    this.#armExpiry();
+  }
+
+  // Ends the session once the key expires, re-arming when the expiry is beyond one timer's reach.
+  #armExpiry(): void {
+    let record = this.impl.storage.gadgetConnectionKeys.get(this.keyHash);
+    if (!record) return this.#end();
+    let delay = Math.min(record.expiresAt.getTime() - Date.now(), MAX_TIMER_MS);
+    this.#expiryTimer = setTimeout(() => {
+      try {
+        this.impl.liveConnectionKey(this.keyHash);
+      } catch {
+        return this.#end();  // liveConnectionKey deleted the expired key, which ended the session
+      }
+      this.#armExpiry();
+    }, Math.max(delay, 0));
+  }
+
+  #ended = false;
+  #end(): void {
+    if (this.#ended) return;
+    this.#ended = true;
+    clearTimeout(this.#expiryTimer);
+    this.#unregister();
+    this.impl.ctx.waitUntil(this.endSession().catch(() => {}).finally(() => {
+      this.endSession[Symbol.dispose]();
+    }));
   }
 
   [Symbol.dispose]() {
+    clearTimeout(this.#expiryTimer);
+    this.#unregister();
+    if (!this.#ended) this.endSession[Symbol.dispose]();
+    this.#ended = true;
     this.gadget[Symbol.dispose]();
     this.overseer[Symbol.dispose]();
   }
@@ -14622,25 +14717,43 @@ class GadgetConnectionImpl extends RpcTarget implements GadgetConnection {
     return this.gadget.connectToGadget();
   }
 
+  // As Overseer.listActions(), but only this gadget's own actions (#inScope), paged over those
+  // alone so that `nextBeforeId` reveals nothing of the rest of the workspace's history.
   async listActions(options?: {beforeId?: number, filter?: ActionHistoryFilter})
       : Promise<ActionHistoryPage> {
     this.impl.liveConnectionKey(this.keyHash);
+    let {beforeId, filter = "all"} = options ?? {};
+    if (beforeId !== undefined && (!Number.isSafeInteger(beforeId) || beforeId < 0)) {
+      throw new TypeError(`Invalid beforeId: ${beforeId}`);
+    }
     let bound = this.#boundGatekeepers();
-    let page = await this.overseer.listActions(options);
+    let actions = this.impl.storage.actions;
+    let matches: ActionRecord[] = [];
+    let end = beforeId;
+    while (matches.length <= ACTION_HISTORY_PAGE_DEFAULT_LIMIT) {
+      let range = {end, reverse: true, limit: ACTION_REPLAY_PAGE_SIZE};
+      let chunk = [...(filter === "all" ? actions.list(range) : actions.byHistoryFilter.get(filter, range))];
+      for (let record of chunk) {
+        if (this.#inScope(record, bound)) matches.push(record);
+      }
+      if (chunk.length < ACTION_REPLAY_PAGE_SIZE) break;
+      end = chunk.at(-1)!.id;
+    }
+    let more = matches.length > ACTION_HISTORY_PAGE_DEFAULT_LIMIT;
+    let page = matches.slice(0, ACTION_HISTORY_PAGE_DEFAULT_LIMIT);
     return {
-      ...page,
-      entries: page.entries.filter(entry =>
-          entry.gatekeeperId !== undefined && bound.has(entry.gatekeeperId)),
+      entries: page.map(actionRecordToLog),
+      nextBeforeId: more ? page.at(-1)!.id : undefined,
     };
   }
 
   async approveAction(id: number): Promise<void> {
-    this.#assertActionInScope(id);
+    this.#assertDecidable(id);
     return this.overseer.approveAction(id);
   }
 
   async rejectAction(id: number): Promise<void> {
-    this.#assertActionInScope(id);
+    this.#assertDecidable(id);
     return this.overseer.rejectAction(id);
   }
 
@@ -14650,12 +14763,20 @@ class GadgetConnectionImpl extends RpcTarget implements GadgetConnection {
     return new Set(this.impl.visibleBindings(record).map(([, edge]) => edge.target));
   }
 
-  #assertActionInScope(id: number): void {
+  // This gadget's own: raised by this gadget (its record names it; one without a gadget id is not
+  // assumed to be this one), through a gatekeeper it binds now. Another gadget binding the same
+  // gatekeeper raises actions this key can't see.
+  #inScope(record: ActionRecord, bound: Set<WorkpieceId>): boolean {
+    return record.caller.from === "gadget" && record.caller.gadgetId === this.gadgetId &&
+        bound.has(record.gatekeeperId);
+  }
+
+  #assertDecidable(id: number): void {
     this.impl.liveConnectionKey(this.keyHash);
     let action = this.impl.storage.actions.get(id);
     // Never a creation: approving one needs the approver's own account choice.
     if (!action || action.type !== "action" || action.action === "create" ||
-        !this.#boundGatekeepers().has(action.gatekeeperId)) {
+        !this.#inScope(action, this.#boundGatekeepers())) {
       // Same answer as for an action that doesn't exist, so the key reveals nothing outside its gadget.
       throw new Error(`No such action: ${id}`);
     }

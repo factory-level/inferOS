@@ -1219,12 +1219,14 @@ describe("revocation restart ordering", () => {
       profile: { type: "user", id: "carol", name: "Carol" }, addedBy: [],
       oldAccess: { role: "use", gadgetIds: [100] }, newAccess: null,
     }];
+    let revokedKeysOf: unknown[] = [];
     let client = await openFakeOverseer({}, { impl: {
       getSharingManager: async () => ({[method]: () => affected}),
       ctx: {waitUntil: (work: Promise<unknown>) => { background.push(work); }},
       // Neither gatekeeper teardown nor User DO delivery can hold up the response.
       tearDownLostObservers: () => cleanup.promise,
       refreshAffectedCollaboratorListings: () => cleanup.promise,
+      revokeConnectionKeysOfLostBuilders: (lost: unknown) => { revokedKeysOf.push(lost); },
       scheduleAccessRestart: (reason: string) => {
         restarts.push(reason);
         return Promise.resolve();
@@ -1234,6 +1236,8 @@ describe("revocation restart ordering", () => {
     try {
       expect(await client[method]("carol", [])).toEqual(affected);
       expect(restarts).toHaveLength(1);
+      // The removed people's connection keys are revoked in the same step (FAC-435).
+      expect(revokedKeysOf).toEqual([affected]);
       expect(background).toHaveLength(1);
     } finally {
       cleanup.resolve();

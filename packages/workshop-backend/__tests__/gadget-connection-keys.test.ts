@@ -213,33 +213,77 @@ describe("connecting with a key", () => {
     expect(await tryKey(`${workspaceId}:${key.split(":")[1]}:extra`)).toBe(invalid);
   });
 
-  it("lists and decides only the actions of gatekeepers its gadget binds, never a creation", async () => {
-    const { workspaceId, gadget, key } = await ownerWithKey();
+  it("lists and decides only its own gadget's actions, never another gadget's on a shared gatekeeper", async () => {
+    const { workspaceId, workspace, gadget, key } = await ownerWithKey();
     const gadgetId = await gadget.getId();
-    // Action 1 is of a gatekeeper the gadget binds, action 2 of one it doesn't, action 3 of one only
-    // a chat proposes binding.
+    using other = await workspace.createGadget("Other");
+    const otherId = await other.getId();
+    // Both gadgets bind gatekeeper 901; this one also proposes binding 903 in a chat.
+    // 1: this gadget's, through 901. 2: the other gadget's, through 901. 3: this gadget's, through
+    // the proposed 903. 4: this gadget's creation, through 901. 5: an agent's, through 901.
     await inWorkspace(workspaceId, ({ impl }) => {
-      const record = impl.storage.gadgets.get(gadgetId)!;
-      impl.storage.gadgets.put({ ...record, bindings: {
+      const mine = impl.storage.gadgets.get(gadgetId)!;
+      impl.storage.gadgets.put({ ...mine, bindings: {
         PROJECT: { target: 901 }, PROPOSED: { target: 903, pending: { chatId: 1 } } as never,
       } });
-      putAction(impl.storage, 1, { gatekeeperId: 901 });
-      putAction(impl.storage, 2, { gatekeeperId: 902 });
-      putAction(impl.storage, 3, { gatekeeperId: 903 });
-      putAction(impl.storage, 4, { gatekeeperId: 901 });
-      impl.storage.actions.put({ ...impl.storage.actions.get(4)!, action: "create" } as never);
+      const theirs = impl.storage.gadgets.get(otherId)!;
+      impl.storage.gadgets.put({ ...theirs, bindings: { PROJECT: { target: 901 } } });
+      const raise = (id: number, gatekeeperId: number, caller: object, extra: object = {}) => {
+        putAction(impl.storage, id, { gatekeeperId });
+        impl.storage.actions.put({ ...impl.storage.actions.get(id)!, caller, ...extra } as never);
+      };
+      raise(1, 901, { from: "gadget", gadgetId });
+      raise(2, 901, { from: "gadget", gadgetId: otherId });
+      raise(3, 903, { from: "gadget", gadgetId });
+      raise(4, 901, { from: "gadget", gadgetId }, { action: "create" });
+      raise(5, 901, { from: "agent", chatId: 1 });
     });
 
     using api = await connect();
     using connection = await api.connectGadget(key);
-    expect((await connection.listActions({ filter: "pending" })).entries.map(entry => entry.id).toSorted()).toEqual([1, 4]);
-    await expect(connection.approveAction(2)).rejects.toThrow(/No such action: 2/);
-    await expect(connection.rejectAction(3)).rejects.toThrow(/No such action: 3/);
+    const page = await connection.listActions({ filter: "pending" });
+    expect(page.entries.map(entry => entry.id).toSorted()).toEqual([1, 4]);
+    expect(page.nextBeforeId).toBeUndefined();
+    for (const id of [2, 3, 5]) {
+      await expect(connection.approveAction(id)).rejects.toThrow(`No such action: ${id}`);
+      await expect(connection.rejectAction(id)).rejects.toThrow(`No such action: ${id}`);
+    }
     // A creation needs the approver's own account choice, so the key can't approve one.
     await expect(connection.approveAction(4)).rejects.toThrow(/No such action: 4/);
     const states = await inWorkspace(workspaceId, ({ impl }) =>
-      [2, 3, 4].map(id => impl.storage.actions.get(id)!.state));
-    expect(states).toEqual(["pending", "pending", "pending"]);
+      [2, 3, 4, 5].map(id => impl.storage.actions.get(id)!.state));
+    expect(states).toEqual(["pending", "pending", "pending", "pending"]);
+  });
+
+  it("pages over its own gadget's actions only", async () => {
+    const { workspaceId, workspace, gadget, key } = await ownerWithKey();
+    const gadgetId = await gadget.getId();
+    using other = await workspace.createGadget("Other");
+    const otherId = await other.getId();
+    // 60 of this gadget's actions, each after 10 of the other gadget's, on a shared gatekeeper.
+    const mine: number[] = [];
+    await inWorkspace(workspaceId, ({ impl }) => {
+      for (const id of [gadgetId, otherId]) {
+        const record = impl.storage.gadgets.get(id)!;
+        impl.storage.gadgets.put({ ...record, bindings: { PROJECT: { target: 901 } } });
+      }
+      for (let id = 1; id <= 660; id++) {
+        const own = id % 11 === 0;
+        if (own) mine.push(id);
+        putAction(impl.storage, id, { gatekeeperId: 901 });
+        impl.storage.actions.put({ ...impl.storage.actions.get(id)!,
+          caller: { from: "gadget", gadgetId: own ? gadgetId : otherId } } as never);
+      }
+    });
+
+    using api = await connect();
+    using connection = await api.connectGadget(key);
+    const first = await connection.listActions();
+    expect(first.entries.map(entry => entry.id)).toEqual(mine.toReversed().slice(0, 50));
+    expect(first.nextBeforeId).toBe(mine.toReversed()[49]);
+    const second = await connection.listActions({ beforeId: first.nextBeforeId });
+    expect(second.entries.map(entry => entry.id)).toEqual(mine.toReversed().slice(50));
+    expect(second.nextBeforeId).toBeUndefined();
   });
 
   it("records when the key was last used", async () => {
@@ -279,6 +323,9 @@ describe("a key and the sign-in of the person who made it", () => {
   });
 });
 
+/** How a call fails once the workspace has ended the API session a key was opened on. */
+const sessionEnded = /Peer closed WebSocket/;
+
 describe("ending a key", () => {
   it("revoking it refuses new connections and ends open ones at their next call", async () => {
     const { gadget, key, info } = await ownerWithKey();
@@ -288,12 +335,46 @@ describe("ending a key", () => {
 
     await gadget.revokeConnectionKey(info.id);
 
-    const refusal = await connection.listBindings().then(() => null, (error: unknown) => error);
-    expect(getConnectionKeyErrorCode(refusal)).toBe(invalid);
+    // Revoking ends the whole session the connection was opened on, so its calls fail.
+    const refusal = await connection.listBindings().then(() => null, (error: Error) => error);
+    expect(refusal?.message).toMatch(sessionEnded);
     expect(await tryKey(key)).toBe(invalid);
     expect(await gadget.listConnectionKeys()).toEqual([]);
     // Revoking again does nothing.
     await gadget.revokeConnectionKey(info.id);
+  });
+
+  it("revoking it ends the session it was opened on, and every capability handed out there", async () => {
+    const { gadget, key, info } = await ownerWithKey();
+    using api = await connect();
+    using connection = await api.connectGadget(key);
+    using bridge = await connection.connectToGadget();
+    const before = await (bridge as any).noSuchMethod().then(() => null, (error: Error) => error.message);
+
+    await gadget.revokeConnectionKey(info.id);
+
+    // The retained server-side stub never reaches the gadget again: the session itself is gone.
+    await expect.poll(() => (bridge as any).noSuchMethod().then(() => null, (error: Error) => error.message))
+      .not.toBe(before);
+    const after = await (bridge as any).noSuchMethod().then(() => null, (error: Error) => error.message);
+    expect(after).toMatch(sessionEnded);
+  });
+
+  it("its expiry ends a session left open", async () => {
+    const { workspaceId, key } = await ownerWithKey();
+    await inWorkspace(workspaceId, ({ impl }) => {
+      for (const record of Array.from(impl.storage.gadgetConnectionKeys.list())) {
+        impl.storage.gadgetConnectionKeys.put({ ...record, expiresAt: new Date(Date.now() + 1500) });
+      }
+    });
+    using api = await connect();
+    using connection = await api.connectGadget(key);
+    using bridge = await connection.connectToGadget();
+    expect(await connection.listBindings()).toEqual([]);
+
+    await expect.poll(() => (bridge as any).noSuchMethod().then(() => "", (error: Error) => error.message),
+      { timeout: 5000 }).toMatch(sessionEnded);
+    expect(await tryKey(key)).toBe(invalid);
   });
 
   it("a gadget can't revoke another gadget's key", async () => {
@@ -322,7 +403,7 @@ describe("ending a key", () => {
       .toEqual([]);
   });
 
-  it("refuses a key whose creator can no longer build in the workspace", async () => {
+  it("revokes a key whose creator can no longer build in the workspace, for good", async () => {
     const { owner, workspace, workspaceId, gadget } = await ownerWithKey();
     const gadgetId = await gadget.getId();
     const builder = await signIn();
@@ -336,17 +417,52 @@ describe("ending a key", () => {
     const { key } = await theirs.createConnectionKey("Builder's Work");
     expect(await tryKey(key)).toBe("connected");
 
-    // Removal restarts the workspace (see docs/sharing.md); a connect during the restart is refused
-    // with the restart's own error, so ask until it has landed.
+    // Removing them revokes their key in the same step: it is gone before anyone presents it.
     await workspace.removeCollaborator(profileId, []);
-    await expect.poll(() => tryKey(key), { timeout: 5000 }).toBe(forbidden);
+    await expect.poll(() => inWorkspace(workspaceId, ({ impl }) =>
+      [...impl.storage.gadgetConnectionKeys.list()].filter(record => record.createdBy.id === profileId).length),
+    { timeout: 5000 }).toBe(0);
 
-    // Given only use of the gadget, they still can't build, so the key stays refused. The restart
-    // closed the owner's connection too, so the owner opens the workspace again.
+    // Restoring their "build" access, without the key presented in between, doesn't bring it back.
+    // The removal's restart closed the owner's connection too, so the owner opens the workspace again.
     using ownerApi = await connect();
     using ownerUser = await ownerApi.authenticate(owner.token);
     using reopened = await ownerUser.openWorkspace(workspaceId);
-    expect(await reopened.addCollaborator(userName(builder.token), { gadgetId })).not.toBeNull();
-    await expect.poll(() => tryKey(key), { timeout: 5000 }).toBe(forbidden);
+    expect(await reopened.addCollaborator(userName(builder.token), "workspace")).not.toBeNull();
+    await expect.poll(() => tryKey(key), { timeout: 5000 }).toBe(invalid);
+  }, 15000);
+
+  it("a key whose creator is found without build access at connect is revoked, not suspended", async () => {
+    const { owner, workspace, workspaceId, gadget } = await ownerWithKey();
+    const gadgetId = await gadget.getId();
+    const builder = await signIn();
+    expect(await workspace.addCollaborator(userName(builder.token), "workspace")).not.toBeNull();
+    using api = await connect();
+    using user = await api.authenticate(builder.token);
+    const profileId = (await user.whoami()).id;
+    using shared = await user.openWorkspace(workspaceId);
+    using theirs = await shared.getGadget(gadgetId);
+    const { key } = await theirs.createConnectionKey("Builder's Work");
+    // Their grant disappears without a sharing call naming them; only the connect finds out.
+    await inWorkspace(workspaceId, ({ impl }) => impl.storage.collaborators.delete(profileId));
+
+    expect(await tryKey(key)).toBe(forbidden);
+    expect(await inWorkspace(workspaceId, ({ impl }) => [...impl.storage.gadgetConnectionKeys.list()]
+      .filter(record => record.createdBy.id === profileId).length)).toBe(0);
+    using ownerApi = await connect();
+    using ownerUser = await ownerApi.authenticate(owner.token);
+    using reopened = await ownerUser.openWorkspace(workspaceId);
+    expect(await reopened.addCollaborator(userName(builder.token), "workspace")).not.toBeNull();
+    await expect.poll(() => tryKey(key), { timeout: 5000 }).toBe(invalid);
+  });
+
+  it("allows no more than the per-gadget limit, even when minted at once", async () => {
+    const { gadget } = await ownerWithKey();
+    for (let i = 1; i < MAX_CONNECTION_KEYS_PER_GADGET - 1; i++) await gadget.createConnectionKey(`Key ${i}`);
+    const results = await Promise.allSettled([
+      gadget.createConnectionKey("Racer A"), gadget.createConnectionKey("Racer B"),
+    ]);
+    expect(results.map(result => result.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+    expect(await gadget.listConnectionKeys()).toHaveLength(MAX_CONNECTION_KEYS_PER_GADGET);
   });
 });

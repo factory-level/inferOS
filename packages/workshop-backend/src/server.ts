@@ -1037,9 +1037,14 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
         this.#connection?.close(new Error(`lost connection to workspace DO (gadget ${workspaceId})`));
       }
     };
+    // Ends this whole API session when the key is revoked or expires, or its gadget is removed, so
+    // every capability the connection handed out ends with it.
+    let endSession = () => {
+      this.#connection?.close(createConnectionKeyError(CONNECTION_KEY_ERROR_CODES.invalid));
+    };
     let connection;
     try {
-      connection = await overseers.get(overseerId).connectGadget(await keyHash, notifyClosed);
+      connection = await overseers.get(overseerId).connectGadget(await keyHash, notifyClosed, endSession);
     } catch (error) {
       // Native RPC from the workspace's DO keeps the message but not the code; the client reads the code.
       let code = error instanceof Error ? (Object.keys(CONNECTION_KEY_ERROR_MESSAGES) as ConnectionKeyErrorCode[])
