@@ -6,6 +6,7 @@ import {
  * InferLab operations (FAC-235): a person's own InferOps connection. No `vars`: INFERLAB_AUTH_ORIGIN
  * and INFEROPS_COMPANY are set per deployment, and without both the vendor connects nobody. The
  * secret INFERLAB_EVENT_DESTINATIONS (FAC-236) turns on InferOps' event deliveries and their hooks.
+ * The secret INFERLAB_OPERATIONS_SECRET (FAC-435) makes each connected account one no sign-out ends.
  */
 export default defineGadgetsWorker({
   name: "gatekeeper-inferlabops",

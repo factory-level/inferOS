@@ -559,6 +559,15 @@ describe("configuration", () => {
     expect(readConfig({ ...ok, INFEROPS_COMPANY: "acme" })).toEqual({ off: NOT_CONFIGURED.company });
     expect(readConfig({ ...ok, BASE_URL: "http://localhost:8787/gatekeeper/inferlab" })).toEqual({ off: NOT_CONFIGURED.baseUrl });
     expect(OPERATIONS_CALLBACK_PATH).toBe("/gatekeeper/inferlabops/oauth");
+    // FAC-435: the operations secret is optional; set, it must be 32 to 512 characters with no
+    // surrounding whitespace (InferOps' rule too), never trimmed. Anything else turns it off.
+    expect(readConfig({ ...ok, INFERLAB_OPERATIONS_SECRET: "" })).not.toHaveProperty("operationsSecret");
+    for (const secret of ["s".repeat(32), "s".repeat(512), `${"s".repeat(16)} ${"s".repeat(16)}`]) {
+      expect(readConfig({ ...ok, INFERLAB_OPERATIONS_SECRET: secret })).toMatchObject({ operationsSecret: secret });
+    }
+    for (const secret of ["s".repeat(31), "s".repeat(513), ` ${"s".repeat(32)}`, `${"s".repeat(32)}\n`]) {
+      expect(readConfig({ ...ok, INFERLAB_OPERATIONS_SECRET: secret })).toEqual({ off: NOT_CONFIGURED.operationsSecret });
+    }
   });
 });
 
@@ -638,6 +647,15 @@ describe("connecting", () => {
     expect(authorize.searchParams.get("prompt")).toBe("select_account");
     expect(page.status).toBe(200);
     expect(JSON.parse((await hooks().received(label))!)).toEqual({ issuer: ORIGIN, subject: PRINCIPAL.owner });
+    // FAC-435: the code exchange carries the operations secret, so InferOps opens an operations
+    // connection that no sign-out ends. It goes in the exchange's body only.
+    const exchange = seen.find(s => s.path === "/auth/token")!;
+    expect(exchange.body).toMatchObject({
+      clientId: "inferos", redirectUri: `${BASE}/oauth`, clientSecret: "test-operations-secret-0123456789abcdef",
+    });
+    for (const s of seen.filter(s => s.path !== "/auth/token")) {
+      expect(JSON.stringify(s.body ?? null)).not.toContain("test-operations-secret");
+    }
     // The tokens are kept (no logout), and no token ever travels in a URL.
     expect(seen.filter(s => s.path === "/auth/logout")).toHaveLength(0);
     for (const s of seen) expect(s.path).not.toMatch(/iexr_|\.s\./);

@@ -86,13 +86,19 @@ function errorCodeOf(body: string): string | null {
   }
 }
 
-/** Exchanges an authorization code for the person's own tokens, never following a redirect. */
+/**
+ * Exchanges an authorization code for the person's own tokens, never following a redirect. With
+ * `clientSecret` (FAC-435), InferOps opens an operations connection, which no sign-out ends.
+ */
 export async function exchangeCode(origin: InferLabOriginLike, code: string, codeVerifier: string,
-                                   redirectUri: string): Promise<{ grant: Grant; identity: Identity }> {
+                                   redirectUri: string, clientSecret?: string)
+    : Promise<{ grant: Grant; identity: Identity }> {
   const response = await inferLabFetch(origin)(`${originOf(origin)}/auth/token`, fetchInit({
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ clientId: INFERLAB_CLIENT_ID, code, codeVerifier, redirectUri }),
+    body: JSON.stringify({
+      clientId: INFERLAB_CLIENT_ID, code, codeVerifier, redirectUri, ...(clientSecret ? { clientSecret } : {}),
+    }),
   }));
   const body = await readTextCapped(response, MAX_BODY_BYTES);
   if (!response.ok) {

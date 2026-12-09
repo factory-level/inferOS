@@ -60,6 +60,8 @@ export default defineConfig({
           // Space connections (FAC-408 D-13): the client origin, and a test key (bytes 0..31, not a real one).
           INFERLAB_APP_ORIGIN: "http://localhost:3000",
           INFERLAB_SPACE_CONNECTION_KEY: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+          // FAC-435: the operations secret sent with the code exchange (a test value, not a real one).
+          INFERLAB_OPERATIONS_SECRET: "test-operations-secret-0123456789abcdef",
           // One event destination for the Field Ops workspace (a test secret, not a real one).
           INFERLAB_EVENT_DESTINATIONS: JSON.stringify([{
             key: "inferos-field-ops", workspaceId: "00000000-0000-4000-8000-000000000011",
