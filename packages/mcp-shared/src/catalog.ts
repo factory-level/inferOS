@@ -8,7 +8,7 @@
 
 import { isValidToolName, type McpTool } from "./client.js";
 import { fetchTools, type ConnectionAccount, type ConnectionEnv } from "./connection.js";
-import { looksLikePortal, toolBelongsToServer } from "./portal.js";
+import { isPortalNativeTool, looksLikePortal, toolBelongsToServer } from "./portal.js";
 import { scopeAllows, type ToolScope } from "./scope.js";
 import type { McpLog } from "./log.js";
 import {
@@ -84,12 +84,20 @@ export async function scopedCatalog(request: CatalogRequest): Promise<ScopedCata
 
   if (!cached || Date.now() - cached.fetchedAt > CATALOG_TTL_MS) {
     try {
-      const serverId = request.scope.serverId;
+      const { serverId, tools: granted } = request.scope;
+      // Filter before the byte budget, so a large server's unrelated tools cannot push a scoped
+      // binding's own tools past the cut. A tool-list grant still keeps the portal's native tools,
+      // which `looksLikePortal` below needs as evidence.
+      const include = serverId
+        ? (tool: { name: string }) => toolBelongsToServer(tool.name, serverId)
+        : granted
+          ? (tool: { name: string }) => granted.includes(tool.name) || isPortalNativeTool(tool.name)
+          : undefined;
       const fetched = await fetchTools(
         request.env,
         request.account,
         request.endpoint,
-        serverId ? tool => toolBelongsToServer(tool.name, serverId) : undefined,
+        include,
         { deadline: request.deadline },
       );
       const revision = await catalogRevision(fetched.tools);
