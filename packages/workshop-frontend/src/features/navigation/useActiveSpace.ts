@@ -27,8 +27,14 @@ export const useActiveSpace = (): ActiveSpaceView & { store?: ActiveSpaceStore }
   const auth = useOptionalAuthenticatedApi()
   const userId = auth?.isCurrentUserConfirmed ? auth.currentUser?.id : undefined
   const store = inferlab && userId ? activeSpaceStore(inferlab, userId) : undefined
+  // One subscribe function per store: a new one each render would make React unsubscribe and
+  // subscribe again on every render, and each stop aborts the store's read of InferOps.
+  const subscribe = useCallback(
+    (listener: () => void) => store ? store.subscribe(listener) : noStore(),
+    [store],
+  )
   const view = useSyncExternalStore(
-    store ? listener => store.subscribe(listener) : noStore,
+    subscribe,
     () => store?.view ?? (inferlab ? SIGNED_OUT : NO_INFERLAB),
   )
   return store ? { ...view, store } : view

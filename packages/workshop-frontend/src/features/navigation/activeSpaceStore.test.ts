@@ -205,4 +205,31 @@ describe('ActiveSpaceStore', () => {
     await waiting
     expect(store.view.creationSpaceId).toBe(DRONE)
   })
+
+  // A component remounting (a full-page hand-off load does) unsubscribes and subscribes again while
+  // the first read is in flight. The stop aborts that read; the new subscriber must read anew, and the
+  // abort must never show as an error.
+  it('reads anew for a subscriber that arrives after a stop aborted the read in flight', async () => {
+    const requests: AbortSignal[] = []
+    const fetcher = (async (_input: URL, init?: RequestInit) => {
+      const signal = init!.signal!
+      requests.push(signal)
+      if (requests.length === 1) {
+        return new Promise<Response>((_resolve, reject) =>
+          signal.addEventListener('abort', () => reject(new DOMException('signal is aborted without reason', 'AbortError'))))
+      }
+      return Response.json({ principalId: 'owner', name: 'Acme', spaces, pod: { inferlab: ORIGIN },
+        activeSpaceId: DRONE, activeSpaceVersion: '4' })
+    }) as unknown as typeof fetch
+    const store = new ActiveSpaceStore(ORIGIN, user, fetcher)
+    const first = store.subscribe(() => {})
+    first()                              // unmounted while /auth/company is in flight
+    store.subscribe(() => {})            // mounted again
+    await store.settled()
+    await settle()
+    expect(requests).toHaveLength(2)
+    expect(requests[0]!.aborted).toBe(true)
+    expect(store.view.error).toBeUndefined()
+    expect(store.view.space?.spaceId).toBe(DRONE)
+  })
 })

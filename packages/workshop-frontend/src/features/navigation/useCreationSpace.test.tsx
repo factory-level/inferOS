@@ -106,4 +106,27 @@ describe('useCreationSpace', () => {
     server.held[0]!.refuse()
     await vi.waitFor(() => expect(answer()).toBe(ELECTRICAL))
   })
+
+  // The live suite showed an aborted /auth/company and no header: each render gave React a new
+  // subscribe function, so it unsubscribed and subscribed again, and each stop aborted the read.
+  it('keeps one subscription, and one read of InferOps, across re-renders', async () => {
+    const gets: AbortSignal[] = []
+    let answer!: () => void
+    const fetcher = (async (_input: URL, init?: RequestInit) => {
+      gets.push(init!.signal!)
+      await new Promise<void>(resolve => { answer = resolve })
+      return Response.json({ principalId: 'owner', name: 'Acme', pod: { inferlab: ORIGIN },
+        activeSpaceId: DRONE, activeSpaceVersion: '2',
+        spaces: [{ spaceId: ELECTRICAL, spaceName: 'Electrical' }, { spaceId: DRONE, spaceName: 'Drone' }] })
+    }) as unknown as typeof fetch
+    const store = new ActiveSpaceStore(ORIGIN, USER, fetcher)
+    state.store = store
+    const Rerendered = ({ n }: { n: number }) => { creationSpace = useCreationSpace(); return <i>{n}</i> }
+    for (let n = 0; n < 4; n++) await act(async () => root.render(<Rerendered n={n} />))
+    expect(gets).toHaveLength(1)
+    expect(gets[0]!.aborted).toBe(false)
+    await act(async () => { answer(); await settle() })
+    expect(store.view.error).toBeUndefined()
+    expect(await creationSpace()).toBe(DRONE)
+  })
 })

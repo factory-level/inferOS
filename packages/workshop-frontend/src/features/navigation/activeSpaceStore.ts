@@ -90,15 +90,23 @@ export class ActiveSpaceStore {
     }
   }
 
-  /** Reads the active Space from InferOps. Concurrent calls share one request. */
+  /**
+   * Reads the active Space from InferOps. Concurrent calls share one request, until the store is
+   * stopped: a read the stop aborted is never shared with a later subscriber, who reads anew.
+   */
   read(): Promise<void> {
-    return this.#reading ??= this.#read().finally(() => { this.#reading = undefined })
+    if (this.#reading) return this.#reading
+    const reading: Promise<void> = this.#read(this.#abort).finally(() => {
+      if (this.#reading === reading) this.#reading = undefined
+    })
+    this.#reading = reading
+    return reading
   }
 
-  async #read(): Promise<void> {
+  async #read(abort: AbortController | undefined): Promise<void> {
     try {
       const response = await this.fetcher(new URL('/auth/company', this.origin), {
-        credentials: 'include', cache: 'no-store', signal: this.#abort?.signal,
+        credentials: 'include', cache: 'no-store', signal: abort?.signal,
       })
       if (!response.ok) throw new Error('Could not verify your Space. Return to inferlab to sign in.')
       const company = readCompany(await response.json(), this.userId)
@@ -112,7 +120,8 @@ export class ActiveSpaceStore {
       }
       this.#takeHandoffs()
     } catch (error) {
-      if (this.#abort?.signal.aborted) return
+      // This read's own stop, not a later one's: an abort is never shown as an error.
+      if (abort?.signal.aborted) return
       this.#set({ error: error instanceof Error ? error.message : 'Could not verify your Space.' })
     }
   }
@@ -224,6 +233,7 @@ export class ActiveSpaceStore {
 
   #stop(): void {
     this.#abort?.abort()
+    this.#reading = undefined
     window.removeEventListener('focus', this.#onFocus)
     document.removeEventListener('visibilitychange', this.#onVisible)
   }
