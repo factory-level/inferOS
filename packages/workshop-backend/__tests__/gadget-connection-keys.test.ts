@@ -61,6 +61,7 @@ type OverseerInternals = {
                         creatorUserId: string): Promise<unknown>;
     connectionKeySessionCount(hash: string): number;
     readonly connectionKeyPrunePings: number;
+    pruneConnectionKeySessionsNow(): Promise<void>;
   };
 };
 
@@ -458,6 +459,31 @@ describe("ending a key", () => {
       for (const connection of connections) connection[Symbol.dispose]();
     }
   });
+
+  it("reaches every session in turn, so closed ones behind many live ones are forgotten", async () => {
+    const { workspaceId, key } = await ownerWithKey();
+    const hash = await inWorkspace(workspaceId, ({ impl }) => [...impl.storage.gadgetConnectionKeys.list()][0]!.hash);
+    const count = () => inWorkspace(workspaceId, ({ impl }) => impl.connectionKeySessionCount(hash));
+    // 40 sessions stay open, more than one pass checks (CONNECTION_KEY_PRUNE_MAX_PINGS)...
+    using api = await connect();
+    const live = await Promise.all(Array.from({ length: 40 }, () => api.connectGadget(key)));
+    // ...and 10 later ones close.
+    for (let i = 0; i < 10; i++) {
+      using churned = await connect();
+      using _connection = await churned.connectGadget(key);
+    }
+    expect(await count()).toBe(50);
+    try {
+      // Each pass checks the sessions checked longest ago; the 40 open ones alone would fill every
+      // pass if checked sessions didn't move to the back.
+      await expect.poll(async () => {
+        await inWorkspace(workspaceId, ({ impl }) => impl.pruneConnectionKeySessionsNow());
+        return count();
+      }, { timeout: 10000, interval: 50 }).toBe(40);
+    } finally {
+      for (const connection of live) connection[Symbol.dispose]();
+    }
+  }, 30000);
 
   it("a gadget can't revoke another gadget's key", async () => {
     const { workspace, key, info } = await ownerWithKey();

@@ -2298,7 +2298,7 @@ class OverseerImpl implements AgentHooks {
     this.#pruneConnectionKeySessions();
     let sessions = this.#connectionKeySessions.get(hash);
     if (!sessions) this.#connectionKeySessions.set(hash, sessions = new Set());
-    let session: ConnectionKeySession = {end, ping, since: Date.now()};
+    let session: ConnectionKeySession = {end, ping, checkedAt: Date.now()};
     sessions.add(session);
     this.#armConnectionKeyExpiry(hash, session);
   }
@@ -2333,32 +2333,41 @@ class OverseerImpl implements AgentHooks {
     this.ctx.waitUntil(ended.catch(() => {}));  // a session already gone has nothing to end
   }
 
-  // Pings the oldest tracked sessions, at most CONNECTION_KEY_PRUNE_MAX_PINGS of them, and forgets
-  // each whose ping fails: its API session has closed. One run at a time, and none within
-  // CONNECTION_KEY_PRUNE_INTERVAL_MS of the last run that pinged, so admissions cost O(1) pings
-  // each, not one per tracked session. Only memory waits on this: revoking or expiring a key
-  // ends its sessions without it.
-  #pruneConnectionKeySessions(): void {
-    if (this.#pruneInFlight || Date.now() - this.#lastPruneAt < CONNECTION_KEY_PRUNE_INTERVAL_MS) {
-      return;
+  // Pings the tracked sessions checked longest ago, at most CONNECTION_KEY_PRUNE_MAX_PINGS of them,
+  // and forgets each whose ping fails: its API session has closed. Each session pinged goes to the
+  // back of the queue, so successive runs reach every session. One run at a time, and none within
+  // CONNECTION_KEY_PRUNE_INTERVAL_MS of the last run that pinged (unless `now`), so admissions cost
+  // O(1) pings each, not one per tracked session. Only memory waits on this: revoking or expiring
+  // a key ends its sessions without it.
+  #pruneConnectionKeySessions(now = false): Promise<void> | undefined {
+    if (this.#pruneInFlight ||
+        (!now && Date.now() - this.#lastPruneAt < CONNECTION_KEY_PRUNE_INTERVAL_MS)) {
+      return undefined;
     }
-    let oldest = Array.from(this.#connectionKeySessions,
+    let due = Array.from(this.#connectionKeySessions,
         ([hash, sessions]) => Array.from(sessions, session => ({hash, session})))
       .flat()
-      .toSorted((a, b) => a.session.since - b.session.since)
+      .toSorted((a, b) => a.session.checkedAt - b.session.checkedAt)
       .slice(0, CONNECTION_KEY_PRUNE_MAX_PINGS);
-    if (oldest.length === 0) return;
+    if (due.length === 0) return undefined;
     this.#pruneInFlight = true;
     this.#lastPruneAt = Date.now();
-    this.#prunePings += oldest.length;
-    let run = Promise.all(oldest.map(({hash, session}) => session.ping().catch(() => {
+    this.#prunePings += due.length;
+    for (let {session} of due) session.checkedAt = this.#lastPruneAt;
+    let run = Promise.all(due.map(({hash, session}) => session.ping().catch(() => {
       if (this.#connectionKeySessions.get(hash)?.has(session)) {
         this.#forgetConnectionKeySession(hash, session);
       }
-    }))).finally(() => {
+    }))).then(() => {}).finally(() => {
       this.#pruneInFlight = false;
     });
     this.ctx.waitUntil(run);
+    return run;
+  }
+
+  // Runs one pruning pass now, past the interval (not past one in flight). For tests.
+  pruneConnectionKeySessionsNow(): Promise<void> {
+    return this.#pruneConnectionKeySessions(true) ?? Promise.resolve();
   }
 
   // How many session pings pruning has sent. For tests.
@@ -14734,7 +14743,8 @@ export const GADGET_ACTION_SCAN_CHUNKS = 8;
 type ConnectionKeySession = {
   end: NativeRpcStub<() => void>;
   ping: NativeRpcStub<() => void>;
-  since: number;
+  // When the session was registered or last pinged: pruning checks the longest unchecked first.
+  checkedAt: number;
   timer?: ReturnType<typeof setTimeout>;
 };
 
