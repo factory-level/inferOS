@@ -41,7 +41,20 @@ class FakeSpaces implements SpaceAuthority {
     if (this.failing) throw new Error("InferLab unavailable");
     return this.grants.has(`${subjectAccountName(who)}|${spaceId}`);
   }
+  /** The Space each binding address is in, as the gatekeeper reads it with the person's connection. */
+  addressSpaces = new Map<string, string>();
+  async spacesOfAddresses(_who: GatekeeperSubject, addresses: string[]) {
+    if (this.failing) throw new Error("InferLab unavailable");
+    return addresses.map(address => this.addressSpaces.get(address) ?? null);
+  }
 }
+
+/** A Project binding's address in the Space named by its slug. */
+const projectIn = (space: string) => `inferops://acme.${space}/project/project/00000000-0000-4000-8000-0000000000a1`;
+const bind = (fixture: {workspace: DurableObjectStub<OverseerDurableObject>}, id: number, title: string, url: string) =>
+  withImpl(fixture.workspace, impl => {
+    impl.storage.gatekeepers.put({id, class: {vendorId: "inferlabops"}, resourceTitle: title, resourceUrl: url} as never);
+  });
 
 type Impl = OverseerDurableObject["impl"];
 const withImpl = <T>(stub: DurableObjectStub<OverseerDurableObject>, fn: (impl: Impl) => Promise<T> | T) =>
@@ -161,7 +174,7 @@ describe("moving a workspace between Spaces", () => {
         // The owner links the workspace elsewhere while the script's grant check is in flight.
         impl.storage.spaceId.put(OTHER_SPACE);
         return true;
-      }});
+      }, spacesOfAddresses: async () => []});
       return impl.changeSpace(SPACE, null).then(() => "(moved)", (error: Error) => error.message);
     });
     expect(refused).toBe(`This workspace is already in InferLab Space ${OTHER_SPACE}.`);
@@ -227,19 +240,97 @@ describe("moving a workspace between Spaces", () => {
     expect(firing.spaceId).toBe(OTHER_SPACE);
   });
 
-  it("refuses a move when the binding arrives while InferLab is being asked", async () => {
+  it("checks a binding that arrives while the grant is asked, and refuses one that arrives later", async () => {
     let fixture = await setup(null);
+    // Arrives during the grant check, in another Space: it is looked up, and refused.
     await expect(withImpl(fixture.workspace, impl => {
       impl.spaceAuthority = () => ({
         holdsSpace: async () => {
           impl.storage.gatekeepers.put({id: 8, class: {vendorId: "inferlabops"}, resourceTitle: "Late",
-            resourceUrl: `inferops://project/location/${SPACE}`} as never);
+            resourceUrl: projectIn("drone")} as never);
           return true;
+        },
+        spacesOfAddresses: async (_who, addresses) => addresses.map(() => OTHER_SPACE),
+      });
+      return impl.changeSpace(SPACE);
+    })).rejects.toThrow(`Late is in InferLab Space ${OTHER_SPACE}`);
+    expect(await fixture.linked()).toBeNull();
+    // Arrives while the bindings' Spaces are looked up: it was never checked, so nothing is linked.
+    await expect(withImpl(fixture.workspace, impl => {
+      impl.spaceAuthority = () => ({
+        holdsSpace: async () => true,
+        spacesOfAddresses: async (_who, addresses) => {
+          impl.storage.gatekeepers.put({id: 9, class: {vendorId: "inferlabops"}, resourceTitle: "Later",
+            resourceUrl: projectIn("other")} as never);
+          return addresses.map(() => SPACE);
         },
       });
       return impl.changeSpace(SPACE);
-    })).rejects.toThrow(/Remove this workspace's InferLab bindings first \(Late\)/);
+    })).rejects.toThrow("This workspace's InferLab bindings changed while its Space was checked; try again.");
     expect(await fixture.linked()).toBeNull();
+  });
+
+  // FAC-438 round 3: workspaces made before Space links have bindings and no Space. Linking one to the
+  // Space its bindings are already in records what is true; it moves nothing.
+  describe("a workspace with bindings and no Space yet", () => {
+    it("is linked to the Space every binding is already in, with a live grant there", async () => {
+      let spaces = new FakeSpaces();
+      let fixture = await setup(spaces);
+      spaces.grants.add(`${fixture.ownerName}|${SPACE}`);
+      spaces.addressSpaces.set(projectIn("electrical"), SPACE);
+      spaces.addressSpaces.set("inferops://acme.electrical/space", SPACE);
+      await bind(fixture, 7, "Main yard", projectIn("electrical"));
+      await bind(fixture, 8, "Electrical events", "inferops://acme.electrical/space");
+      await fixture.move(SPACE);
+      expect(await fixture.linked()).toBe(SPACE);
+      expect((await fixture.listed())?.spaceId).toBe(SPACE);
+      // Once linked, it can't move on, nor leave, while the bindings stay.
+      spaces.grants.add(`${fixture.ownerName}|${OTHER_SPACE}`);
+      for (let target of [OTHER_SPACE, null]) {
+        await expect(fixture.move(target)).rejects.toThrow(/Remove this workspace's InferLab bindings first \(Main yard, Electrical events\)/);
+      }
+      expect(await fixture.linked()).toBe(SPACE);
+    });
+
+    it("is not linked to a Space one of its bindings is not in, naming both Spaces", async () => {
+      let spaces = new FakeSpaces();
+      let fixture = await setup(spaces);
+      spaces.grants.add(`${fixture.ownerName}|${SPACE}`);
+      spaces.addressSpaces.set(projectIn("electrical"), SPACE);
+      spaces.addressSpaces.set(projectIn("drone"), OTHER_SPACE);
+      await bind(fixture, 7, "Main yard", projectIn("electrical"));
+      await bind(fixture, 8, "Hangar", projectIn("drone"));
+      await expect(fixture.move(SPACE)).rejects.toThrow(
+          `This workspace can't be put in InferLab Space ${SPACE}: Hangar is in InferLab Space ${OTHER_SPACE}.`);
+      expect(await fixture.linked()).toBeNull();
+    });
+
+    it("is not linked when a binding's Space can't be opened, nor without a grant in the target", async () => {
+      let spaces = new FakeSpaces();
+      let fixture = await setup(spaces);
+      await bind(fixture, 7, "Main yard", projectIn("electrical"));
+      spaces.addressSpaces.set(projectIn("electrical"), SPACE);
+      // No grant in the target: refused before the bindings are looked up.
+      await expect(fixture.move(SPACE)).rejects.toThrow("You don't have access to that InferLab Space.");
+      // A grant, but the binding's Space is one they can no longer open.
+      spaces.grants.add(`${fixture.ownerName}|${SPACE}`);
+      spaces.addressSpaces.clear();
+      await expect(fixture.move(SPACE)).rejects.toThrow(`Main yard is in a Space you can't open`);
+      // InferLab failing is its own error, never read as a mismatch.
+      spaces.addressSpaces.set(projectIn("electrical"), SPACE);
+      spaces.failing = true;
+      await expect(fixture.move(SPACE)).rejects.toThrow("InferLab unavailable");
+      expect(await fixture.linked()).toBeNull();
+    });
+
+    it("is not unlinked further, so leaving no Space for no Space is a no-op", async () => {
+      let spaces = new FakeSpaces();
+      let fixture = await setup(spaces);
+      await bind(fixture, 7, "Main yard", projectIn("electrical"));
+      await fixture.move(null);
+      expect(await fixture.linked()).toBeNull();
+      expect(spaces.asked).toEqual([]);
+    });
   });
 
   it("keeps a non-InferLab binding out of the way of a move", async () => {

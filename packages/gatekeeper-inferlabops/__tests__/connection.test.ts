@@ -514,7 +514,7 @@ const refusalOf = async (answer: Promise<unknown>) => {
   const value = await answer as { thrown?: string } | null;
   return typeof value === "object" && value !== null && "thrown" in value ? value.thrown : "(resolved)";
 };
-const attention = (method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested" | "holdsSpace", ...args: unknown[]) =>
+const attention = (method: "approves" | "eligible" | "visible" | "verifyEvent" | "describe" | "open" | "requested" | "holdsSpace" | "spacesOfAddresses", ...args: unknown[]) =>
   hooks().attention(method, ...args) as unknown as Promise<any>;
 
 let counter = 0;
@@ -960,6 +960,25 @@ describe("attention authority", () => {
     expect(await attention("holdsSpace", (await hooks().subjectOf(observer.label))!, WS2)).toBe(false);
     expect(await refusalOf(attention("holdsSpace", { issuer: ORIGIN, subject: "00000000-0000-4000-8000-0000000000aa" }, WS)))
       .toBe(NO_SPACE_CONNECTION);
+  });
+
+  // FAC-438 round 3: a workspace made before Space links is linked only to the Space its bindings name.
+  it("spacesOfAddresses names each binding's Space as the person can see it", async () => {
+    const owner = await connect("owner");
+    const ownerS = (await hooks().subjectOf(owner.label))!;
+    const project = (company: string, space: string) =>
+      `inferops://${company}.${space}/project/project/00000000-0000-4000-8000-0000000000a1`;
+    expect(await attention("spacesOfAddresses", ownerS, [
+      project("acme", "operations"), "inferops://acme.field/space", project("acme", "nowhere"),
+      project("other", "operations"), "https://example.com/not-an-address",
+    ])).toEqual([WS, WS2, null, null, null]);
+    expect(await refusalOf(attention("spacesOfAddresses", { issuer: ORIGIN, subject: "00000000-0000-4000-8000-0000000000aa" },
+      [project("acme", "operations")]))).toBe(NO_SPACE_CONNECTION);
+    companyDown = true;
+    const refused = await refusalOf(attention("spacesOfAddresses", ownerS, [project("acme", "operations")]));
+    companyDown = false;
+    expect(refused).not.toBe("(resolved)");
+    expect(refused).not.toBe(NO_SPACE_CONNECTION);
   });
 
   // FAC-438 round 2: an outage is never read as "no grant", so a refused link says why.

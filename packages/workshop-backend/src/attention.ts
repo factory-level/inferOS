@@ -175,6 +175,12 @@ export interface SpaceAuthority {
    * InferLab can't answer.
    */
   holdsSpace(subject: GatekeeperSubject, spaceId: string): Promise<boolean>;
+  /**
+   * The InferLab Space each `inferops://` address names, as `subject` can see now (same length and
+   * order): null for one that isn't an address of their company, or names a Space they can't open.
+   * Throws as `holdsSpace` does.
+   */
+  spacesOfAddresses(subject: GatekeeperSubject, addresses: string[]): Promise<(string | null)[]>;
 }
 
 export interface AttentionAuthority {

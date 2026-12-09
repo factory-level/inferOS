@@ -42,18 +42,41 @@ export async function requireSpaceGrant(
 }
 
 /**
- * The names of a workspace's InferLab bindings: gatekeepers whose resource is an `inferops://`
- * address, each fixed to the Space it was bound in. A Space change is refused while any exists.
+ * A workspace's InferLab bindings, by name and `inferops://` address: gatekeepers each fixed to the
+ * Space they were bound in.
  */
+export function inferlabBindings(
+  gatekeepers: Iterable<{ id: number; resourceUrl?: string; bindingName?: string; resourceTitle?: string }>,
+): { name: string; url: string }[] {
+  let bindings: { name: string; url: string }[] = [];
+  for (let record of gatekeepers) {
+    if (!record.resourceUrl?.startsWith("inferops://")) continue;
+    bindings.push({ name: record.bindingName ?? record.resourceTitle ?? `#${record.id}`, url: record.resourceUrl });
+  }
+  return bindings;
+}
+
+/**
+ * Resolves when every one of `bindings` is in InferLab Space `spaceId`, as the owner (`profileId`)
+ * can see now; throws naming each binding in another Space, or in one they can't open.
+ */
+export async function requireBindingsIn(
+  authority: SpaceAuthority, profileId: string, bindings: { name: string; url: string }[], spaceId: string,
+): Promise<void> {
+  let subject = accountSubject(profileId)!;
+  let spaces = await authority.spacesOfAddresses(subject, bindings.map(b => b.url));
+  let elsewhere = bindings.flatMap((binding, i) => spaces[i] === spaceId ? [] :
+      [`${binding.name} is in ${spaces[i] ? `InferLab Space ${spaces[i]}` : "a Space you can't open"}`]);
+  if (elsewhere.length > 0) {
+    throw new Error(`This workspace can't be put in InferLab Space ${spaceId}: ${elsewhere.join("; ")}.`);
+  }
+}
+
+/** The names of a workspace's InferLab bindings (see `inferlabBindings`). */
 export function inferlabBindingNames(
   gatekeepers: Iterable<{ id: number; resourceUrl?: string; bindingName?: string; resourceTitle?: string }>,
 ): string[] {
-  let names: string[] = [];
-  for (let record of gatekeepers) {
-    if (!record.resourceUrl?.startsWith("inferops://")) continue;
-    names.push(record.bindingName ?? record.resourceTitle ?? `#${record.id}`);
-  }
-  return names;
+  return inferlabBindings(gatekeepers).map(binding => binding.name);
 }
 
 /**

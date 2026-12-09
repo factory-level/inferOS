@@ -71,6 +71,8 @@ export class ActiveSpaceStore {
   /** URL occurrences whose hand-off was taken, so each is PUT once, whatever Space it names. */
   #offered = new Set<string>()
   #pending: { occurrence: string; spaceId: string }[] = []
+  /** Switches whose answer is awaited, hand-offs included. */
+  #inflight = new Set<Promise<unknown>>()
   #abort?: AbortController
 
   constructor(private origin: string, private userId: string, private fetcher: typeof fetch = (...args) => fetch(...args)) {
@@ -135,8 +137,28 @@ export class ActiveSpaceStore {
     if (this.#state.company) this.#takeHandoffs()
   }
 
+  /**
+   * Resolves once the Space shown is settled: the first read is answered, and no switch or hand-off
+   * is still waiting for InferOps. A creation committed then uses the Space the person last chose.
+   */
+  async settled(): Promise<void> {
+    if (!this.#state.company && !this.#state.error) await this.read()
+    while (this.#inflight.size > 0) await Promise.allSettled(this.#inflight)
+  }
+
   /** Makes `spaceId` the person's active Space in InferOps, and shows it once InferOps accepts. */
-  async switchTo(spaceId: string): Promise<boolean> {
+  switchTo(spaceId: string): Promise<boolean> {
+    const switched = this.#switch(spaceId)
+    this.#track(switched)
+    return switched
+  }
+
+  #track(promise: Promise<unknown>): void {
+    this.#inflight.add(promise)
+    void promise.finally(() => this.#inflight.delete(promise))
+  }
+
+  async #switch(spaceId: string): Promise<boolean> {
     if (this.#state.company && legacy(this.#state.company)) {
       throw new Error('This inferlab version has no active Space to switch.')
     }
@@ -184,9 +206,9 @@ export class ActiveSpaceStore {
     // Legacy mode persists nothing: the hint is only shown, while the page's URL carries it.
     if (legacy(company)) return
     for (const { occurrence, spaceId } of pending) {
-      void this.switchTo(spaceId).then(ok => {
+      this.#track(this.switchTo(spaceId).then(ok => {
         if (ok) this.#set({ accepted: new Map(this.#state.accepted).set(occurrence, spaceId) })
-      })
+      }))
     }
   }
 

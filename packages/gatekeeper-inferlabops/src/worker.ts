@@ -71,8 +71,8 @@ import { visibleName } from "./label";
 
 import { INFERCRM_RESOURCE, INFERLAB_MCP_RESOURCE, inferlabMcpEndpoint, parseInferlabMcpResource } from "./mcp-resource";
 import { type InferlabMcpProps, shareableToolsOf } from "./mcp";
-import { isValidToolName } from "@gadgets/mcp-shared/client";import { NO_SPACE_CONNECTION } from "./space-access";
-
+import { isValidToolName } from "@gadgets/mcp-shared/client";
+import { NO_SPACE_CONNECTION } from "./space-access";
 
 export { InferlabMcpGatekeeper } from "./mcp";
 export { OperationsAccount, SubjectIndex };
@@ -1572,6 +1572,26 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
     if (!account) throw new Error(NO_SPACE_CONNECTION);
     const company = await account.company();
     return company.workspaces.some(space => space.id === spaceId.toLowerCase());
+  }
+
+  /**
+   * The InferLab Space each of `addresses` names, as `subject` can see now (FAC-438): its id, or null
+   * for an address that isn't one of their company's, or names a Space they hold no grant in. Same
+   * length and order. Throws as `holdsSpace` does. Lets a workspace made before Space links be
+   * linked to the Space its bindings are already in.
+   */
+  async spacesOfAddresses(subject: GatekeeperSubject, addresses: string[]): Promise<(string | null)[]> {
+    const account = await this.#account(subject);
+    if (!account) throw new Error(NO_SPACE_CONNECTION);
+    const company = await account.company();
+    return addresses.map(address => {
+      const named = parseProjectAddress(address) ?? parseSpaceAddress(address);
+      const parsed = named
+        ? { company: named.tenantSlug, space: "workspaceSlug" in named ? named.workspaceSlug : named.spaceSlug }
+        : null;
+      if (!parsed || parsed.company !== company.slug) return null;
+      return company.workspaces.find(space => space.slug === parsed.space)?.id ?? null;
+    });
   }
 
   /**

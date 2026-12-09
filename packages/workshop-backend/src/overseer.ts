@@ -51,7 +51,10 @@ import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alw
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
 import { ATTENTION_BINDING_NAME, AttentionImpl, attentionAuthorityFrom, type AttentionAuthority, type SpaceAuthority } from "./attention";
-import { canonicalSpaceId, inferlabBindingNames, requireSpaceGrant, SpaceConflictError, spaceAuthorityFrom } from "./workspace-space";
+import {
+  canonicalSpaceId, inferlabBindingNames, inferlabBindings, requireBindingsIn, requireSpaceGrant, SpaceConflictError,
+  spaceAuthorityFrom,
+} from "./workspace-space";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
 import { worktreeGitPull } from "./worktree-git";
 import { WorktreeReplicas, WorktreeReplicatorImpl } from "./worktree-replica";
@@ -6013,34 +6016,49 @@ class OverseerImpl implements AgentHooks {
 
   /**
    * Moves this workspace to InferLab Space `spaceId` (canonical), or out of any Space with null.
-   * The caller has checked that the owner asked. Refused while an InferLab binding exists, checked
-   * again after the grant check, since each binding stays in the Space it was made in. A non-null
-   * Space needs the owner's live grant. With `expected` (canonical), only a workspace still in
-   * `expected` when the move is stored is moved: see `setSpace`.
+   * The caller has checked that the owner asked. A non-null Space needs the owner's live grant.
+   * With `expected` (canonical), only a workspace still in `expected` when the move is stored is
+   * moved: see `setSpace`.
+   *
+   * InferLab bindings (`inferops://`) each stay in the Space they were made in. While any exists:
+   * - a workspace in a Space can't move, nor leave its Space;
+   * - a workspace in no Space can be linked to Space X only when every such binding is in X, read
+   *   with the owner's own InferLab connection. That records what is already true (a workspace made
+   *   before links existed); it moves nothing.
+   * Everything is checked again after the awaits, right before the write.
    */
   async changeSpace(spaceId: string | null, expected?: string | null): Promise<void> {
     if (this.storage.spaceId.get() === spaceId) return;
-    // Checked again after the grant await, right before the write: nothing else runs in between.
     let refuseChanged = () => {
       let current = this.storage.spaceId.get();
       if (expected !== undefined && current !== expected && current !== spaceId) {
         throw new SpaceConflictError(current);
       }
     };
-    refuseChanged();
+    let bindings = () => inferlabBindings(this.storage.gatekeepers.list());
     let refuseBound = () => {
-      let bound = inferlabBindingNames(this.storage.gatekeepers.list());
-      if (bound.length > 0) {
-        throw new Error(`Remove this workspace's InferLab bindings first (${bound.join(", ")}): ` +
+      let bound = bindings();
+      if (bound.length > 0 && (this.storage.spaceId.get() !== null || spaceId === null)) {
+        throw new Error(`Remove this workspace's InferLab bindings first (${bound.map(b => b.name).join(", ")}): ` +
             "a binding stays in the Space it was made in.");
       }
     };
+    refuseChanged();
     refuseBound();
     if (spaceId !== null) {
-      await requireSpaceGrant(this.spaceAuthority(), await this.getOwnerProfileId(), spaceId);
-      refuseBound();
+      let authority = this.spaceAuthority();
+      let owner = await this.getOwnerProfileId();
+      await requireSpaceGrant(authority, owner, spaceId);
+      let bound = bindings();
+      if (bound.length > 0) await requireBindingsIn(authority!, owner, bound, spaceId);
       refuseChanged();
+      refuseBound();
       if (this.storage.spaceId.get() === spaceId) return;
+      // A binding made while InferLab was being asked was not checked.
+      let checked = new Set(bound.map(b => b.url));
+      if (bindings().some(b => !checked.has(b.url))) {
+        throw new Error("This workspace's InferLab bindings changed while its Space was checked; try again.");
+      }
     }
     this.#putSpace(spaceId);
     await this.ownerUserDo().updateSpace(this.ctx.id.toString(), spaceId);

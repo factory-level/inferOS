@@ -188,4 +188,21 @@ describe('ActiveSpaceStore', () => {
     await store.read()
     expect(store.view).toMatchObject({ legacy: true, space: undefined, creationSpaceId: null })
   })
+
+  // FAC-438 round 3: a creation committed while a switch or hand-off awaits InferOps waits for it.
+  it('settles only once a held hand-off is answered', async () => {
+    const server = inferops({ activeSpaceId: ELECTRICAL, activeSpaceVersion: '1' })
+    const store = new ActiveSpaceStore(ORIGIN, user, server.fetcher)
+    await store.read()
+    server.hold(true)
+    store.offer(`?space=${DRONE}`, 'visit-1')
+    let settled = false
+    const waiting = store.settled().then(() => { settled = true })
+    await settle()
+    expect(settled).toBe(false)
+    expect(store.view.creationSpaceId).toBe(ELECTRICAL)
+    server.release(0)
+    await waiting
+    expect(store.view.creationSpaceId).toBe(DRONE)
+  })
 })

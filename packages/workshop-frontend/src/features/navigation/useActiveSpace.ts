@@ -51,17 +51,17 @@ export const useSpaceHandoff = (store: ActiveSpaceStore | undefined, accepted: R
     const hint = spaceHint(search)
     store.acknowledge(occurrence)
     if (!hint || !('spaceId' in hint) || hint.spaceId !== spaceId) return
-    void navigate({
-      to: '.', search: Object.fromEntries(new URLSearchParams(withoutSpaceHint(search))) as never,
-      hash: location.hash, replace: true,
-    })
-  }, [store, accepted, occurrence, search, location.hash, navigate])
+    // The URL exactly as it was, less the hint: repeated keys, their order and the fragment kept.
+    const hash = location.hash ? `#${location.hash}` : ''
+    void navigate({ href: `${location.pathname}${withoutSpaceHint(search)}${hash}`, replace: true })
+  }, [store, accepted, occurrence, search, location.pathname, location.hash, navigate])
 }
 
 /**
  * Resolves, when a workspace's creation is committed, the Space it is created in: the active Space
- * InferOps holds now, or null for none (also when InferLab isn't configured). Reads first when that
- * isn't known yet, and throws when it can't be known, rather than create in a Space not chosen.
+ * InferOps holds once every pending switch and hand-off has an answer, or null for none (also when
+ * InferLab isn't configured). It waits for the first read too, and throws when the Space can't be
+ * known, rather than create in a Space not chosen.
  */
 export const useCreationSpace = (): (() => Promise<string | null>) => {
   const { store } = useActiveSpace()
@@ -71,7 +71,8 @@ export const useCreationSpace = (): (() => Promise<string | null>) => {
       if (configured) throw new Error('Sign in to inferlab to choose the Space for a new workspace.')
       return null
     }
-    if (store.view.creationSpaceId === undefined) await store.read()
+    // Waits for the first read and for any switch or hand-off still awaiting InferOps.
+    await store.settled()
     const spaceId = store.view.creationSpaceId
     if (spaceId === undefined) throw new Error(store.view.error ?? 'Could not verify your Space.')
     return spaceId
