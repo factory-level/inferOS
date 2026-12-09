@@ -56,6 +56,9 @@ export type OperationsConfig = {
   operationsSecret?: string;
 };
 
+/** INFERLAB_OPERATIONS_SECRET's rule: 32 to 512 characters, starting and ending with no whitespace. */
+export const OPERATIONS_SECRET = /^(?=\S)[\s\S]{32,512}(?<=\S)$/;
+
 /** Why the connection is off, in words an administrator can act on. Names settings, never values. */
 export const NOT_CONFIGURED = {
   origin: "InferLab operations is off: INFERLAB_AUTH_ORIGIN is missing or isn't an https origin " +
@@ -65,8 +68,8 @@ export const NOT_CONFIGURED = {
     `host), or doesn't end in ${GATEKEEPER_PATH}.`,
   authorizeOrigin: "InferLab operations is off: INFERLAB_AUTHORIZE_ORIGIN is set but isn't an https " +
     "origin other than INFERLAB_AUTH_ORIGIN.",
-  operationsSecret: "InferLab operations is off: INFERLAB_OPERATIONS_SECRET is set but shorter than " +
-    "32 characters.",
+  operationsSecret: "InferLab operations is off: INFERLAB_OPERATIONS_SECRET is set but isn't 32 to " +
+    "512 characters with no surrounding whitespace.",
 } as const;
 
 /** A bare origin under the contract's issuer rule. Anything else is null. */
@@ -112,9 +115,11 @@ export function readConfig(env: OperationsEnv): OperationsConfig | { off: string
     if (!authorizeOrigin || authorizeOrigin === origin) return { off: NOT_CONFIGURED.authorizeOrigin };
   }
   // Set but malformed turns the connection off: connecting without it would quietly make accounts
-  // that end with every sign-out.
-  const operationsSecret = env.INFERLAB_OPERATIONS_SECRET?.trim();
-  if (operationsSecret !== undefined && operationsSecret !== "" && operationsSecret.length < 32) {
+  // that end with every sign-out. The same rules as InferOps' `auth.sso.inferosOperationsSecrets`:
+  // 32 to 512 characters (its exchange's `clientSecret` limit), never trimmed on either side.
+  const raw = env.INFERLAB_OPERATIONS_SECRET;
+  const operationsSecret = raw === undefined || raw === "" ? undefined : raw;
+  if (operationsSecret !== undefined && !OPERATIONS_SECRET.test(operationsSecret)) {
     return { off: NOT_CONFIGURED.operationsSecret };
   }
   const edge = edgeSecretOf(env);

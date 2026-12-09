@@ -559,10 +559,15 @@ describe("configuration", () => {
     expect(readConfig({ ...ok, INFEROPS_COMPANY: "acme" })).toEqual({ off: NOT_CONFIGURED.company });
     expect(readConfig({ ...ok, BASE_URL: "http://localhost:8787/gatekeeper/inferlab" })).toEqual({ off: NOT_CONFIGURED.baseUrl });
     expect(OPERATIONS_CALLBACK_PATH).toBe("/gatekeeper/inferlabops/oauth");
-    // FAC-435: the operations secret is optional, but a set one too short to be real turns it off.
-    const secret = "s".repeat(32);
-    expect(readConfig({ ...ok, INFERLAB_OPERATIONS_SECRET: secret })).toMatchObject({ operationsSecret: secret });
-    expect(readConfig({ ...ok, INFERLAB_OPERATIONS_SECRET: "short" })).toEqual({ off: NOT_CONFIGURED.operationsSecret });
+    // FAC-435: the operations secret is optional; set, it must be 32 to 512 characters with no
+    // surrounding whitespace (InferOps' rule too), never trimmed. Anything else turns it off.
+    expect(readConfig({ ...ok, INFERLAB_OPERATIONS_SECRET: "" })).not.toHaveProperty("operationsSecret");
+    for (const secret of ["s".repeat(32), "s".repeat(512), `${"s".repeat(16)} ${"s".repeat(16)}`]) {
+      expect(readConfig({ ...ok, INFERLAB_OPERATIONS_SECRET: secret })).toMatchObject({ operationsSecret: secret });
+    }
+    for (const secret of ["s".repeat(31), "s".repeat(513), ` ${"s".repeat(32)}`, `${"s".repeat(32)}\n`]) {
+      expect(readConfig({ ...ok, INFERLAB_OPERATIONS_SECRET: secret })).toEqual({ off: NOT_CONFIGURED.operationsSecret });
+    }
   });
 });
 

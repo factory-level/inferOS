@@ -26,7 +26,7 @@ declare namespace Cloudflare {
      * Optional secret (FAC-435): the value InferOps holds for this deployment's origin
      * (`auth.sso.inferosOperationsSecrets`), sent with the connect's code exchange. Set, the account
      * this connects is an operations connection, which no sign-out ends. Unset, it ends with the
-     * person's next sign-out. Set but shorter than 32 characters: the connection is off.
+     * person's next sign-out. Set but not 32 to 512 characters, or with surrounding whitespace (never trimmed): the connection is off.
      */
     INFERLAB_OPERATIONS_SECRET?: string;
     /**
