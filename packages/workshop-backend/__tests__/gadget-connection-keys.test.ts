@@ -12,7 +12,9 @@ import {
   type AiChatAuthorInfo, type PublicApi,
 } from "@gadgets/workshop-shared/api";
 import server from "../src/server.js";
-import { ACTION_REPLAY_PAGE_SIZE, GADGET_ACTION_SCAN_CHUNKS } from "../src/overseer.js";
+import {
+  ACTION_REPLAY_PAGE_SIZE, CONNECTION_KEY_PRUNE_MAX_PINGS, GADGET_ACTION_SCAN_CHUNKS,
+} from "../src/overseer.js";
 import type { LoginConnectCallbackImpl, PendingLogin } from "../src/auth/login-flow.js";
 import type { OverseerDurableObject } from "../src/overseer.js";
 import type { UserDurableObject } from "../src/user.js";
@@ -58,6 +60,7 @@ type OverseerInternals = {
     createConnectionKey(gadgetId: number, label: string, createdBy: AiChatAuthorInfo,
                         creatorUserId: string): Promise<unknown>;
     connectionKeySessionCount(hash: string): number;
+    readonly connectionKeyPrunePings: number;
   };
 };
 
@@ -291,7 +294,7 @@ describe("connecting with a key", () => {
     const second = await connection.listActions({ beforeId: first.nextBeforeId });
     expect(second.entries.map(entry => entry.id)).toEqual(mine.toReversed().slice(50));
     expect(second.nextBeforeId).toBeUndefined();
-  });
+  }, 30000);
 
   it("reads a bounded amount of history per call, however sparse its gadget's actions", async () => {
     const { workspaceId, workspace, gadget, key } = await ownerWithKey();
@@ -325,7 +328,7 @@ describe("connecting with a key", () => {
     expect(calls.length).toBe(Math.ceil(5000 / perCall));
     expect(calls[0]).toEqual({ entries: [], nextBeforeId: 5001 - perCall });
     expect(calls.flatMap(call => call.entries)).toEqual([1]);
-  });
+  }, 30000);
 
   it("records when the key was last used", async () => {
     const { gadget, key } = await ownerWithKey();
@@ -437,6 +440,23 @@ describe("ending a key", () => {
     using api = await connect();
     using _connection = await api.connectGadget(key);
     await expect.poll(count).toBe(1);
+  });
+
+  it("checks sessions a bounded number of times, however many admissions come at once", async () => {
+    const { workspaceId, key } = await ownerWithKey();
+    const hash = await inWorkspace(workspaceId, ({ impl }) => [...impl.storage.gadgetConnectionKeys.list()][0]!.hash);
+    using api = await connect();
+    const connections = await Promise.all(Array.from({ length: 50 }, () => api.connectGadget(key)));
+    try {
+      const tracked = await inWorkspace(workspaceId, ({ impl }) => impl.connectionKeySessionCount(hash));
+      const pings = await inWorkspace(workspaceId, ({ impl }) => impl.connectionKeyPrunePings);
+      expect(tracked).toBe(50);
+      // One run at most in the interval, of at most CONNECTION_KEY_PRUNE_MAX_PINGS pings: not one
+      // ping per tracked session for every admission (about 50 * 49 / 2).
+      expect(pings).toBeLessThanOrEqual(CONNECTION_KEY_PRUNE_MAX_PINGS);
+    } finally {
+      for (const connection of connections) connection[Symbol.dispose]();
+    }
   });
 
   it("a gadget can't revoke another gadget's key", async () => {

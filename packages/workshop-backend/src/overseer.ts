@@ -2286,15 +2286,19 @@ class OverseerImpl implements AgentHooks {
   // the GadgetConnection's: a capability it handed out (connectToGadget()'s stub) can outlive the
   // connection, so only ending the session ends it. Deleting the key ends every session; each
   // session also ends itself when the key expires. A session found gone (its ping fails) is
-  // forgotten; every new registration checks the others, so the map holds only live sessions.
+  // forgotten. Registrations start those checks, rate-limited (see #pruneConnectionKeySessions),
+  // so the map holds few sessions that have closed.
   #connectionKeySessions = new Map<string, Set<ConnectionKeySession>>();
+  #pruneInFlight = false;
+  #lastPruneAt = -Infinity;
+  #prunePings = 0;
 
   addConnectionKeySession(hash: string, end: NativeRpcStub<() => void>,
                           ping: NativeRpcStub<() => void>): void {
     this.#pruneConnectionKeySessions();
     let sessions = this.#connectionKeySessions.get(hash);
     if (!sessions) this.#connectionKeySessions.set(hash, sessions = new Set());
-    let session: ConnectionKeySession = {end, ping};
+    let session: ConnectionKeySession = {end, ping, since: Date.now()};
     sessions.add(session);
     this.#armConnectionKeyExpiry(hash, session);
   }
@@ -2329,17 +2333,37 @@ class OverseerImpl implements AgentHooks {
     this.ctx.waitUntil(ended.catch(() => {}));  // a session already gone has nothing to end
   }
 
-  // Forgets every tracked session whose ping fails: its API session has closed.
+  // Pings the oldest tracked sessions, at most CONNECTION_KEY_PRUNE_MAX_PINGS of them, and forgets
+  // each whose ping fails: its API session has closed. One run at a time, and none within
+  // CONNECTION_KEY_PRUNE_INTERVAL_MS of the last run that pinged, so admissions cost O(1) pings
+  // each, not one per tracked session. Only memory waits on this: revoking or expiring a key
+  // ends its sessions without it.
   #pruneConnectionKeySessions(): void {
-    for (let [hash, sessions] of this.#connectionKeySessions) {
-      for (let session of sessions) {
-        this.ctx.waitUntil(session.ping().catch(() => {
-          if (this.#connectionKeySessions.get(hash)?.has(session)) {
-            this.#forgetConnectionKeySession(hash, session);
-          }
-        }));
-      }
+    if (this.#pruneInFlight || Date.now() - this.#lastPruneAt < CONNECTION_KEY_PRUNE_INTERVAL_MS) {
+      return;
     }
+    let oldest = Array.from(this.#connectionKeySessions,
+        ([hash, sessions]) => Array.from(sessions, session => ({hash, session})))
+      .flat()
+      .toSorted((a, b) => a.session.since - b.session.since)
+      .slice(0, CONNECTION_KEY_PRUNE_MAX_PINGS);
+    if (oldest.length === 0) return;
+    this.#pruneInFlight = true;
+    this.#lastPruneAt = Date.now();
+    this.#prunePings += oldest.length;
+    let run = Promise.all(oldest.map(({hash, session}) => session.ping().catch(() => {
+      if (this.#connectionKeySessions.get(hash)?.has(session)) {
+        this.#forgetConnectionKeySession(hash, session);
+      }
+    }))).finally(() => {
+      this.#pruneInFlight = false;
+    });
+    this.ctx.waitUntil(run);
+  }
+
+  // How many session pings pruning has sent. For tests.
+  get connectionKeyPrunePings(): number {
+    return this.#prunePings;
   }
 
   // How many sessions are tracked under `hash`. For tests.
@@ -14710,8 +14734,14 @@ export const GADGET_ACTION_SCAN_CHUNKS = 8;
 type ConnectionKeySession = {
   end: NativeRpcStub<() => void>;
   ping: NativeRpcStub<() => void>;
+  since: number;
   timer?: ReturnType<typeof setTimeout>;
 };
+
+/** At most one run of session pings per this many ms (see OverseerImpl.#pruneConnectionKeySessions). */
+export const CONNECTION_KEY_PRUNE_INTERVAL_MS = 30_000;
+/** At most this many session pings per run, oldest sessions first. */
+export const CONNECTION_KEY_PRUNE_MAX_PINGS = 32;
 
 // What a connection key opens (see PublicApi.connectGadget): one gadget, through the "build"
 // session OverseerDurableObject.connectGadget() opened as the key's creator. Every call first checks
