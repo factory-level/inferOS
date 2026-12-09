@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
-import { useLocation, useNavigate } from '@tanstack/react-router'
+import { useLocation, useRouter } from '@tanstack/react-router'
 import { useOptionalAuthenticatedApi } from '../../AuthContext'
 import { useServerConfig } from '../../ServerConfigContext'
 import { activeSpaceStore, type ActiveSpaceStore, type ActiveSpaceView } from './activeSpaceStore'
@@ -48,8 +48,10 @@ export const useActiveSpace = (): ActiveSpaceView & { store?: ActiveSpaceStore }
 export const useSpaceHandoff = (store: ActiveSpaceStore | undefined, accepted: ReadonlyMap<string, string>): void => {
   const location = useLocation()
   const occurrence = location.state?.__TSR_key ?? location.state?.key ?? location.href
-  const search = location.searchStr
-  const navigate = useNavigate()
+  // The URL as the browser has it. The router's own `searchStr` is its parsed search written back,
+  // a repeated key as one JSON array, and its navigation writes a URL the same way.
+  const router = useRouter()
+  const { pathname, search, hash } = router.history.location
   useEffect(() => { store?.offer(search, occurrence) }, [store, search, occurrence])
   useEffect(() => {
     const spaceId = accepted.get(occurrence)
@@ -58,9 +60,8 @@ export const useSpaceHandoff = (store: ActiveSpaceStore | undefined, accepted: R
     store.acknowledge(occurrence)
     if (!hint || !('spaceId' in hint) || hint.spaceId !== spaceId) return
     // The URL exactly as it was, less the hint: repeated keys, their order and the fragment kept.
-    const hash = location.hash ? `#${location.hash}` : ''
-    void navigate({ href: `${location.pathname}${withoutSpaceHint(search)}${hash}`, replace: true })
-  }, [store, accepted, occurrence, search, location.pathname, location.hash, navigate])
+    router.history.replace(`${pathname}${withoutSpaceHint(search)}${hash}`)
+  }, [store, accepted, occurrence, search, pathname, hash, router])
 }
 
 /**

@@ -9,14 +9,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const DRONE = '00000000-0000-4000-8000-00000000c200'
 const state = vi.hoisted(() => ({
   location: { pathname: '/', searchStr: '', hash: '', href: '/', state: { __TSR_key: 'visit-1' } as Record<string, string> },
-  navigate: vi.fn<(options: unknown) => Promise<void>>(async () => {}),
+  replace: vi.fn<(href: string) => void>(),
   view: {} as Record<string, unknown>,
 }))
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: unknown }) => children,
   useLocation: () => state.location,
-  useNavigate: () => state.navigate,
+  useRouter: () => ({
+    history: {
+      replace: state.replace,
+      location: {
+        pathname: state.location.pathname,
+        search: state.location.searchStr,
+        hash: state.location.hash ? `#${state.location.hash}` : '',
+      },
+    },
+  }),
 }))
 vi.mock('../../ServerConfigContext', () => ({
   useServerConfig: () => ({ customerApps: { name: 'inferOS', pod: { inferlab: 'http://localhost:3400' } } }),
@@ -48,7 +57,7 @@ describe('CustomerAppSwitcher', () => {
   afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
-    state.navigate.mockClear()
+    state.replace.mockClear()
   })
 
   const ready = (extra: Record<string, unknown> = {}) => ({
@@ -72,18 +81,18 @@ describe('CustomerAppSwitcher', () => {
     state.view = ready({ store: offered, accepted: new Map([['visit-0', DRONE]]) })
     await act(async () => root.render(<CustomerAppSwitcher />))
     expect(offered.offer).toHaveBeenCalledWith(search, 'visit-1')
-    expect(state.navigate).not.toHaveBeenCalled()   // another visit's acceptance is not this one's
+    expect(state.replace).not.toHaveBeenCalled()   // another visit's acceptance is not this one's
     state.view = ready({ store: offered, accepted: new Map([['visit-1', DRONE]]) })
     await act(async () => root.render(<CustomerAppSwitcher />))
     expect(offered.acknowledge).toHaveBeenCalledWith('visit-1')
-    expect(state.navigate).toHaveBeenCalledWith({ href: '/workspaces/w1?filter=a&filter=b&tab=files#details', replace: true })
+    expect(state.replace).toHaveBeenCalledWith('/workspaces/w1?filter=a&filter=b&tab=files#details')
   })
 
   it('leaves a hint for another Space in place, though a visit was accepted', async () => {
     state.location = { pathname: '/', searchStr: '?space=00000000-0000-4000-8000-00000000c100', hash: '', href: '/', state: { __TSR_key: 'visit-1' } }
     state.view = ready({ accepted: new Map([['visit-1', DRONE]]) })
     await act(async () => root.render(<CustomerAppSwitcher />))
-    expect(state.navigate).not.toHaveBeenCalled()
+    expect(state.replace).not.toHaveBeenCalled()
   })
 
   // FAC-438 round 3: the links the switcher renders, as the store computes them from InferOps'
