@@ -8,7 +8,7 @@
 
 import { isValidToolName, type McpTool } from "./client.js";
 import { fetchTools, type ConnectionAccount, type ConnectionEnv } from "./connection.js";
-import { looksLikePortal, toolBelongsToServer } from "./portal.js";
+import { PORTAL_LIST_SERVERS_TOOL, looksLikePortal, toolBelongsToServer } from "./portal.js";
 import { scopeAllows, type ToolScope } from "./scope.js";
 import type { McpLog } from "./log.js";
 import {
@@ -31,6 +31,9 @@ type CachedCatalog = {
   // every call, including the ones served from here, and a flag left behind on the fetch path would
   // make an endpoint's portal-ness flip as soon as the cache was hit.
   truncated?: boolean;
+  // Whether the listing named `portal_list_servers` even though a tool-list grant's filter kept it
+  // out of `tools`. Cached for the same reason as `truncated`.
+  portalSeen?: boolean;
 };
 
 /**
@@ -81,15 +84,29 @@ export async function scopedCatalog(request: CatalogRequest): Promise<ScopedCata
   const cached = request.store.get<CachedCatalog>("catalog");
   let tools = cached?.tools;
   let truncated = cached?.truncated ?? false;
+  let portalSeen = cached?.portalSeen ?? false;
 
   if (!cached || Date.now() - cached.fetchedAt > CATALOG_TTL_MS) {
     try {
-      const serverId = request.scope.serverId;
+      const { serverId, tools: granted } = request.scope;
+      // Filter before the byte budget, so no tool outside the grant, the portal's own included, can
+      // push a granted tool past the cut. The filter sees every scanned name, so it records the
+      // portal evidence without spending budget on it. A scan that stops early is `truncated`,
+      // which `looksLikePortal` already treats as a portal.
+      // A grant may set both: each narrows the listing, so both apply before the budget.
+      let sawPortal = false;
+      const include = serverId === undefined && granted === undefined
+        ? undefined
+        : (tool: { name: string }) => {
+          if (tool.name === PORTAL_LIST_SERVERS_TOOL) sawPortal = true;
+          return (serverId === undefined || toolBelongsToServer(tool.name, serverId))
+            && (granted === undefined || granted.includes(tool.name));
+        };
       const fetched = await fetchTools(
         request.env,
         request.account,
         request.endpoint,
-        serverId ? tool => toolBelongsToServer(tool.name, serverId) : undefined,
+        include,
         { deadline: request.deadline },
       );
       const revision = await catalogRevision(fetched.tools);
@@ -100,9 +117,10 @@ export async function scopedCatalog(request: CatalogRequest): Promise<ScopedCata
       }
       tools = fetched.tools;
       truncated = fetched.truncated;
+      portalSeen = sawPortal;
       try {
         request.store.put<CachedCatalog>("catalog", {
-          tools, revision, fetchedAt: Date.now(), truncated,
+          tools, revision, fetchedAt: Date.now(), truncated, portalSeen,
         });
       } catch (err) {
         // The client leaves 32 KiB below the documented per-value limit, but storage serialization
@@ -131,6 +149,7 @@ export async function scopedCatalog(request: CatalogRequest): Promise<ScopedCata
   // grant would filter down to exactly the portal's own tools, find no evidence of a portal, and let
   // a Gadget call `portal_toggle_servers` to widen its own reach.
   const isPortal = request.scope.serverId !== undefined
+    || portalSeen
     || looksLikePortal(all, { truncated, cap: MAX_TOOLS_PER_SERVER });
   return {
     isPortal,
