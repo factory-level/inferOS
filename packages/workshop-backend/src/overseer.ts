@@ -14750,7 +14750,7 @@ type ConnectionKeySession = {
 
 /** At most one run of session pings per this many ms (see OverseerImpl.#pruneConnectionKeySessions). */
 export const CONNECTION_KEY_PRUNE_INTERVAL_MS = 30_000;
-/** At most this many session pings per run, oldest sessions first. */
+/** At most this many session pings per run, least recently checked first. */
 export const CONNECTION_KEY_PRUNE_MAX_PINGS = 32;
 
 // What a connection key opens (see PublicApi.connectGadget): one gadget, through the "build"
