@@ -87,9 +87,10 @@ export interface AppApi {
 
 /**
  * `PublicApi`'s credential methods. The session performs them itself, from env or cloudflared, so
- * no secret ever comes from argv; they are not commands.
+ * no secret ever comes from argv; they are not commands. `connectGadget` takes a Gadget connection
+ * key (FAC-435), a service's secret rather than a person's sign-in: not a command either.
  */
-export const CREDENTIAL_METHODS = ["authenticate", "authenticateFromCfAccess", "createAccount", "login"];
+export const CREDENTIAL_METHODS = ["authenticate", "authenticateFromCfAccess", "createAccount", "login", "connectGadget"];
 
 /**
  * The root's methods that take password hashes, which the CLI could only take from argv (or a file

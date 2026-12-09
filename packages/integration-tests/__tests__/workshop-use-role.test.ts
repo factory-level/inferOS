@@ -176,6 +176,9 @@ const deniedGadget = (chatId: number): Record<
   setBlueprintAnnotation: g => g.setBlueprintAnnotation("DATA", { title: "Data", description: "" }),
   createBlueprint: g => g.createBlueprint(),
   applyBlueprint: g => g.applyBlueprint("blueprint", { modelId: null }),
+  createConnectionKey: g => g.createConnectionKey("Key"),
+  listConnectionKeys: g => g.listConnectionKeys(),
+  revokeConnectionKey: g => g.revokeConnectionKey("key"),
 });
 
 it("a use collaborator reaches only the mainline gadget UI", async () => {
