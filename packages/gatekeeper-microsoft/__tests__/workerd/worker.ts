@@ -295,7 +295,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
       }
       const controller = queue.controllers.at(-1);
       if (!controller) throw new Error("the session bound no hook");
-      await controller.enable(this.#exports.TestInitiator({ props: { key } }), { workspaceId: "test-workspace" });
+      await controller.enable(this.#exports.TestInitiator({ props: { key } }), { workspaceId: "test-workspace", spaceId: null });
     });
   }
 

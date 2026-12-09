@@ -164,7 +164,9 @@ export class ActiveSpaceStore {
 
   #track(promise: Promise<unknown>): void {
     this.#inflight.add(promise)
-    void promise.finally(() => this.#inflight.delete(promise))
+    // then(done, done), not finally: finally's promise rejects again with the switch, and nobody holds it.
+    const done = () => { this.#inflight.delete(promise) }
+    void promise.then(done, done)
   }
 
   async #switch(spaceId: string): Promise<boolean> {
