@@ -131,6 +131,7 @@ async function setup(authority: FakeAuthority) {
   await withImpl(workspace, async impl => {
     impl.storage.version.put(OVERSEER_STORAGE_VERSION);
     impl.storage.ownerId.put(owner.id.toString());
+    impl.storage.spaceId.put(INTENT.audience.workspaceId);
     impl.ownerId = owner.id.toString();
     impl.ownerProfileId = ownerName;
     for (let id of [100, 101]) {
@@ -212,6 +213,45 @@ describe("env.ATTENTION: no unrestricted notify(user, url)", () => {
         .toBe("Attention is only available to an accepted gadget's own code.");
     }
     expect(await stored(fixture.owner)).toEqual([]);
+  });
+
+  // FAC-438: attention for a Space comes only from a workspace in that Space.
+  it("refuses attention from a workspace in no Space, or in another Space", async () => {
+    let authority = new FakeAuthority();
+    let fixture = await setup(authority);
+    authority.events.set(INTENT.sourceEventId, eventOf(INTENT));
+    for (let spaceId of [null, "00000000-0000-4000-8000-000000000012"]) {
+      await withImpl(fixture.workspace, async impl => { impl.storage.spaceId.put(spaceId); });
+      await expect(raise(fixture, authority, INTENT)).rejects.toThrow(spaceId === null
+          ? /in no InferLab Space, not in Space/
+          : /in InferLab Space 00000000-0000-4000-8000-000000000012, not in Space/);
+    }
+    expect(await stored(fixture.owner)).toEqual([]);
+  });
+
+  // FAC-438 round 2: a move while the authority is answering must not let the old Space's
+  // Attention through, nor a move away and back (the link version, not the Space id, decides).
+  it("publishes nothing when the workspace moves while the authority is answering", async () => {
+    for (let moves of [[null], [null, INTENT.audience.workspaceId]]) {
+      let authority = new FakeAuthority();
+      let fixture = await setup(authority);
+      let raised = await refusal(withImpl(fixture.workspace, async impl => {
+        impl.attentionAuthority = () => authority;
+        // The owner moves the workspace while InferLab is answering. These are a move's storage
+        // effects (changeSpace's own: workspace-space.test.ts).
+        authority.approves = async () => {
+          for (let spaceId of moves) {
+            impl.storage.spaceVersion.put(impl.storage.spaceVersion.get() + 1);
+            impl.storage.spaceId.put(spaceId);
+          }
+          return true;
+        };
+        let attention = await impl.startGatekeeperSession({type: "attention"}, {from: "gadget", gadgetId: 100});
+        await attention.raise(INTENT);
+      }));
+      expect(raised, JSON.stringify(moves)).toMatch(/moved to another InferLab Space while it was checked/);
+      for (let user of [fixture.owner, fixture.builder, fixture.viewer]) expect(await stored(user)).toEqual([]);
+    }
   });
 
   it("refuses a recipient list, a URL, a preview, a named-people audience and a URL target", async () => {

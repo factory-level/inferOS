@@ -23,6 +23,7 @@ function makeOverseer(
       sessionWatchers: new SessionWatchers(),
       storage: {
         boundHooks: { get: () => hook && ({ ...hook, gatekeeperId: 1 }) },
+        spaceId: { get: () => null },
         gatekeepers: {
           get: () => legacyVendorId && {
             creationSpec: {
@@ -218,6 +219,7 @@ async function makeTargetOverseer(gadgetId?: number) {
   let enableHookRecord = vi.fn();
   let client = await openFakeOverseer({
     boundHooks: {get: () => record, put: vi.fn()},
+    spaceId: {get: () => null},
     actions: {get: () => undefined, put: vi.fn()},
   }, {
     exports: {GatekeeperHookLoopback: ({props}: {props: object}) => props},
@@ -236,7 +238,7 @@ describe("hook target", () => {
     await client.enableHook(4);
 
     expect(controllerEnable).toHaveBeenCalledTimes(1);
-    expect(controllerEnable.mock.calls[0][1]).toEqual({workspaceId: "workspace-id", gadgetId: 17});
+    expect(controllerEnable.mock.calls[0][1]).toEqual({workspaceId: "workspace-id", spaceId: null, gadgetId: 17});
     // The record flip happens only after the gatekeeper-side enable succeeded.
     expect(enableHookRecord).toHaveBeenCalledTimes(1);
   });
@@ -246,7 +248,7 @@ describe("hook target", () => {
 
     await client.enableHook(4);
 
-    expect(controllerEnable.mock.calls[0][1]).toEqual({workspaceId: "workspace-id"});
+    expect(controllerEnable.mock.calls[0][1]).toEqual({workspaceId: "workspace-id", spaceId: null});
   });
 
 });

@@ -149,7 +149,7 @@ export interface ProjectSession extends RpcTarget {
    *
    * The hook starts disabled, and nothing is delivered until the user enables it. Every call
    * creates a distinct hook, so subscribe once. An event is delivered once, even when InferOps
-   * sends it again. Throws if this deployment receives no InferOps events for this workspace, or if
+   * sends it again. Throws if this deployment receives no InferOps events for this Space, or if
    * `types` is empty or names a type this method doesn't list.
    *
    * `hook` must be a persistent stub that restores through a Gadget's `[restore]()` method: inside
@@ -189,8 +189,8 @@ export interface ProjectEvent {
   /** When it was committed (ISO 8601, UTC). */
   occurredAt: string;
   /**
-   * The InferOps workspace it was committed in: the audience workspace to raise attention for
-   * (`env.ATTENTION.raise({audience: {workspaceId, ...}})`).
+   * The InferLab Space it was committed in, under its contract name (FAC-330): the audience Space
+   * to raise attention for (`env.ATTENTION.raise({audience: {workspaceId, ...}})`).
    */
   workspaceId: string;
   /** The Location, read when the event arrived, as the connected person sees it. */
@@ -228,7 +228,7 @@ export interface ProjectBusinessEvent {
   type: ProjectBusinessEventType;
   /** When it was committed (ISO 8601, UTC). */
   occurredAt: string;
-  /** The InferOps workspace it was committed in. */
+  /** The InferLab Space it was committed in, under its contract name (FAC-330). */
   workspaceId: string;
   /**
    * The record it is about: `kind` is `project/project`, `project/issue` (a work item),

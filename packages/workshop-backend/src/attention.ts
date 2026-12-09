@@ -76,6 +76,8 @@ const eventTargetSchema = <K extends readonly [string, ...string[]]>(kinds: K) =
 
 const AudienceSchema = z.object({
   kind: z.literal("permission-holders"),
+  // An InferLab Space id under its wire name, which the attention-intent contract keeps until the
+  // Space rename reaches it (FAC-330). Read as `audienceSpaceId`.
   workspaceId: z.string().regex(UUID),
   permission: z.string().regex(/^[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*$/),
 }).strict();
@@ -147,13 +149,47 @@ export function accountSubject(accountName: string): GatekeeperSubject | undefin
  * InferOps-backed implementation as the `ATTENTION_AUTHORITY` service binding; without one,
  * attention is unavailable.
  */
+/** The InferOS workspace raising attention, as the authority sees it. */
+export type AttentionWorkspace = {
+  /** The InferOS workspace's own id. */
+  workspaceId: string;
+  /** The InferLab Space the workspace belongs to, or null when it is in none. */
+  spaceId: string | null;
+  owner: GatekeeperSubject;
+};
+
+/** The InferLab Space an intent is addressed to: its audience's Space, lower-cased. */
+export function audienceSpaceId(intent: AttentionIntent): string {
+  return intent.audience.workspaceId.toLowerCase();
+}
+
+/**
+ * The deployment's InferLab authority over Spaces (FAC-438): whether a person holds a live grant
+ * in a Space, read with their own InferLab connection. It decides whether a workspace may be put
+ * in that Space. Provided by the same service binding as the attention authority.
+ */
+export interface SpaceAuthority {
+  /**
+   * True when `subject` holds a live grant in InferLab Space `spaceId` now, false when they hold
+   * none there. Throws when they have no InferLab operations connection (saying so), or when
+   * InferLab can't answer.
+   */
+  holdsSpace(subject: GatekeeperSubject, spaceId: string): Promise<boolean>;
+  /**
+   * The InferLab Space each `inferops://` address names, as `subject` can see now (same length and
+   * order): null for one that isn't an address of their company, or names a Space they can't open.
+   * Throws as `holdsSpace` does.
+   */
+  spacesOfAddresses(subject: GatekeeperSubject, addresses: string[]): Promise<(string | null)[]>;
+}
+
 export interface AttentionAuthority {
   /**
    * Whether the InferOS workspace `workspace`, owned by `owner`, may raise `intent` at all: its
    * target is in this deployment's company and its audience workspace is one this workspace is
    * bound to.
    */
-  approves(workspace: {workspaceId: string; owner: GatekeeperSubject}, intent: AttentionIntent): Promise<boolean>;
+  approves(workspace: AttentionWorkspace, intent: AttentionIntent): Promise<boolean>;
 
   /**
    * Whether `intent` is about a real committed InferLab event. **Every authority must implement
@@ -170,7 +206,7 @@ export interface AttentionAuthority {
    * It is what bounds attention: items are keyed by event, so a Gadget can't make a new one by
    * inventing an event id, only by a real committed change, which InferLab guards.
    */
-  verifyEvent(workspace: {workspaceId: string; owner: GatekeeperSubject}, intent: AttentionIntent): Promise<boolean>;
+  verifyEvent(workspace: AttentionWorkspace, intent: AttentionIntent): Promise<boolean>;
 
   /**
    * Which of `candidates` are in `intent`'s audience and can see its target now. For
@@ -305,6 +341,11 @@ export function attentionAuthorityFrom(env: object): AttentionAuthority | null {
 export interface AttentionHost {
   /** This workspace's id. */
   readonly workspaceId: string;
+  /**
+   * The InferLab Space this workspace belongs to now (null when it is in none), and the link's
+   * version, which changes whenever the link does.
+   */
+  attentionSpace(): {spaceId: string | null, version: number};
   /** The authority, or null when none is configured. */
   attentionAuthority(): AttentionAuthority | null;
   /** The owner's and build collaborators' account names; the first is the owner's. */
@@ -327,7 +368,16 @@ export class AttentionImpl extends RpcTarget implements Attention {
     let [ownerName, ...others] = await this.host.attentionMembers();
     let owner = ownerName === undefined ? undefined : accountSubject(ownerName);
     if (!owner) throw new Error("Attention is unavailable: this workspace's owner has no InferLab identity.");
-    let workspace = {workspaceId: this.host.workspaceId, owner};
+    // Attention for a Space comes only from a workspace in that Space: never from an unlinked
+    // workspace, and never by any preference for which Space is active.
+    let link = this.host.attentionSpace();
+    let spaceId = link.spaceId;
+    let audience = audienceSpaceId(parsed);
+    if (spaceId === null || spaceId !== audience) {
+      throw new Error(`Attention refused: this workspace is ${spaceId === null ? "in no InferLab Space" :
+          `in InferLab Space ${spaceId}`}, not in Space ${audience}.`);
+    }
+    let workspace: AttentionWorkspace = {workspaceId: this.host.workspaceId, spaceId, owner};
     if (!await authority.approves(workspace, parsed)) {
       throw new Error("Attention refused: this workspace may not raise attention for that target.");
     }
@@ -344,6 +394,11 @@ export class AttentionImpl extends RpcTarget implements Attention {
     // Only this workspace's own members, whatever the authority returns: it filters, never adds.
     let recipients = new Set(eligible.map(subject => subjectAccountName(subject))
         .filter(name => members.has(name)));
+    // The link was read before the awaits above. Publish only if it has not changed since: a move
+    // while the authority was answering must not let Attention reach the Space it left.
+    if (this.host.attentionSpace().version !== link.version) {
+      throw new Error("Attention refused: this workspace moved to another InferLab Space while it was checked; raise it again.");
+    }
     let createdAt = new Date().toISOString();
     let results = await Promise.allSettled([...recipients].map(name => {
       let recipient = members.get(name)!;

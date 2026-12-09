@@ -75,6 +75,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('@tanstack/react-router', () => ({
   useLocation: () => '',
+  useRouter: () => ({ history: { location: { pathname: '/', search: '', hash: '' }, replace: () => {} } }),
   useParams: () => ({ id: mocks.workspaceId }),
   useNavigate: () => mocks.navigate,
   useSearch: () => mocks.search,

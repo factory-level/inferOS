@@ -26,6 +26,7 @@ import { useDialogSelectPortalContainer } from './useDialogSelectPortalContainer
 import { openConnectWindow } from './connectHandoff'
 import { requestAccountResources } from './requestAccountResources'
 import { AuthPopupCancelledError } from './features/native-app/authPopup'
+import { useCreationSpace } from './features/navigation/useActiveSpace'
 
 interface Props {
   rpcStub: RpcStub<PublicApi>
@@ -72,6 +73,9 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
   const [draftAssignments, setDraftAssignments] = useState<Record<string, BlueprintBindingAssignment>>({})
   const [models, setModels] = useState<AiChatAuthorInfo[]>([])
   const [decisionModels, setDecisionModels] = useState<AiChatAuthorInfo[]>([])
+  // A workspace made from a blueprint goes in the InferLab Space active when it is created; the
+  // server checks the grant.
+  const creationSpace = useCreationSpace()
   const [creating, setCreating] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [showLogin, setShowLogin] = useState(false)
@@ -621,7 +625,16 @@ export default function BlueprintLandingPage({ rpcStub }: Props) {
 
     setCreating(true)
     setError(null)
-    const overseer = authenticatedApi.newWorkspaceFromBlueprint(id, usableDraftAssignments)
+    let spaceId: string | null
+    try {
+      spaceId = await creationSpace()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not verify your Space.')
+      setCreating(false)
+      return
+    }
+    const overseer = authenticatedApi.newWorkspaceFromBlueprint(id, usableDraftAssignments,
+      spaceId ? { spaceId } : undefined)
     try {
       let metadata = await overseer.getMetadata()
       window.location.href = `/workspace/${metadata.id}`

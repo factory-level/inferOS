@@ -72,6 +72,8 @@ import { visibleName } from "./label";
 import { INFERCRM_RESOURCE, INFERLAB_MCP_RESOURCE, inferlabMcpEndpoint, parseInferlabMcpResource } from "./mcp-resource";
 import { type InferlabMcpProps, shareableToolsOf } from "./mcp";
 import { isValidToolName } from "@gadgets/mcp-shared/client";
+import { NO_SPACE_CONNECTION } from "./space-access";
+
 export { InferlabMcpGatekeeper } from "./mcp";
 export { OperationsAccount, SubjectIndex };
 export { ProjectEventDriver, ProjectEventHookController } from "./events";
@@ -1411,6 +1413,8 @@ type RequestedAttention = {
   target: { tenantId: string; kind: "project/gate-record"; id: string };
   createdAt: string;
 };
+/** The InferOS workspace raising attention (workshop-backend `AttentionWorkspace`). */
+type AttentionWorkspace = { workspaceId: string; spaceId: string | null; owner: GatekeeperSubject };
 type AttentionIntent = {
   target: AttentionTarget;
   audience: { kind: "permission-holders"; workspaceId: string; permission: string };
@@ -1543,14 +1547,51 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
   }
 
   @skipRpcValidation()
-  async approves(workspace: { workspaceId: string; owner: GatekeeperSubject }, intent: AttentionIntent): Promise<boolean> {
+  async approves(workspace: AttentionWorkspace, intent: AttentionIntent): Promise<boolean> {
     const config = configOrThrow(this.env);
     if (intent.target.tenantId.toLowerCase() !== config.tenantId) return false;
+    // `audience.workspaceId` is the audience's InferLab Space under its contract name (FAC-330).
+    const spaceId = intent.audience.workspaceId.toLowerCase();
+    // Only a workspace in that Space may raise attention for it (FAC-438).
+    if (workspace.spaceId !== spaceId) return false;
     const owner = await this.#account(workspace.owner);
     if (!owner) return false;
     const company = await owner.company();
-    if (!company.workspaces.some(w => w.id === intent.audience.workspaceId.toLowerCase())) return false;
-    return this.#sees(owner, intent.target, intent.audience.workspaceId.toLowerCase());
+    if (!company.workspaces.some(space => space.id === spaceId)) return false;
+    return this.#sees(owner, intent.target, spaceId);
+  }
+
+  /**
+   * Whether `subject` holds a live grant in InferLab Space `spaceId` now (FAC-438), read from
+   * InferLab with their own connection. False when they have none or no grant there; an InferLab
+   * failure throws. Decides whether they may put an InferOS workspace in that Space.
+   */
+  async holdsSpace(subject: GatekeeperSubject, spaceId: string): Promise<boolean> {
+    const account = await this.#account(subject);
+    // Said apart from "no grant", so the person knows to connect InferLab rather than ask for access.
+    if (!account) throw new Error(NO_SPACE_CONNECTION);
+    const company = await account.company();
+    return company.workspaces.some(space => space.id === spaceId.toLowerCase());
+  }
+
+  /**
+   * The InferLab Space each of `addresses` names, as `subject` can see now (FAC-438): its id, or null
+   * for an address that isn't one of their company's, or names a Space they hold no grant in. Same
+   * length and order. Throws as `holdsSpace` does. Lets a workspace made before Space links be
+   * linked to the Space its bindings are already in.
+   */
+  async spacesOfAddresses(subject: GatekeeperSubject, addresses: string[]): Promise<(string | null)[]> {
+    const account = await this.#account(subject);
+    if (!account) throw new Error(NO_SPACE_CONNECTION);
+    const company = await account.company();
+    return addresses.map(address => {
+      const named = parseProjectAddress(address) ?? parseSpaceAddress(address);
+      const parsed = named
+        ? { company: named.tenantSlug, space: "workspaceSlug" in named ? named.workspaceSlug : named.spaceSlug }
+        : null;
+      if (!parsed || parsed.company !== company.slug) return null;
+      return company.workspaces.find(space => space.slug === parsed.space)?.id ?? null;
+    });
   }
 
   /**
@@ -1626,7 +1667,7 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
    * mismatch is false; an answer InferOps can't give throws.
    */
   @skipRpcValidation()
-  async verifyEvent(workspace: { workspaceId: string; owner: GatekeeperSubject }, intent: AttentionIntent): Promise<boolean> {
+  async verifyEvent(workspace: AttentionWorkspace, intent: AttentionIntent): Promise<boolean> {
     const config = configOrThrow(this.env);
     const target = intent.target;
     const types = Object.hasOwn(EVENT_TYPES_FOR_REASON, intent.reason) ? EVENT_TYPES_FOR_REASON[intent.reason]! : [];

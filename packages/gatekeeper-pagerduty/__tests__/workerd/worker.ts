@@ -245,7 +245,7 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   async enableHook(hook: string): Promise<Outcome<void>> {
     const initiator = this.#exports.TestHookInitiator({ props: { hooks: this.ctx.id.toString(), hook } });
-    return await outcome(() => this.#controller(hook).enable(initiator, { workspaceId: "test-workspace" }));
+    return await outcome(() => this.#controller(hook).enable(initiator, { workspaceId: "test-workspace", spaceId: null }));
   }
 
   async disableHook(hook: string): Promise<void> {

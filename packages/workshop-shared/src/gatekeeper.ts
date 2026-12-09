@@ -1952,6 +1952,12 @@ export type HookTargetMetadata = {
   workspaceId: string;
 
   /**
+   * The InferLab Space that workspace belongs to, or null when it is in none. A gatekeeper whose
+   * hook is scoped to a Space refuses to enable when this is not that Space.
+   */
+  spaceId: string | null;
+
+  /**
    * The specific gadget within that workspace, when the hook is pinned to one. Absent means the
    * workspace's current default gadget.
    */
@@ -1997,7 +2003,15 @@ export interface HookInitiator<Hook extends RpcTarget> extends WorkerEntrypoint 
    * observation. Some hooks may even pass callbacks or interpret the return value in a way that
    * causes side effects, which should be registered as actions.
    */
-  startHook(): Promise<{callback: RpcStub<Hook>, approvalQueue: RpcStub<ApprovalQueue>}>;
+  startHook(): Promise<{
+    callback: RpcStub<Hook>,
+    approvalQueue: RpcStub<ApprovalQueue>,
+    /**
+     * The InferLab Space the hook's workspace belongs to at this firing (FAC-438), or null when it
+     * is in none. A gatekeeper that delivers Space-scoped messages checks it before delivering.
+     */
+    spaceId?: string | null,
+  }>;
 }
 
 /**

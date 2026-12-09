@@ -2042,6 +2042,16 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     this.storage.gadgets.put(record);
   }
 
+  /** Records the InferLab Space the Overseer now holds for this workspace; null is none. */
+  async updateSpace(workspaceId: string, spaceId: string | null) {
+    let record = this.storage.gadgets.get(workspaceId);
+    if (!record) {
+      throw new Error("No such workspace belonging to user.");
+    }
+    record.spaceId = spaceId;
+    this.storage.gadgets.put(record);
+  }
+
   async updatePinned(workspaceId: string, pinned: boolean) {
     let record = this.storage.gadgets.get(workspaceId);
     if (!record) {
@@ -2055,9 +2065,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return this.storage.gadgets.get(id) || null;
   }
 
-  async newWorkspace(id: string, title: string): Promise<void> {
+  async newWorkspace(id: string, title: string, spaceId: string | null = null): Promise<void> {
     let created = new Date();
-    this.storage.gadgets.put({id, title, created});
+    this.storage.gadgets.put({id, title, created, spaceId});
   }
 
   async ensureWorkspaceRegistered(id: string, title: string): Promise<void> {

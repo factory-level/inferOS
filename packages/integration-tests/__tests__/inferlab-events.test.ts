@@ -59,6 +59,9 @@ export default async function(self, env) {
   await env.INFEROPS_PROJECT.subscribe(await env.HOOKED.rpc[restore]({ type: "reviews" }));
 }`;
 
+/** A Space the owner holds no grant in. */
+const OTHER_SPACE = "00000000-0000-4000-8000-000000000099";
+
 let eventSeq = 0;
 const nextEventId = () => `7a2d3b9f-5c2e-4d66-8b4f-${(++eventSeq).toString(16).padStart(12, "0")}`;
 
@@ -76,7 +79,8 @@ it("a signed InferOps event fires the Gadget's hook once, which raises attention
     { text: "Subscribed." },
   ]);
   await api.addModel(model.userModel.profile, model.userModel.config);
-  const ws = stack.use(await api.newWorkspace());
+  // FAC-438: the workspace is in the Space its binding watches, or its hook can't be enabled.
+  const ws = stack.use(await api.newWorkspace({ spaceId: WS }));
   const connection = await ws.newGatekeeper(account.id, ADDRESS);
   if (!connection) throw new Error("Failed to bind the Project");
   stack.use(connection);
@@ -131,6 +135,16 @@ it("a signed InferOps event fires the Gadget's hook once, which raises attention
   expect((await inferops.deliver(harness, again)).status).toBe(202);
   await waitFor("the second attention item", async () =>
     (await api.getAttentionItems()).find(i => i.sourceEventId === again.eventId) ?? null, 60_000);
+
+  // FAC-438: a refused move, through the owner's own authenticated API, leaves routing as it was.
+  // The workspace holds the InferLab binding, so any move is refused; a Space without a grant is too.
+  await expect(ws.setSpace(OTHER_SPACE)).rejects.toThrow(/Remove this workspace's InferLab bindings first/);
+  await expect(ws.setSpace(null)).rejects.toThrow(/Remove this workspace's InferLab bindings first/);
+  expect((await ws.getMetadata()).spaceId).toBe(WS);
+  const afterRefusal = inferops.commit(nextEventId());
+  expect(await inferops.deliver(harness, afterRefusal)).toEqual({ status: 202, body: { accepted: true, duplicate: false } });
+  await waitFor("the attention item after a refused move", async () =>
+    (await api.getAttentionItems()).find(i => i.sourceEventId === afterRefusal.eventId) ?? null, 60_000);
   expect(inferops.verifyReads(String(event.eventId))).toBe(1);
   expect(inferops.verifyReads(String(revoked.eventId))).toBe(0);
   expect(inferops.verifyReads(String(disabled.eventId))).toBe(0);

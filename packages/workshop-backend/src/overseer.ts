@@ -50,7 +50,11 @@ import {
 import { AgentGadgetInfo, AgentHooks, SeedBindingInfo, agentCodeChangeShape, alwaysAvailableResources, formatMissingBlueprintBindings, runAgent, summarizeArgs, type AgentStepChange, type AiChatMessageBodyWithModelData, type ChatHistory, type WorktreeTurnAccess, GIT_BINDING_NAME } from "./agent";
 import { WorktreeSessionImpl } from "./worktree-session";
 import { GitImpl } from "./git-binding";
-import { ATTENTION_BINDING_NAME, AttentionImpl, attentionAuthorityFrom, type AttentionAuthority } from "./attention";
+import { ATTENTION_BINDING_NAME, AttentionImpl, attentionAuthorityFrom, type AttentionAuthority, type SpaceAuthority } from "./attention";
+import {
+  canonicalSpaceId, inferlabBindingNames, inferlabBindings, requireBindingsIn, requireSpaceGrant, SpaceConflictError,
+  spaceAuthorityFrom,
+} from "./workspace-space";
 import type { WorktreeGitPullHints, WorktreeReplicator } from "@gadgets/workshop-shared/worktree-replica";
 import { worktreeGitPull } from "./worktree-git";
 import { WorktreeReplicas, WorktreeReplicatorImpl } from "./worktree-replica";
@@ -5986,6 +5990,7 @@ class OverseerImpl implements AgentHooks {
         }
         return Promise.resolve(new AttentionImpl({
           workspaceId: this.ctx.id.toString(),
+          attentionSpace: () => ({spaceId: this.storage.spaceId.get(), version: this.storage.spaceVersion.get()}),
           attentionAuthority: () => this.attentionAuthority(),
           attentionMembers: () => this.#attentionMembers(),
           deliverAttention: (name, item) => boundedUserUpdate(
@@ -6002,6 +6007,78 @@ class OverseerImpl implements AgentHooks {
   // The deployment's attention authority (attention.ts), or null; a method so tests can stub it.
   attentionAuthority(): AttentionAuthority | null {
     return attentionAuthorityFrom(this.env);
+  }
+
+  // The deployment's Space authority (workspace-space.ts), or null; a method so tests can stub it.
+  spaceAuthority(): SpaceAuthority | null {
+    return spaceAuthorityFrom(this.env);
+  }
+
+  /**
+   * Moves this workspace to InferLab Space `spaceId` (canonical), or out of any Space with null.
+   * The caller has checked that the owner asked. A non-null Space needs the owner's live grant.
+   * With `expected` (canonical), only a workspace still in `expected` when the move is stored is
+   * moved: see `setSpace`.
+   *
+   * InferLab bindings (`inferops://`) each stay in the Space they were made in. While any exists:
+   * - a workspace in a Space can't move, nor leave its Space;
+   * - a workspace in no Space can be linked to Space X only when every such binding is in X, read
+   *   with the owner's own InferLab connection. That records what is already true (a workspace made
+   *   before links existed); it moves nothing.
+   * Everything is checked again after the awaits, right before the write.
+   */
+  async changeSpace(spaceId: string | null, expected?: string | null): Promise<void> {
+    if (this.storage.spaceId.get() === spaceId) return;
+    let refuseChanged = () => {
+      let current = this.storage.spaceId.get();
+      if (expected !== undefined && current !== expected && current !== spaceId) {
+        throw new SpaceConflictError(current);
+      }
+    };
+    let bindings = () => inferlabBindings(this.storage.gatekeepers.list());
+    let refuseBound = () => {
+      let bound = bindings();
+      if (bound.length > 0 && (this.storage.spaceId.get() !== null || spaceId === null)) {
+        throw new Error(`Remove this workspace's InferLab bindings first (${bound.map(b => b.name).join(", ")}): ` +
+            "a binding stays in the Space it was made in.");
+      }
+    };
+    refuseChanged();
+    refuseBound();
+    if (spaceId !== null) {
+      let authority = this.spaceAuthority();
+      let owner = await this.getOwnerProfileId();
+      await requireSpaceGrant(authority, owner, spaceId);
+      let bound = bindings();
+      if (bound.length > 0) await requireBindingsIn(authority!, owner, bound, spaceId);
+      refuseChanged();
+      refuseBound();
+      if (this.storage.spaceId.get() === spaceId) return;
+      // A binding made while InferLab was being asked was not checked.
+      let checked = new Set(bound.map(b => b.url));
+      if (bindings().some(b => !checked.has(b.url))) {
+        throw new Error("This workspace's InferLab bindings changed while its Space was checked; try again.");
+      }
+    }
+    this.#putSpace(spaceId);
+    await this.ownerUserDo().updateSpace(this.ctx.id.toString(), spaceId);
+  }
+
+  /**
+   * Sets the Space of a workspace being created, after the creator's grant was checked by the
+   * caller (the workshop server). Only for a new, empty workspace.
+   */
+  adoptCreationSpace(spaceId: string): void {
+    if (this.storage.spaceId.get() !== null || inferlabBindingNames(this.storage.gatekeepers.list()).length > 0) {
+      throw new Error("A workspace's creation Space is set only once, before anything is bound.");
+    }
+    this.#putSpace(spaceId);
+  }
+
+  /** Stores the link and bumps its version, so work admitted under the old link can tell it moved. */
+  #putSpace(spaceId: string | null): void {
+    this.storage.spaceVersion.put(this.storage.spaceVersion.get() + 1);
+    this.storage.spaceId.put(spaceId);
   }
 
   // Who env.ATTENTION may consider: the owner, then build collaborators, by profile id (which is
@@ -11962,6 +12039,14 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * the DO, with the metadata it goes on to set up the gadget's bindings from: the blueprint may
    * be republished meanwhile, and the code has to be the version those bindings belong to.
    */
+  /**
+   * Puts this new workspace in InferLab Space `spaceId`. Called by AuthenticatedApi when creating a
+   * workspace in a Space, after it checked the creator's live grant and before anything is bound.
+   */
+  async adoptCreationSpace(spaceId: string): Promise<void> {
+    this.impl.adoptCreationSpace(spaceId);
+  }
+
   async initializeFromBlueprint(
       blueprintId: string, metadata: BlueprintMetadata, output?: BlueprintOutput): Promise<void> {
     // Set the title. The default gadget (created below) inherits it.
@@ -12050,7 +12135,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async startHook(hookId: number): Promise<{
-    callback: NativeRpcStub<RpcTarget>, approvalQueue: ApprovalQueue
+    callback: NativeRpcStub<RpcTarget>, approvalQueue: ApprovalQueue, spaceId: string | null
   }> {
     let record = requireLiveHook(this.impl, hookId);
 
@@ -12079,6 +12164,9 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       callback: makeHookFiringCallback(this.impl, hookId),
       approvalQueue: new ApprovalQueueImpl(this.impl, record.gatekeeperId,
           {from: "hook", ...(gadgetId !== undefined ? {gadgetId} : {})}, hookId),
+      // The workspace's InferLab Space now, so a Space-scoped gatekeeper can refuse a message for
+      // another Space that was queued before the workspace moved (FAC-438).
+      spaceId: this.impl.storage.spaceId.get(),
     };
   }
 
@@ -12528,6 +12616,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       ownerInvitesOnly: this.impl.storage.ownerInvitesOnly.get(),
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
+      spaceId: this.impl.storage.spaceId.get(),
     };
     if (!this.isOwner) {
       result.owner = await retryOnDoReset(() => this.#owner.whoami(), this.impl.logger);
@@ -12553,6 +12642,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
       ownerInvitesOnly: this.impl.storage.ownerInvitesOnly.get(),
       role: "build",
       defaultGadgetId: this.impl.defaultGadgetId,
+      spaceId: this.impl.storage.spaceId.get(),
     };
     if (owner) metadata.owner = owner;
 
@@ -12580,12 +12670,19 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
         callback(metadata).catch(unsubscribe);
       }
     };
+    let spaceSubscriber = {
+      update(value: string | null) {
+        metadata.spaceId = value;
+        callback(metadata).catch(unsubscribe);
+      }
+    };
 
     let unsubscribe = () => {
       this.impl.storage.title.unsubscribe(titleSubscriber);
       this.impl.storage.totalCost.unsubscribe(costSubscriber);
       this.impl.storage.containsRestrictedData.unsubscribe(restrictedDataSubscriber);
       this.impl.storage.ownerInvitesOnly.unsubscribe(ownerInvitesOnlySubscriber);
+      this.impl.storage.spaceId.unsubscribe(spaceSubscriber);
       callback[Symbol.dispose]();
     };
 
@@ -12593,6 +12690,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     this.impl.storage.totalCost.subscribe(costSubscriber);
     this.impl.storage.containsRestrictedData.subscribe(restrictedDataSubscriber);
     this.impl.storage.ownerInvitesOnly.subscribe(ownerInvitesOnlySubscriber);
+    this.impl.storage.spaceId.subscribe(spaceSubscriber);
 
     callback(metadata).catch(unsubscribe);
 
@@ -12612,6 +12710,12 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   async setTitle(title: string): Promise<void> {
     this.impl.storage.title.put(title);
     await this.#owner.updateTitle(this.impl.ctx.id.toString(), title);
+  }
+
+  async setSpace(spaceId: string | null, expected?: string | null): Promise<void> {
+    if (!this.isOwner) throw new Error("Only the workspace's owner can change its InferLab Space.");
+    let canonical = (id: string | null) => id === null ? null : canonicalSpaceId(id);
+    await this.impl.changeSpace(canonical(spaceId), expected === undefined ? undefined : canonical(expected));
   }
 
   async subscribeToWorkpieces(subscriber: RpcStub<WorkpiecesSubscriber>): Promise<RpcStub<{}>> {
@@ -13014,6 +13118,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
               Fetcher<HookInitiator<RpcTarget>>,
           {
             workspaceId: this.impl.ctx.id.toString(),
+            spaceId: this.impl.storage.spaceId.get(),
             ...(record.gadgetId !== undefined ? {gadgetId: record.gadgetId} : {}),
           });
 
@@ -14106,6 +14211,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
       owner: await retryOnDoReset(() => this.#owner.whoami(), this.impl.logger),
       role: "use",
       defaultGadgetId: this.impl.defaultGadgetId,
+      spaceId: this.impl.storage.spaceId.get(),
     };
   }
 
@@ -14123,6 +14229,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
       owner,
       role: "use",
       defaultGadgetId: this.impl.defaultGadgetId,
+      spaceId: this.impl.storage.spaceId.get(),
     };
 
     let titleSubscriber = {
@@ -14131,13 +14238,22 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
         callback(metadata).catch(unsubscribe);
       }
     };
+    // A viewer sees the owner move the workspace between Spaces as it happens (FAC-438).
+    let spaceSubscriber = {
+      update(value: string | null) {
+        metadata.spaceId = value;
+        callback(metadata).catch(unsubscribe);
+      }
+    };
 
     let unsubscribe = () => {
       this.impl.storage.title.unsubscribe(titleSubscriber);
+      this.impl.storage.spaceId.unsubscribe(spaceSubscriber);
       callback[Symbol.dispose]();
     };
 
     this.impl.storage.title.subscribe(titleSubscriber);
+    this.impl.storage.spaceId.subscribe(spaceSubscriber);
 
     callback(metadata).catch(unsubscribe);
 
@@ -14182,6 +14298,7 @@ class UseOverseerInterface extends RpcTarget implements Overseer {
   // --- Denied methods (build-only) ---
 
   async setTitle(_title: string): Promise<void> { this.#deny(); }
+  async setSpace(_spaceId: string | null): Promise<void> { this.#deny(); }
   async deleteSelf(): Promise<void> { this.#deny(); }
   async createGadget(_title: string): Promise<RpcStub<GadgetClient>> { this.#deny(); }
   async submitCodeChange(_chatId: number, _submission: CodeChangeSubmission)

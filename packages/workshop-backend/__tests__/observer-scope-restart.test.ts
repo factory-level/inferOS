@@ -763,7 +763,8 @@ describe("hooks widen the scope of the gadget they wake", () => {
     // A client interface over the real impl's hook flip, so enableHook's post-await call is the
     // real revalidation.
     let client = await openFakeOverseer(
-        { boundHooks: impl.storage.boundHooks, actions: { get: () => undefined, put: () => {} } },
+        { boundHooks: impl.storage.boundHooks, actions: { get: () => undefined, put: () => {} },
+          spaceId: { get: () => null } },
         {
           exports: { GatekeeperHookLoopback: ({ props }: { props: object }) => props },
           impl: { enableHookRecord: (r: object) => impl.enableHookRecord(r) },

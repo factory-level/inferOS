@@ -198,7 +198,7 @@ describe("Review Alerts watching", () => {
     const { g, store } = watcher({ PROJECT });
     expect(await g.watchReviews()).toEqual({
       state: "failed",
-      message: "This InferOS doesn't receive InferOps events for that workspace, so it can't watch for reviews.",
+      message: "This InferOS doesn't receive InferOps events for that Space, so it can't watch for reviews.",
     });
     expect(store.data.size).toBe(0);
     const { PROJECT: expired } = subscribing(named("ConnectionExpired"));

@@ -26,6 +26,7 @@ export type InferlabMcpProps = {
   tenantId?: string;
   product: "inferlab" | "infercrm";
   connectionGeneration: string;
+  /** The bound InferLab Space. Stored binding props keep this name until the Space rename (FAC-330). */
   workspaceId: string;
   endpoint: string;
   resourceUrl: string;
@@ -79,7 +80,7 @@ export async function shareableToolsOf(env: ConnectionEnv, endpoint: string, tok
                                        workspaceId: string, names: readonly string[]): Promise<Set<string>> {
   const wanted = new Set(names);
   const account: ConnectionAccount = {
-    getConnection: async () => ({ authorization: token, generation: 1, workspaceId, sessionId: null }),
+    getConnection: async () => ({ authorization: token, generation: 1, spaceId: workspaceId, sessionId: null }),
     assertConnectionCurrent: async () => {},
     setMcpSessionId: async () => true,
     noteCredentialsExpired: async () => {},
@@ -163,7 +164,7 @@ export class InferlabMcpGatekeeper extends McpFacetBase<Cloudflare.Env, Inferlab
         credentialIdentity = snapshot.identity;
         return {
           authorization: snapshot.creds.token, generation: 1,
-          workspaceId: this.ctx.props.workspaceId,
+          spaceId: this.ctx.props.workspaceId,
           sessionId: this.ctx.storage.kv.get<string>("mcpSession") ?? null,
         };
       },

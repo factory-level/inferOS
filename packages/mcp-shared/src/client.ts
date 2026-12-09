@@ -390,7 +390,7 @@ export class McpClient {
     getAuthorization: AuthorizationProvider,
     sessionId?: string | null,
     fetchOptions: FetchOptions = {},
-    private readonly workspaceId?: string,
+    private readonly spaceId?: string,
   ) {
     this.#endpoint = endpoint;
     this.#getAuthorization = getAuthorization;
@@ -413,7 +413,8 @@ export class McpClient {
     const authorization = await this.#getAuthorization(method);
     this.#lastCredential = authorization;
     if (authorization) headers.set("Authorization", `Bearer ${authorization}`);
-    if (this.workspaceId) headers.set("X-Workspace-Id", this.workspaceId);
+    // The InferLab Space, under the header's name until the wire's Space rename (FAC-330).
+    if (this.spaceId) headers.set("X-Workspace-Id", this.spaceId);
     if (this.sessionId) headers.set("Mcp-Session-Id", this.sessionId);
     return headers;
   }

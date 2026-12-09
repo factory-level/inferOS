@@ -37,7 +37,7 @@ const WATCHING_KEY = "watching";
 const ALERT_PERMISSION = "location:write";
 
 const WATCHING = "Watching for reviews. Turn the hook on in Activity to be alerted.";
-const NO_EVENTS = "This InferOS doesn't receive InferOps events for that workspace, so it can't watch for reviews.";
+const NO_EVENTS = "This InferOS doesn't receive InferOps events for that Space, so it can't watch for reviews.";
 
 /** Locations asked for per page: the most InferLab operations returns at once. */
 const PAGE_SIZE = 100;
