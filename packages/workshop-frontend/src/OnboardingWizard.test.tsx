@@ -8,7 +8,10 @@ import type { GatekeeperVendorInfo } from '@gadgets/workshop-shared/api'
 
 const addToast = vi.hoisted(() => vi.fn<(options: unknown) => void>())
 
-vi.mock('@tanstack/react-router', () => ({ useLocation: () => '', useNavigate: () => async () => {} }))
+vi.mock('@tanstack/react-router', () => ({ useLocation: () => '',
+  useNavigate: () => async () => {},
+  useRouter: () => ({ history: { location: { pathname: '/', search: '', hash: '' }, replace: () => {} } }),
+}))
 
 vi.mock('@cloudflare/kumo', async (importOriginal) => {
   const actual = await importOriginal<typeof Kumo>()
