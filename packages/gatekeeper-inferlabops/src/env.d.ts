@@ -23,6 +23,13 @@ declare namespace Cloudflare {
      */
     INFERLAB_EVENT_DESTINATIONS?: string;
     /**
+     * Optional secret (FAC-435): the value InferOps holds for this deployment's origin
+     * (`auth.sso.inferosOperationsSecrets`), sent with the connect's code exchange. Set, the account
+     * this connects is an operations connection, which no sign-out ends. Unset, it ends with the
+     * person's next sign-out. Set but shorter than 32 characters: the connection is off.
+     */
+    INFERLAB_OPERATIONS_SECRET?: string;
+    /**
      * Optional, dev only (FAC-296): the sign-in proxy's origin, served by gatekeeper-inferlab. The
      * connect popup goes there; the code exchange and every API call still go to
      * INFERLAB_AUTH_ORIGIN. Unset: the popup goes to INFERLAB_AUTH_ORIGIN directly.

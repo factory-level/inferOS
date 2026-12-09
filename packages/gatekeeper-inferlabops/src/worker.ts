@@ -189,7 +189,8 @@ export class ConnectAttempt extends DurableObject<Cloudflare.Env> {
       if (!callback) return null;
       const config = readConfig(this.env);
       if ("off" in config) return { error: config.off };
-      const { grant, identity } = await exchangeCode(inferLabTarget(config), code, flow.codeVerifier, flow.redirectUri);
+      const { grant, identity } = await exchangeCode(inferLabTarget(config), code, flow.codeVerifier,
+        flow.redirectUri, config.operationsSecret);
       if (identity.tenantId !== config.tenantId) {
         // InferOps already refuses this (ADR 0009 T6); a second check costs nothing.
         // No account exists to keep this session for a retry, so an unconfirmed end is told, not hidden.
