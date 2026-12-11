@@ -44,7 +44,7 @@ export type LocalModelAccess = {
   kind: "direct";
   accountId: string;
   apiToken: string;
-};
+} | {kind: "subscription"; url: string; token: string};
 
 type GatewayAccess = Extract<LocalModelAccess, { kind: "gateway" }>;
 
@@ -78,6 +78,13 @@ function value(environment: NodeJS.ProcessEnv, key: string): string | undefined 
 /** Resolve the model transport used by the local Workshop. */
 export function resolveModelAccess(
     environment: NodeJS.ProcessEnv = process.env): LocalModelAccess {
+  const url = value(environment, "INFERLAB_SUBSCRIPTION_URL");
+  const token = value(environment, "INFERLAB_SUBSCRIPTION_TOKEN");
+  if (url || token) {
+    if (!url || !/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(url) || !token || !/^[a-zA-Z0-9_-]{32,}$/.test(token))
+      throw new Error("Invalid eval subscription gateway configuration.");
+    return {kind: "subscription", url, token};
+  }
   const gateway = value(environment, "CF_AI_GATEWAY");
   const gatewayAccountId = value(environment, "CF_AI_GATEWAY_ACCOUNT_ID");
   const gatewayApiToken = value(environment, "CF_AI_GATEWAY_API_TOKEN");
@@ -132,6 +139,12 @@ export function resolveModelAccess(
  * constructor and getModelViaGateway checks so a misconfigured matrix fails before inference.
  */
 export function assertModelAccess(access: LocalModelAccess, model: EvalModel): void {
+  const subscriptionAlias = model.model === "claude" || model.model === "codex";
+  if (access.kind === "subscription") {
+    if (!subscriptionAlias) throw new Error("Choose claude or codex for subscription evals.");
+    return;
+  }
+  if (subscriptionAlias) throw new Error("Subscription eval aliases require a local gateway.");
   if (access.kind === "direct") {
     if (model.provider !== "cloudflare") {
       throw new Error(
@@ -171,6 +184,8 @@ function configureGateway(config: WorkerConfig, access: GatewayAccess, model: Ev
 
 function allowsModelEgress(
     access: LocalModelAccess, model: EvalModel, url: URL, method: string): boolean {
+  if (access.kind === "subscription")
+    return method === "POST" && [`${access.url}/chat/completions`, `${access.url}/structured`].includes(url.href);
   const account = encodeURIComponent(access.accountId);
   if (access.kind === "gateway") {
     const gateway = encodeURIComponent(access.gateway);
@@ -235,9 +250,12 @@ async function startWorkshop(
     enableGadgetExecution: true,
     ...(access.kind === "gateway"
       ? { patchWorkshop: (config: WorkerConfig) => configureGateway(config, access, model) }
-      : {}),
+      : access.kind === "subscription" ? { patchWorkshop: (config: WorkerConfig) => {
+        config.vars = {...config.vars, WORKSHOP_ENVIRONMENT: "development",
+          INFERLAB_SUBSCRIPTION_URL: access.url, INFERLAB_SUBSCRIPTION_TOKEN: access.token};
+      } } : {}),
   });
-  if (modelSettings === undefined) return workshop;
+  if (modelSettings === undefined || access.kind === "subscription") return workshop;
   try {
     using publicApi = connect(workshop.url);
     using user = await signUp(publicApi, ADMIN_USERNAME);
@@ -293,7 +311,7 @@ export async function openLocalEvalTarget(
     costAccountingTimeoutMs: access.kind === "gateway" ? GATEWAY_COST_ACCOUNTING_TIMEOUT_MS : 0,
     // A gateway serves every eval model, since each is a suggested model of the provider it
     // enables, and the Workshop refuses a hand-added model that a gateway model would shadow.
-    userModel: access.kind === "gateway" ? undefined : {
+    userModel: access.kind !== "direct" ? undefined : {
       profile: { type: "agent", id: model.model, name: model.model },
       config: {
         provider: model.provider,

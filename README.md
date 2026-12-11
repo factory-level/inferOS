@@ -249,3 +249,11 @@ Cloudflare OS has far too many open source dependencies to list here. But, we'd 
 * [CodeMirror](https://codemirror.net/) provides our code editor UI and operational transform implementation for synchronizing real-time edits.
 * [isomorphic-git](https://isomorphic-git.org/) lets the Context Library sync documents from external git servers.
 * [Vite](https://vite.dev/), which makes the development loop so pleasant.
+
+
+### InferLab local suite models
+
+InferOps `bun run dev suite` supplies its loopback host subscription gateway to Workshop's
+local Worker. Choose Claude or Codex in Workshop for chat, background turns, or Gadget
+language and decision bindings. This development route does not use Workshop's hosted
+gateway or ask for a model API key. Deployment model routing is unchanged.

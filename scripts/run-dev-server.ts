@@ -602,6 +602,7 @@ for (const gk of gatekeepers) {
     "AUTH_GATEKEEPER_ISSUERS",
     // The InferWork origins attention items open at (FAC-238).
     "INFERWORK_ORIGINS", "INFERLAB_APPS",
+    "INFERLAB_SUBSCRIPTION_URL", "INFERLAB_SUBSCRIPTION_TOKEN",
     "DAILY_LLM_CALL_LIMIT", "MINIMUM_CLOUDFLARE_BALANCE",
     // Platform AI Gateway — makes the cross-provider model catalog available. CF_AI_GATEWAY
     // always needs CF_AI_GATEWAY_ACCOUNT_ID plus one transport: the WORKERS_AI binding

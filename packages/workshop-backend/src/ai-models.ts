@@ -1,3 +1,4 @@
+import { localSubscription, localSubscriptionDecision, localSubscriptionModel } from "./local-subscriptions.js";
 import { DurableObject, RpcStub, RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import type {
@@ -791,6 +792,16 @@ function toWellFormedJson(value: unknown): unknown {
 export function getModel(env: Cloudflare.Env, config: AiModelConfig,
                          initiator: AiChatAuthorInfo,
                          options: ModelRoutingOptions = {}): ModelHandle {
+  const local = localSubscription(env);
+  if (local) {
+    const model = localSubscriptionModel(config.model).config;
+    return getModelDirect({
+      ...model,
+      apiUrl: local.url,
+      extraHeaders: {Authorization: `Bearer ${local.token}`},
+    }, options.sessionAffinity);
+  }
+
   // BYOK: a connected user's own Cloudflare account pays for everything (all providers, including
   // Workers AI), routed through the user's own AI Gateway with unified billing. Honored regardless
   // of whether a platform AI Gateway is configured, so connected users are always billed correctly.
@@ -1133,6 +1144,8 @@ type DecisionModel = (context: ClassifierContext) => Promise<ClassifierResult>;
 export function getDecisionModel(env: Cloudflare.Env, config: AiModelConfig,
                                  initiator: AiChatAuthorInfo,
                                  metadataContext?: GatewayMetadataContext): DecisionModel {
+  const local = localSubscription(env);
+  if (local) return context => localSubscriptionDecision(local, config.model, context);
   // pi's catalog entry supplies the API, cost and window; only the address varies by route.
   const catalog = (CLOUDFLARE_WORKERS_AI_CLASSIFIER_MODELS as
       Record<string, ClassifierModel<ClassifierApi>>)[config.model];

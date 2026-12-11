@@ -1,3 +1,4 @@
+import { localSubscription, localSubscriptionModel, subscriptionModelIds } from "./local-subscriptions.js";
 import { RpcStub } from "capnweb";
 import type { AttentionItem, AttentionPersonalState, ChatReadState, ChatTimelineHead, UnreadStateScope, UnreadStateSubscriber, UserUnreadState, UnreadThread, UserUnreadSummary, WorkspaceUnreadSummary } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, WorkspaceMetadata, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, SIGN_OUT_ERROR_CODES, createSignOutError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
@@ -1754,6 +1755,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   #listModels(models: GatewayModels | null, kind: ModelKind): AiChatAuthorInfo[] {
+    if (localSubscription(this.env)) {
+      return subscriptionModelIds.map(id => localSubscriptionModel(kind === "language" ? id : `decision-${id}`).profile);
+    }
     let result: AiChatAuthorInfo[] = [];
 
     // When AI Gateway mode is active, include the gateway models the deployment offers.
@@ -1859,6 +1863,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   // limit, so a deployment that applies Cloudflare limits keeps them on its own quick model.
   #chosenQuickModel(models: GatewayModels | null): UserAiModelRecord | undefined {
     let id = this.storage.quickModel.get();
+    if (localSubscription(this.env)) return localSubscriptionModel(id ?? "claude");
     if (!id || isCloudflareLimitsEnabled(this.env)) return undefined;
     return this.#resolveModel(id, models);
   }
@@ -2019,6 +2024,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * stored model resolves on a gateway deployment whose users may not add their own.
    */
   #resolveModel(id: string, models: GatewayModels | null): UserAiModelRecord | undefined {
+    if (localSubscription(this.env)) return localSubscriptionModel(id);
     if (models?.get(id)) return models.resolve(id);
     return models && !models.userModels ? undefined : this.storage.aiModels.get(id);
   }
