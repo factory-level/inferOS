@@ -51,7 +51,8 @@ const PUT_REFUSALS: Record<string, string> = {
 
 const refusal = async (response: Response): Promise<string> => {
   const body: unknown = await response.json().catch(() => undefined)
-  const code = body !== null && typeof body === 'object' ? (body as { code?: unknown }).code : undefined
+  const envelope = body !== null && typeof body === 'object' ? (body as { code?: unknown; error?: { code?: unknown } }) : undefined
+  const code = envelope?.error?.code ?? envelope?.code
   return (typeof code === 'string' && PUT_REFUSALS[code]) || `Could not switch Space (${response.status}).`
 }
 
