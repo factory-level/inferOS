@@ -42,7 +42,7 @@ const inferops = (company: Record<string, unknown>) => {
     hold(on: boolean) { hold = on },
     release(index: number) { held.splice(index, 1)[0]!() },
     get held() { return held.length },
-    refuse(status: number, code: string) { refused = Response.json({ code }, { status }) },
+    refuse(status: number, code: string) { refused = Response.json({ success: false, error: { code, message: 'refused' } }, { status }) },
     accept() { refused = undefined },
   }
 }
