@@ -2341,3 +2341,23 @@ describe("a model binding's calls against the daily limit (FAC-296)", () => {
     expect(counted).toEqual([]);
   });
 });
+
+describe("local subscription mode", () => {
+  it("keeps an existing hosted model selection on loopback even if a user gateway exists", () => {
+    const env = {
+      WORKSHOP_ENVIRONMENT: "development",
+      INFERLAB_SUBSCRIPTION_URL: "http://127.0.0.1:12345/v1",
+      INFERLAB_SUBSCRIPTION_TOKEN: "fixture-local-gateway-authorization",
+    } as Cloudflare.Env;
+    const config: AiModelConfig = {
+      provider: "anthropic", model: "old-model", apiToken: "fixture-hosted-model-key",
+    };
+    const handle = getModel(env, config, INITIATOR, {
+      userGateway: {accountId: "fixture", apiKey: "fixture-gateway-token"},
+    });
+    expect(handle.model).toMatchObject({
+      id: "claude", api: "openai-completions", baseUrl: env.INFERLAB_SUBSCRIPTION_URL,
+    });
+    expect(handle.aiGatewayLogRoute).toBeUndefined();
+  });
+});

@@ -1,3 +1,4 @@
+import { localSubscription } from "./local-subscriptions.js";
 import {
   AdminGatewayProvider, AdminModel, AiChatAuthorInfo, AiModelConfig, AiModelProvider,
   AutoRouterPool, GatewayModel, GatewayModelMode, HTTPS_ONLY_PROVIDERS, ModelKind, ReasoningLevel,
@@ -169,6 +170,7 @@ export class AiGatewayConfig {
  * mode is not enabled (i.e. CF_AI_GATEWAY is not set).
  */
 export function getAiGatewayConfig(env: Cloudflare.Env): AiGatewayConfig | null {
+  if (localSubscription(env)) return null;
   if (!env.CF_AI_GATEWAY) return null;
   return new AiGatewayConfig(env);
 }

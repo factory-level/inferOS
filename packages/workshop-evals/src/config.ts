@@ -6,7 +6,8 @@ import type { JsonValue } from "vitest-evals";
 import { z } from "zod";
 
 /** A picker model resolved to the provider that serves it: SUGGESTED_MODELS is the eval catalog. */
-export type EvalModel = { provider: AiModelProvider; model: SuggestedModelId };
+export type EvalModelId = SuggestedModelId | "claude" | "codex";
+export type EvalModel = { provider: AiModelProvider; model: EvalModelId };
 
 /**
  * The model published baselines are measured on. Served only through an AI Gateway with an OpenAI
@@ -17,7 +18,7 @@ export const DEFAULT_MODEL: SuggestedModelId = "gpt-6-luna";
 const GIT_SHA_PATTERN = /^[a-f0-9]{40}$/;
 
 export type EvalIdentity = { gitCommit: string; taskVersion: string };
-export type EvalMatrix = { models: SuggestedModelId[]; trials: number };
+export type EvalMatrix = { models: EvalModelId[]; trials: number };
 
 const TaskOverridesSchema = z.record(z.string(), z.strictObject({
   models: z.array(z.string()).min(1).optional(),
@@ -55,6 +56,7 @@ export function resolveEvalCommit(
 
 /** Resolve a model ID to the provider the catalog lists for it. */
 export function resolveEvalModel(modelId: string): EvalModel {
+  if (modelId === "claude" || modelId === "codex") return {provider: "ollama", model: modelId};
   for (const [provider, models] of Object.entries(SUGGESTED_MODELS)) {
     if (Object.hasOwn(models, modelId)) {
       return { provider: provider as AiModelProvider, model: modelId as SuggestedModelId };
@@ -72,7 +74,7 @@ function runMatrix(environment: NodeJS.ProcessEnv): EvalMatrix {
   if (!Number.isInteger(trials) || trials < 1) {
     throw new Error("WORKSHOP_EVAL_TRIALS must be a positive integer");
   }
-  return { models: models.length > 0 ? models : [DEFAULT_MODEL], trials };
+  return { models: models.length > 0 ? models : [environment.INFERLAB_SUBSCRIPTION_URL ? "claude" : DEFAULT_MODEL], trials };
 }
 
 function taskOverrides(environment: NodeJS.ProcessEnv): Map<string, Partial<EvalMatrix>> {
@@ -107,7 +109,7 @@ export function evalMatrix(
 }
 
 /** Every model the run-wide matrix or any task override names, validating both. */
-export function evalModels(environment: NodeJS.ProcessEnv = process.env): SuggestedModelId[] {
+export function evalModels(environment: NodeJS.ProcessEnv = process.env): EvalModelId[] {
   const run = runMatrix(environment);
   const overrides = [...taskOverrides(environment).values()];
   return [...new Set([run.models, ...overrides.map(override => override.models ?? [])].flat())];
