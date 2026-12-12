@@ -14,5 +14,6 @@ export {
   escapeHtml,
   htmlResponse,
   INVALID_LINK_HTML,
+  PAGE_META,
   PAGE_STYLE,
 } from "@gadgets/gatekeeper-kit/connect-pages";

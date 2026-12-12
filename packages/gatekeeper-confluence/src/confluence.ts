@@ -32,7 +32,7 @@ import {
   type SupportedResource,
   type VendorDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
+import { connectHandoffPageHtml, errorPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import {
   CONFLUENCE_SCOPES,
@@ -178,16 +178,9 @@ const PAGE_RESOURCE: SupportedResource = {
 };
 const SUPPORTED_RESOURCES = [SITE_RESOURCE, SPACE_RESOURCE, PAGE_RESOURCE];
 
-const page = (title: string, color: string, message: string): string => `<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><title>${title}</title></head>
-<body style="font-family: system-ui, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f5f5f5;">
-<div style="max-width: 520px; padding: 2rem; background: white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); text-align: center;">
-<h1 style="color: ${color}; font-size: 1.5rem;">${title}</h1>
-<p style="color: #555; line-height: 1.6;">${message}</p></div></body></html>`;
-
-const INVALID_LINK_HTML = page("Authorization Link Expired", "#d97706",
-  "This authorization link is invalid or has expired. Please return to Cloudflare OS and try again.");
-const NOT_CONFIGURED_HTML = page("Confluence Gatekeeper Not Configured", "#d97706",
+const INVALID_LINK_HTML = errorPageHtml("Authorization Link Expired",
+  "This authorization link is invalid or has expired. Please return to InferOS and try again.");
+const NOT_CONFIGURED_HTML = errorPageHtml("Confluence Gatekeeper Not Configured",
   "Please configure an Atlassian OAuth client ID and secret for this gatekeeper.");
 
 // ---------------------------------------------------------------------------------------------

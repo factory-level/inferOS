@@ -123,7 +123,7 @@ const StyledRow = ({
       }}
       className={cn(
         rowProps.className,
-        "group relative focus-visible:z-20",
+        "group relative focus-visible:z-20 focus-visible:ring-inset",
         "!flex !h-auto w-full min-h-11 min-w-0 justify-start gap-2 pr-3 text-left active:!bg-kumo-recessed",
         state.draggable && "cursor-grab active:cursor-grabbing",
         state.draggable && "[@media(any-pointer:coarse)]:pr-11",
@@ -228,7 +228,7 @@ const StyledRow = ({
               ref={drawerPopupRef}
               className={cn(
                 "pointer-events-auto flex max-h-[calc(100dvh-1rem)] w-full flex-col overflow-hidden",
-                "rounded-t-2xl bg-kumo-control px-2 pt-2",
+                "rounded-t-xl bg-kumo-overlay px-2 pt-2",
                 "pb-[max(0.5rem,env(safe-area-inset-bottom))] text-kumo-default shadow-xl",
                 "ring-1 ring-kumo-line",
                 "[transform:translateY(var(--drawer-swipe-movement-y))]",
@@ -238,7 +238,7 @@ const StyledRow = ({
               )}
             >
               <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-kumo-line" />
-              <Drawer.Title id={drawerTitleId} className="px-2 pb-2 text-xs text-kumo-subtle">
+              <Drawer.Title id={drawerTitleId} className="max-h-24 overflow-y-auto px-2 pb-2 text-xs text-kumo-subtle [overflow-wrap:anywhere]">
                 {item.name}
               </Drawer.Title>
               <Menu.Root open={actionsOpen} modal={false} onOpenChange={onActionsOpenChange}>

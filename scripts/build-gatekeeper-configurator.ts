@@ -69,6 +69,7 @@ async function createExceptionSerializerImport(): Promise<string> {
 }
 
 async function createConfiguratorHtml(configuratorUIModuleSource: string): Promise<string> {
+  const icon = await readFile(resolve(import.meta.dirname, "../packages/workshop-frontend/public/favicon.svg"), "utf8");
   const capnwebBase64 = Buffer.from(`//# sourceURL=${sourceBase}/capnweb.js\n${await getCapnwebBundle()}`, "utf8").toString("base64");
   const exceptionSerializerImport = frontendReportingEnabled
     ? await createExceptionSerializerImport()
@@ -328,7 +329,7 @@ const components = {
   RadioCards({ value, options, onChange }) {
     return el("div", { className: "radio-cards" }, options.map(option => {
       const selected = option.value === value;
-      return el("button", { type: "button", className: selected ? "radio-card selected" : "radio-card", onclick: () => onChange(option.value) }, [
+      return el("button", { type: "button", "aria-pressed": String(selected), className: selected ? "radio-card selected" : "radio-card", onclick: () => onChange(option.value) }, [
         el("span", { className: "radio-title", text: option.title }),
         el("span", { className: "radio-description", text: option.description }),
       ]);
@@ -887,104 +888,115 @@ window.addEventListener("touchmove", event => {
 `;
 
   return `<!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="application-name" content="InferOS">
+  <title>Resource configurator - InferOS</title>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; script-src data: 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; media-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; navigate-to 'none';">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(icon)}">
   <style>
     :root {
       color-scheme: light dark;
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      --color-kumo-base: #fcfcfb;
-      --color-kumo-elevated: #f8f8f7;
-      --color-kumo-tint: #f3f3f1;
-      --color-kumo-line: #1411100f;
-      --color-kumo-ring: #cac8c3;
-      --color-kumo-default: #1c1a18;
-      --color-kumo-subtle: oklch(52% 0.006 60);
-      --color-kumo-inactive: oklch(66% 0.005 60);
-      --color-kumo-danger: oklch(63.7% 0.237 25.331);
-      --color-kumo-danger-tint: #fff1f2;
-      --color-kumo-danger-line: #fecdd3;
+      font-family: "Geist", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --color-kumo-base: #ffffff;
+      --color-kumo-elevated: #eceaf6;
+      --color-kumo-tint: #2563eb1a;
+      --color-kumo-line: #e0dded;
+      --color-kumo-ring: #2563eb;
+      --color-kumo-default: #141223;
+      --color-kumo-subtle: #5c5875;
+      --color-kumo-inactive: #b6b2cc;
+      --color-kumo-danger: #c0384f;
+      --color-kumo-danger-tint: #fbdde2;
+      --color-kumo-danger-line: #c0384f;
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --color-kumo-base: oklch(0.115 0.012 285);
-        --color-kumo-elevated: oklch(0.155 0.011 285);
-        --color-kumo-tint: oklch(0.225 0.025 285);
-        --color-kumo-line: oklch(0.34 0.022 285);
-        --color-kumo-ring: oklch(0.52 0.065 285);
-        --color-kumo-default: oklch(0.92 0.01 285);
-        --color-kumo-subtle: oklch(0.66 0.02 285);
-        --color-kumo-inactive: oklch(0.58 0.025 285);
-        --color-kumo-danger: oklch(70.4% 0.191 22.216);
-        --color-kumo-danger-tint: oklch(0.25 0.065 25.331);
-        --color-kumo-danger-line: oklch(0.4 0.1 25.331);
+        --color-kumo-base: #161427;
+        --color-kumo-elevated: #24213f;
+        --color-kumo-tint: #60a5fa29;
+        --color-kumo-line: #2c2946;
+        --color-kumo-ring: #60a5fa;
+        --color-kumo-default: #eceaf6;
+        --color-kumo-subtle: #9b98b5;
+        --color-kumo-inactive: #55526e;
+        --color-kumo-danger: #f7768e;
+        --color-kumo-danger-tint: #4a2028;
+        --color-kumo-danger-line: #f7768e;
       }
     }
-    html, body { margin: 0; overflow: visible; background: transparent; color: var(--color-kumo-default, #2f261f); font-size: 13px; }
-    * { box-sizing: border-box; }
+    html, body { margin: 0; overflow: visible; background: transparent; color: var(--color-kumo-default); font-size: 14px; }
+    * { box-sizing: border-box; min-width: 0; scrollbar-width: thin; }
+    body { line-height: 1.5; overflow-wrap: anywhere; }
+    button { font: inherit; }
+    button:focus-visible { outline: 2px solid var(--color-kumo-ring); outline-offset: -2px; }
+    .autocomplete-option-meta, .checkbox-meta { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+    .clear-button:hover { opacity: 1; }
+    @media (pointer: coarse) { .input-wrapper .input, .checkbox-filter .input { font-size: 16px; } }
     #root { padding: 2px 2px 4px; }
     .section { display: grid; gap: 12px; }
-    .section-title { margin: 0; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--color-kumo-default, #2f261f); }
+    .section-title { margin: 0; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--color-kumo-default); }
     .field { display: grid; gap: 0; position: relative; }
-    .field-header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 2px; }
-    .field-label { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--color-kumo-default, #2f261f); }
-    .field-optional { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--color-kumo-subtle, #7d746c); }
-    .field-description { margin: 0 0 6px; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--color-kumo-subtle, #7d746c); }
+    .field-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 2px; }
+    .field-label { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--color-kumo-default); }
+    .field-optional { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--color-kumo-subtle); }
+    .field-description { margin: 0 0 6px; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--color-kumo-subtle); }
     .input-wrapper { position: relative; }
-    .search-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; color: var(--color-kumo-inactive, #a59b92); pointer-events: none; line-height: 0; }
-    .input { display: block; width: 100%; height: 36px; border: 1px solid var(--color-kumo-line, #ded7d0); border-radius: 8px; padding: 8px 10px 8px 30px; background: var(--color-kumo-base, #fff); color: inherit; outline: none; font: inherit; font-size: 13px; line-height: 18px; letter-spacing: -0.25px; }
+    .search-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; color: var(--color-kumo-inactive); pointer-events: none; line-height: 0; }
+    .input { display: block; width: 100%; height: 36px; border: 1px solid var(--color-kumo-line); border-radius: 8px; padding: 8px 10px 8px 30px; background: var(--color-kumo-elevated); color: inherit; outline: none; font: inherit; font-size: 14px; line-height: 18px; }
     .input.no-icon { padding-left: 10px; }
     .input-wrapper:has(.clear-button) .input { padding-right: 34px; }
-    .input:focus { border-color: var(--color-kumo-ring, #ff6a00); box-shadow: 0 0 0 2px rgb(255 106 0 / 12%); }
-    .input.invalid { border-color: var(--color-kumo-danger, #c2410c); box-shadow: 0 0 0 2px rgb(194 65 12 / 10%); }
-    .input:disabled { background: var(--color-kumo-elevated, #f8f5f1); color: var(--color-kumo-subtle, #7d746c); cursor: not-allowed; }
-    .input-error { margin: 4px 0 0; font-size: 12px; line-height: 16px; color: var(--color-kumo-danger, #c2410c); }
-    .clear-button { position: absolute; right: 9px; top: 50%; transform: translateY(-55%); display: flex; height: 18px; width: 18px; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--color-kumo-subtle, #7d746c); font: inherit; font-size: 16px; font-weight: 300; line-height: 16px; cursor: pointer; opacity: 0.72; }
+    .input:focus { border-color: var(--color-kumo-ring); box-shadow: 0 0 0 2px var(--color-kumo-tint); }
+    .input.invalid { border-color: var(--color-kumo-danger); box-shadow: 0 0 0 2px var(--color-kumo-danger-tint); }
+    .input:disabled { background: var(--color-kumo-elevated); color: var(--color-kumo-subtle); cursor: not-allowed; }
+    .input-error { margin: 4px 0 0; font-size: 12px; line-height: 16px; color: var(--color-kumo-danger); }
+    .clear-button { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: flex; height: 28px; width: 28px; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--color-kumo-subtle); font: inherit; font-size: 16px; font-weight: 300; line-height: 16px; cursor: pointer; opacity: 0.72; }
     .autocomplete { position: relative; }
-    .autocomplete-popup { position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 10; max-height: 240px; overflow: auto; border: 1px solid var(--color-kumo-line, #ded7d0); border-radius: 8px; background: var(--color-kumo-base, #fff); box-shadow: 0 2px 6px rgb(0 0 0 / 6%); }
-    .autocomplete-empty { padding: 8px 10px; font-size: 12px; line-height: 16px; color: var(--color-kumo-subtle, #7d746c); }
-    .autocomplete-option { display: flex; min-height: 32px; width: 100%; align-items: center; gap: 8px; border: 0; border-top: 1px solid var(--color-kumo-line, #ded7d0); padding: 6px 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .autocomplete-popup { position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 10; max-height: 240px; overflow: auto; border: 1px solid var(--color-kumo-line); border-radius: 8px; background: var(--color-kumo-base); box-shadow: 0 2px 4px #25252a0d, 0 4px 12px #25252a1a; }
+    .autocomplete-empty { padding: 8px 10px; font-size: 12px; line-height: 16px; color: var(--color-kumo-subtle); }
+    .autocomplete-option { display: flex; min-height: 32px; width: 100%; align-items: center; gap: 8px; border: 0; border-top: 1px solid var(--color-kumo-line); padding: 6px 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
     .autocomplete-option:first-child { border-top: 0; }
-    .autocomplete-option:hover { background: var(--color-kumo-elevated, #f8f5f1); }
+    .autocomplete-option:hover { background: var(--color-kumo-elevated); }
     .autocomplete-option-main { display: flex; min-width: 0; flex: 1; align-items: baseline; gap: 6px; }
     .autocomplete-option-title { min-width: 0; max-width: 72%; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .autocomplete-option-subtitle, .autocomplete-option-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-kumo-subtle, #7d746c); font-size: 12px; }
+    .autocomplete-option-subtitle, .autocomplete-option-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-kumo-subtle); font-size: 12px; }
     .autocomplete-option-subtitle { flex: 1; }
     .autocomplete-option-meta { flex-shrink: 0; }
     .radio-cards { display: grid; gap: 8px; }
-    .radio-card { display: grid; gap: 2px; width: 100%; border: 1px solid var(--color-kumo-line, #ded7d0); border-radius: 10px; padding: 10px; background: var(--color-kumo-base, #fff); color: inherit; text-align: left; cursor: pointer; }
-    .radio-card:hover { background: var(--color-kumo-elevated, #f8f5f1); }
-    .radio-card.selected { border-color: var(--color-kumo-ring, #ff6a00); background: var(--color-kumo-tint, #fff3eb); }
+    .radio-card { display: grid; gap: 2px; width: 100%; border: 1px solid var(--color-kumo-line); border-radius: 12px; padding: 10px; background: var(--color-kumo-base); color: inherit; text-align: left; cursor: pointer; }
+    .radio-card:hover { background: var(--color-kumo-elevated); }
+    .radio-card.selected { border-color: var(--color-kumo-ring); background: var(--color-kumo-tint); }
     .checkbox-list { display: grid; gap: 8px; }
     .checkbox-filter { position: relative; display: flex; align-items: center; }
-    .checkbox-filter .search-icon { position: absolute; left: 9px; display: flex; color: var(--color-kumo-subtle, #7d746c); pointer-events: none; }
+    .checkbox-filter .search-icon { position: absolute; left: 9px; display: flex; color: var(--color-kumo-subtle); pointer-events: none; }
     .checkbox-filter .input { padding-left: 28px; }
     .checkbox-filter .input::-webkit-search-cancel-button { -webkit-appearance: none; }
-    .checkbox-toolbar { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-    .checkbox-count { color: var(--color-kumo-subtle, #7d746c); font-size: 12px; }
+    .checkbox-toolbar { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .checkbox-count { color: var(--color-kumo-subtle); font-size: 12px; }
     .checkbox-count.selected { color: inherit; font-weight: 500; }
-    .checkbox-actions { display: flex; flex-shrink: 0; gap: 10px; }
-    .checkbox-action { border: 0; background: none; padding: 0; color: var(--color-kumo-ring, #ff6a00); font: inherit; font-size: 12px; cursor: pointer; }
+    .checkbox-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .checkbox-action { border: 0; background: none; padding: 0; color: var(--color-kumo-ring); font: inherit; font-size: 12px; cursor: pointer; }
     .checkbox-action:hover { text-decoration: underline; }
-    .checkbox-action:disabled { color: var(--color-kumo-subtle, #7d746c); cursor: not-allowed; text-decoration: none; }
+    .checkbox-action:disabled { color: var(--color-kumo-subtle); cursor: not-allowed; text-decoration: none; }
     .checkbox-rows { display: grid; gap: 3px; max-height: 264px; overflow-y: auto; padding: 1px; }
-    .checkbox-row { display: flex; align-items: flex-start; gap: 9px; width: 100%; border: 1px solid transparent; border-radius: 7px; padding: 7px 9px; background: var(--color-kumo-base, #fff); color: inherit; text-align: left; cursor: pointer; }
-    .checkbox-row:hover { background: var(--color-kumo-elevated, #f8f5f1); }
-    .checkbox-row.selected { border-color: var(--color-kumo-ring, #ff6a00); background: var(--color-kumo-tint, #fff3eb); }
-    .checkbox-row:has(input:focus-visible) { outline: 2px solid var(--color-kumo-ring, #ff6a00); outline-offset: 1px; }
+    .checkbox-row { display: flex; align-items: flex-start; gap: 9px; width: 100%; border: 1px solid transparent; border-radius: 7px; padding: 7px 9px; background: var(--color-kumo-base); color: inherit; text-align: left; cursor: pointer; }
+    .checkbox-row:hover { background: var(--color-kumo-elevated); }
+    .checkbox-row.selected { border-color: var(--color-kumo-ring); background: var(--color-kumo-tint); }
+    .checkbox-row:has(input:focus-visible) { outline: 2px solid var(--color-kumo-ring); outline-offset: -2px; }
     .checkbox-row:has(input:disabled) { cursor: not-allowed; opacity: .55; }
-    .checkbox-row input { flex-shrink: 0; width: 14px; height: 14px; margin: 2px 0 0; accent-color: var(--color-kumo-ring, #ff6a00); }
+    .checkbox-row input { flex-shrink: 0; width: 14px; height: 14px; margin: 2px 0 0; accent-color: var(--color-kumo-ring); }
     .checkbox-text { display: grid; gap: 1px; min-width: 0; flex: 1; }
     .checkbox-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
     .checkbox-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .checkbox-meta { flex-shrink: 0; margin-left: auto; border-radius: 4px; background: var(--color-kumo-elevated, #f8f5f1); padding: 1px 5px; color: var(--color-kumo-subtle, #7d746c); font-size: 10.5px; letter-spacing: .01em; white-space: nowrap; }
-    .checkbox-row.selected .checkbox-meta { background: var(--color-kumo-base, #fff); }
-    .checkbox-subtitle { overflow: hidden; color: var(--color-kumo-subtle, #7d746c); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
-    .checkbox-empty { margin: 0; color: var(--color-kumo-subtle, #7d746c); font-size: 12px; }
+    .checkbox-meta { flex-shrink: 0; margin-left: auto; border-radius: 4px; background: var(--color-kumo-elevated); padding: 1px 5px; color: var(--color-kumo-subtle); font-size: 10.5px; letter-spacing: .01em; white-space: nowrap; }
+    .checkbox-row.selected .checkbox-meta { background: var(--color-kumo-base); }
+    .checkbox-subtitle { overflow: hidden; color: var(--color-kumo-subtle); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
+    .checkbox-empty { margin: 0; color: var(--color-kumo-subtle); font-size: 12px; }
     .radio-title { font-weight: 600; }
-    .radio-description { color: var(--color-kumo-subtle, #7d746c); font-size: 12px; line-height: 16px; }
-    .error { white-space: pre-wrap; color: var(--color-kumo-danger); border: 1px solid var(--color-kumo-danger-line); border-radius: 10px; padding: 10px; background: var(--color-kumo-danger-tint); }
+    .radio-description { color: var(--color-kumo-subtle); font-size: 12px; line-height: 16px; }
+    .error { white-space: pre-wrap; color: var(--color-kumo-danger); border: 1px solid var(--color-kumo-danger-line); border-radius: 12px; padding: 10px; background: var(--color-kumo-danger-tint); }
   </style>
 </head>
 <body>

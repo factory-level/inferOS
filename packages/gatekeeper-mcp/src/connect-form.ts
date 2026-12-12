@@ -2,7 +2,7 @@
 // Lives here rather than in `@gadgets/mcp-shared/html` because the gateway connector, whose endpoint
 // is a deployment setting, has no equivalent page.
 
-import { escapeHtml, PAGE_STYLE } from "@gadgets/mcp-shared/html";
+import { escapeHtml, PAGE_META, PAGE_STYLE } from "@gadgets/mcp-shared/html";
 
 // Form controls, on top of the palette and page frame every connect page shares.
 const FORM_STYLE = `
@@ -16,10 +16,8 @@ const FORM_STYLE = `
   input[type=url]:focus { outline: 0; border-color: var(--brand);
                           box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 22%, transparent); }
 
-  button { width: 100%; margin-top: 20px; padding: 10px; border: 0; border-radius: 8px;
-           background: var(--contrast); color: var(--on-contrast); font: inherit; font-weight: 600;
-           cursor: pointer; }
-  button:hover { opacity: .9; }
+  button { width: 100%; margin-top: 20px; }
+  @media (pointer: coarse) { input[type=url] { font-size: 16px; } }
 `;
 
 /** Renders the endpoint prompt shown when the user starts connecting. */
@@ -27,12 +25,13 @@ export function connectFormHtml(path: string, error?: string): string {
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connect an MCP server</title><style>${PAGE_STYLE}${FORM_STYLE}</style></head>
+${PAGE_META}
+<title>Connect an MCP server - InferOS</title><style>${PAGE_STYLE}${FORM_STYLE}</style></head>
 <body><main>
   <h1>Connect an MCP server</h1>
   <p class="sub">We will discover the server's tools and, if it requires authorization, take you
   through its sign-in.</p>
-  ${error ? `<p class="err">${escapeHtml(error)}</p>` : ""}
+  ${error ? `<p class="err" role="alert">${escapeHtml(error)}</p>` : ""}
   <form method="POST" action="${escapeHtml(path)}">
     <label for="url">Server URL</label>
     <input id="url" type="url" name="url" placeholder="https://example.com/mcp" required autofocus>

@@ -139,13 +139,13 @@ const GovernedTable = ({ resource, session }: { resource: string; session: Gover
   const fields = description.fields
   return <div className="min-w-0 space-y-2">
     {query.isError && <p role="alert" className="text-sm text-kumo-danger">Could not refresh these rows. Showing the last successful read; retry before making another change.</p>}
-    <div className="overflow-x-auto">
+    <div className="overflow-x-auto overscroll-x-contain rounded-xl border border-kumo-line bg-kumo-card">
       <table className="w-full text-left text-sm text-kumo-default">
-        <thead><tr>{fields.map(field => <th key={field.name} scope="col" className="px-2 py-1 font-medium">{field.label}</th>)}
-          {description.commands.length > 0 && <th scope="col" className="px-2 py-1 font-medium">Propose</th>}</tr></thead>
-        <tbody>{rows.map(row => <tr key={row.id} className="border-t border-kumo-line">
-          {fields.map(field => <td key={field.name} className="px-2 py-1"><bdi>{String(row.values[field.name] ?? '')}</bdi></td>)}
-          {description.commands.length > 0 && <td className="px-2 py-1">
+        <thead className="bg-kumo-tint text-kumo-subtle"><tr>{fields.map(field => <th key={field.name} scope="col" className="px-3 py-2 font-medium">{field.label}</th>)}
+          {description.commands.length > 0 && <th scope="col" className="px-3 py-2 font-medium">Propose</th>}</tr></thead>
+        <tbody>{rows.map(row => <tr key={row.id} className="border-t border-kumo-line hover:bg-kumo-tint focus-within:bg-kumo-tint">
+          {fields.map(field => <td key={field.name} className="max-w-md px-3 py-2 [overflow-wrap:anywhere]"><bdi>{String(row.values[field.name] ?? '')}</bdi></td>)}
+          {description.commands.length > 0 && <td className="px-3 py-2">
             {description.commands.map(command => <CommandForm key={command.name} resource={resource} row={row} command={command} description={description} refresh={refreshRows} />)}
           </td>}
         </tr>)}</tbody>

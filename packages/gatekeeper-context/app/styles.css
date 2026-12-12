@@ -1,6 +1,8 @@
 @source "../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
 @import "@cloudflare/kumo/styles";
 @import "tailwindcss";
+@import "../../ui/src/theme.css";
+@source "../../ui/src/**/*.tsx";
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 
 html,
@@ -9,212 +11,6 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-}
-
-@theme {
-  /* ===== FONTS ===== */
-  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
-    sans-serif;
-  --font-mono: "JetBrains Mono", "SF Mono", Monaco, Consolas, monospace;
-
-  /* ===== TEXT SIZES (Tailwind defaults over Kumo) ===== */
-  --text-xs: 0.75rem;
-  --text-xs--line-height: 1rem;
-  --text-sm: 0.875rem;
-  --text-sm--line-height: 1.25rem;
-  --text-base: 1rem;
-  --text-base--line-height: 1.5rem;
-  --text-lg: 1.125rem;
-  --text-lg--line-height: 1.75rem;
-
-  /* ===== KUMO SEMANTIC COLOR OVERRIDES ===== */
-
-  /* Background tokens */
-  --color-kumo-base: #f6f5fb;
-  --color-kumo-elevated: #ffffff;
-  --color-kumo-tint: #eceaf6;
-  --color-kumo-overlay: #ffffff;
-  --color-kumo-recessed: #eceaf6;
-  --color-kumo-control: #eceaf6;
-  --color-kumo-contrast: #0f0e1a;
-  --color-kumo-fill: #eceaf6;
-  --color-kumo-fill-hover: #e0dded;
-  --color-kumo-interact: #a7a2c0;
-
-  /* Brand — blue strand accent */
-  --color-kumo-brand: #1d4ed8;
-  --color-kumo-brand-hover: #1c4f92;
-
-  /* Border / line tokens — neutral */
-  --color-kumo-line: #e0dded;
-  --color-kumo-ring: #1d4ed8;
-
-  /* Chat surface tokens */
-  --color-kumo-bubble-user: #eceaf6;
-
-  /* Status tints */
-  --color-kumo-info: #1d4ed8;
-  --color-kumo-info-tint: #dbe9fd;
-  --color-kumo-warning: #8a6321;
-  --color-kumo-warning-tint: #f7e8cd;
-  --color-kumo-danger: #c0384f;
-  --color-kumo-danger-tint: #fbdde2;
-  --color-kumo-success: #3f7d20;
-  --color-kumo-success-tint: #dff0cd;
-
-  /* Tooltip */
-  --color-kumo-tip-shadow: #14122314;
-  --color-kumo-arrow-edge: var(--color-kumo-line);
-  --color-kumo-arrow-stroke: transparent;
-
-  /* Text color tokens */
-  --text-color-kumo-default: #141223;
-  --text-color-kumo-default-hover: #0f0e1a;
-  --text-color-kumo-inverse: #ffffff;
-  --text-color-kumo-strong: #141223;
-  --text-color-kumo-subtle: #5c5875;
-  --text-color-kumo-inactive: #b6b2cc;
-  --text-color-kumo-brand: #1d4ed8;
-  --text-color-kumo-link: #1d4ed8;
-  --text-color-kumo-success: #3f7d20;
-  --text-color-kumo-danger: #c0384f;
-  --text-color-kumo-warning: #8a6321;
-
-  /* ===== CUSTOM BRAND TOKENS ===== */
-  --color-accent-100: #1d4ed8;
-  --color-accent-200: #1d4ed8;
-  --color-background-100: #f6f5fb;
-  --color-background-200: #ffffff;
-  --color-background-300: #eceaf6;
-  --color-foreground-100: #141223;
-  --color-foreground-200: #141223;
-  --color-foreground-300: #5c5875;
-  --color-border-100: #e0dded;
-  --color-border-100-50: #e0dded80;
-  --color-selection-bg: #dbe9fd;
-  --color-selection-text: #1d4ed8;
-  --color-shadow-accent-light: #93c5fd;
-  --color-shadow-accent-dark: #1c4f92;
-
-  /* Category colors */
-  --color-compute-100: #1c4f92;
-  --color-compute-200: #dbe9fd;
-  --color-storage-100: #0e6d80;
-  --color-storage-200: #cdf1f7;
-  --color-ai-100: #3f7d20;
-  --color-ai-200: #dff0cd;
-  --color-media-100: #5b3bc4;
-  --color-media-200: #e7e0fd;
-
-  /* Status colors */
-  --color-status-live: #3f7d20;
-  --color-status-draft: #8a6321;
-  --color-status-building: #1c4f92;
-
-  /* Spacing / layout */
-  --spacing: 0.25rem;
-  --container-md: 28rem;
-  --container-lg: 32rem;
-  --container-2xl: 42rem;
-  --container-3xl: 48rem;
-  --container-4xl: 56rem;
-
-  /* Radius */
-  --radius-sm: 0.25rem;
-  --radius-md: 0.375rem;
-  --radius-lg: 0.5rem;
-  --radius-xl: 0.75rem;
-  --radius-2xl: 1rem;
-
-  /* Transitions */
-  --ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --ease-out: cubic-bezier(0, 0, 0.2, 1);
-  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
-  /* Stronger ease-out for entrances / press feedback. */
-  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
-  --default-transition-duration: 0.15s;
-  --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-
-  /* Shadows */
-  --shadow-stack: 1px 6px 6px 0 #fff3 inset, 0 0 0px 0 #ffffff59 inset,
-    0 4px 12px 0 #00000005, 0 0 0px 0 #00000005, 0 2px 12px 0 #00000008;
-}
-
-/* Dark palette, kept in sync with workshop-frontend/src/styles.css so the app matches the host. */
-[data-mode="dark"] {
-  --color-kumo-base: #030208;
-  --color-kumo-elevated: #0a0912;
-  --color-kumo-tint: #1b1930;
-  --color-kumo-overlay: #121022;
-  --color-kumo-recessed: #030208;
-  --color-kumo-control: #1b1930;
-  --color-kumo-contrast: var(--color-kumo-brand);
-  --color-kumo-strong: var(--color-kumo-brand-hover);
-  --color-kumo-fill: #1b1930;
-  --color-kumo-fill-hover: #4a4767;
-  --color-kumo-interact: #4a4767;
-  --color-kumo-line: #93c5fd1f;
-  --color-kumo-ring: #60a5fa;
-  --color-kumo-bubble-user: #1b1930;
-
-  --color-kumo-brand: #60a5fa;
-  --color-kumo-brand-hover: #93c5fd;
-
-  --color-kumo-info: #60a5fa;
-  --color-kumo-info-tint: #16263f;
-  --color-kumo-warning: #e0af68;
-  --color-kumo-warning-tint: #453218;
-  --color-kumo-danger: #f7768e;
-  --color-kumo-danger-tint: #4a2028;
-  --color-kumo-success: #9ece6a;
-  --color-kumo-success-tint: #2b3d1c;
-
-  --color-kumo-tip-shadow: #00000066;
-  --color-kumo-arrow-edge: transparent;
-  --color-kumo-arrow-stroke: var(--color-kumo-line);
-
-  --text-color-kumo-default: #eceaf6;
-  --text-color-kumo-default-hover: #ffffff;
-  --text-color-kumo-inverse: #030208;
-  --text-color-kumo-strong: #eceaf6;
-  --text-color-kumo-subtle: #9b98b5;
-  --text-color-kumo-inactive: #55526e;
-  --text-color-kumo-brand: #93c5fd;
-  --text-color-kumo-link: #93c5fd;
-  --text-color-kumo-success: #9ece6a;
-  --text-color-kumo-danger: #f7768e;
-  --text-color-kumo-warning: #e0af68;
-
-  --color-accent-100: #60a5fa;
-  --color-accent-200: #93c5fd;
-  --color-background-100: #030208;
-  --color-background-200: #0a0912;
-  --color-background-300: #1b1930;
-  --color-foreground-100: #eceaf6;
-  --color-foreground-200: #eceaf6;
-  --color-foreground-300: #9b98b5;
-  --color-border-100: #93c5fd1f;
-  --color-border-100-50: #93c5fd10;
-  --color-selection-bg: #16263f;
-  --color-selection-text: #93c5fd;
-  --color-shadow-accent-light: #60a5fa55;
-  --color-shadow-accent-dark: #00000080;
-
-  --color-compute-100: #60a5fa;
-  --color-compute-200: #16263f;
-  --color-storage-100: #22d3ee;
-  --color-storage-200: #0c3640;
-  --color-ai-100: #9ece6a;
-  --color-ai-200: #1e2f14;
-  --color-media-100: #a78bfa;
-  --color-media-200: #241d47;
-
-  --color-status-live: #9ece6a;
-  --color-status-draft: #e0af68;
-  --color-status-building: #60a5fa;
-
-  --shadow-stack: 1px 6px 6px 0 #ffffff08 inset, 0 0 0 1px #ffffff05 inset,
-    0 18px 40px 0 #00000033, 0 4px 12px 0 #0000002e;
 }
 
 body {
@@ -230,11 +26,6 @@ html.ctx-presenting,
 html.ctx-presenting body,
 html.ctx-presenting #root {
   background: transparent !important;
-}
-
-::selection {
-  background-color: var(--color-selection-bg);
-  color: var(--color-selection-text);
 }
 
 /* Press feedback: subtle scale-down on :active. */
@@ -348,14 +139,14 @@ html {
   font-weight: 600;
   line-height: 1.25;
   margin: 1em 0 0.4em;
-  color: var(--color-kumo-strong);
+  color: var(--text-color-kumo-strong);
 }
 .kb-mdx-content h1 { font-size: 1.6em; }
 .kb-mdx-content h2 { font-size: 1.35em; }
 .kb-mdx-content h3 { font-size: 1.15em; }
 .kb-mdx-content h4 { font-size: 1em; }
 .kb-mdx-content h5 { font-size: 0.9em; }
-.kb-mdx-content h6 { font-size: 0.85em; color: var(--color-kumo-subtle); }
+.kb-mdx-content h6 { font-size: 0.85em; color: var(--text-color-kumo-subtle); }
 .kb-mdx-content p { margin: 0.5em 0; }
 .kb-mdx-content ul,
 .kb-mdx-content ol {
@@ -370,7 +161,7 @@ html {
 .kb-mdx-content li > ul,
 .kb-mdx-content li > ol { margin: 0.2em 0; }
 .kb-mdx-content a {
-  color: var(--color-kumo-brand);
+  color: var(--text-color-kumo-link);
   text-decoration: underline;
 }
 .kb-mdx-content strong { font-weight: 700; }
@@ -379,7 +170,7 @@ html {
   margin: 0.6em 0;
   padding-left: 1em;
   border-left: 3px solid var(--color-kumo-line);
-  color: var(--color-kumo-subtle);
+  color: var(--text-color-kumo-subtle);
 }
 .kb-mdx-content hr {
   margin: 1em 0;
@@ -387,7 +178,7 @@ html {
   border-top: 1px solid var(--color-kumo-line);
 }
 .kb-mdx-content code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 0.875em;
   background: var(--color-kumo-tint);
   padding: 0.1em 0.35em;

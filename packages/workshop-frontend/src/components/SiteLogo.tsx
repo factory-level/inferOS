@@ -10,7 +10,7 @@ export default function SiteLogo({
   size: number
   className?: string
   srcOverride?: string | null
-  children: ReactNode
+  children?: ReactNode
 }) {
   const serverConfig = useServerConfig()
   const configuredUrl = serverConfig?.siteLogo?.url
@@ -19,7 +19,11 @@ export default function SiteLogo({
 
   useEffect(() => setFailed(false), [src, serverConfig])
 
-  if (!src || failed) return children
+  if (!src || failed) {
+    return children ?? (
+      <img src="/favicon.svg" alt="InferLab" width={size} height={size} className={className} />
+    )
+  }
   return (
     <img
       src={src}

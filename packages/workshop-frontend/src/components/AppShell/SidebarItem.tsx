@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 /**
  * A single nav row in the sidebar. Renders as a TanStack <Link>. Active state is computed from the
  * current router pathname so we can also tint the icon (TanStack's activeProps only swaps top-level
- * className, not child styles). When `collapsed` is true the label is hidden but kept in the DOM for
+ * className, not child styles). When `collapsed` is true the label is hidden but provided as an accessible name for
  * screen readers / hover-tooltips.
  */
 export type SidebarItemProps = {
@@ -55,12 +55,13 @@ export default function SidebarItem({
     <Link
       {...linkProps}
       title={collapsed ? label : undefined}
+      aria-label={collapsed ? label : undefined}
       onClick={onClick}
       aria-current={isActive ? 'page' : undefined}
       className={[
-        'group relative flex h-11 items-center gap-2.5 rounded-lg px-2.5 text-[14px] leading-5 transition-colors md:h-8 md:text-[13px] md:leading-[18px]',
+        'group relative flex h-11 min-w-0 focus-visible:outline-offset-[-2px] items-center gap-2.5 rounded-lg px-2.5 text-[14px] leading-5 transition-colors md:h-8 md:text-[13px] md:leading-[18px]',
         isActive
-          ? 'bg-kumo-info-tint font-medium text-kumo-brand'
+          ? 'bg-kumo-brand/15 font-medium text-kumo-brand'
           : 'font-normal text-kumo-default hover:bg-kumo-tint',
       ].join(' ')}
     >
@@ -75,7 +76,7 @@ export default function SidebarItem({
       {!collapsed && (
         <>
           <span className="min-w-0 flex-1 truncate">{label}</span>
-          {trailing && <span className="shrink-0 text-kumo-inactive">{trailing}</span>}
+          {trailing && <span className="shrink-0 text-kumo-subtle">{trailing}</span>}
         </>
       )}
     </Link>

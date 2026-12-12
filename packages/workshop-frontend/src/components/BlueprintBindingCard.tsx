@@ -47,7 +47,7 @@ export function BlueprintBindingCard({
 
   const containerClass = flat
     ? 'space-y-3'
-    : 'rounded-xl bg-kumo-elevated'
+    : 'rounded-xl border border-kumo-line bg-kumo-card'
   const headerClass = flat
     ? 'flex items-start gap-3'
     : 'flex items-start gap-3 px-3 pt-3'

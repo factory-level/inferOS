@@ -7,35 +7,18 @@
  */
 
 :where(.gadgets-diff-surface) {
-  --gd-bg: #fffdfb;
-  --gd-fg: #1f1d1a;
-  --gd-fg-num: #c9beb1;
-  --gd-add-bg: #f1f8eb;
-  --gd-add-bar: #5fa940;
-  --gd-add-num: #4e8a3a;
-  --gd-mod-bar: #d6a400;
-  --gd-del-bg: #fcebe6;
-  --gd-del-bar: #d6433a;
-  --gd-del-num: #b3554d;
-  --gd-margin-line: #f3eadf;
-  --gd-blank-bg: #faf4ee;
-  --gd-omitted-bg: color-mix(in srgb, var(--gd-del-bg) 88%, white);
-  --gd-omitted-hover-bg: color-mix(in srgb, var(--gd-del-bg) 78%, white);
-}
-
-[data-mode="dark"] .gadgets-diff-surface {
-  --gd-bg: #16151f;
-  --gd-fg: #e8e6f0;
-  --gd-fg-num: #6d6880;
-  --gd-add-bg: #163222;
-  --gd-add-bar: #4ade80;
-  --gd-add-num: #86efac;
-  --gd-mod-bar: #fbbf24;
-  --gd-del-bg: #3a1e27;
-  --gd-del-bar: #f87171;
-  --gd-del-num: #fca5a5;
-  --gd-margin-line: #2a263b;
-  --gd-blank-bg: #11101a;
+  --gd-bg: var(--color-kumo-elevated);
+  --gd-fg: var(--text-color-kumo-default);
+  --gd-fg-num: var(--text-color-kumo-subtle);
+  --gd-add-bg: var(--color-kumo-success-tint);
+  --gd-add-bar: var(--color-kumo-success);
+  --gd-add-num: var(--text-color-kumo-success);
+  --gd-mod-bar: var(--color-kumo-warning);
+  --gd-del-bg: var(--color-kumo-danger-tint);
+  --gd-del-bar: var(--color-kumo-danger);
+  --gd-del-num: var(--text-color-kumo-danger);
+  --gd-margin-line: var(--color-kumo-line);
+  --gd-blank-bg: var(--color-kumo-base);
   --gd-omitted-bg: color-mix(in srgb, var(--gd-del-bg) 86%, var(--gd-bg));
   --gd-omitted-hover-bg: color-mix(in srgb, var(--gd-del-bg) 72%, var(--gd-bg));
 }
@@ -128,7 +111,7 @@
 
 .gadgets-diff-surface .gadgets-deleted-code-zone {
   background: var(--gd-del-bg);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-family: var(--font-mono);
   font-size: 13px;
   line-height: 20px;
   color: var(--gd-fg);
@@ -166,7 +149,7 @@
 /* The truncation row: "..." in the gutter, an expand button in the content. */
 .gadgets-diff-surface .gadgets-deleted-omitted-row {
   color: var(--gd-del-num);
-  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
 }
