@@ -24,10 +24,15 @@ beforeEach(async () => {
 });
 
 describe("Status Widget client", () => {
-  it("draws the InferOS mark itself, as the app's favicon, hidden from assistive tech", () => {
-    // The bundled copy must not drift from the logo the app ships.
-    expect(readFileSync(join(here, "../files/lib/mark.svg"), "utf8"))
-      .toBe(readFileSync(join(here, "../../../../workshop-frontend/public/favicon.svg"), "utf8"));
+  it("draws the bundled hexagon inline as a decorative state indicator", () => {
+    expect(mark().querySelectorAll("path")).toHaveLength(1);
+    const outline = mark().querySelector("path")!;
+    expect(outline.getAttribute("d")).toBe("M32 8 52.8 20v24L32 56 11.2 44V20L32 8Z");
+    expect(outline.getAttribute("fill")).toBe("none");
+    expect(outline.getAttribute("stroke-width")).toBe("7");
+    expect(outline.getAttribute("stroke-linejoin")).toBe("round");
+    expect(mark().hasAttribute("aria-label")).toBe(false);
+    expect(mark().hasAttribute("role")).toBe(false);
     expect(mark().getAttribute("viewBox")).toBe("0 0 64 64");
     expect(mark().getAttribute("aria-hidden")).toBe("true");
     expect(document.querySelector("img")).toBeNull();

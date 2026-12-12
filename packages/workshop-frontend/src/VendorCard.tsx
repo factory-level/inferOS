@@ -19,9 +19,9 @@ export default function VendorCard({
   disabled = false,
 }: VendorCardProps) {
   return (
-    <div
-      onClick={disabled ? undefined : onClick}
-      className={`flex items-center gap-4 rounded-xl bg-kumo-elevated p-4 transition-colors ${
+    <button type="button" disabled={disabled || loading} aria-busy={loading}
+      onClick={onClick}
+      className={`flex w-full min-w-0 items-center gap-4 rounded-xl border border-kumo-line bg-kumo-card text-left p-4 transition-colors ${
         disabled ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-kumo-control'
       } ${disabled && !loading ? 'opacity-50' : ''}`}
     >
@@ -31,7 +31,7 @@ export default function VendorCard({
         size={48}
         fallback={<LinkSimple size={22} />}
       />
-      <div className="flex-1">
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         <Text variant="body" bold as="span" DANGEROUS_className="block text-base">
           {vendor.displayName}
         </Text>
@@ -40,8 +40,8 @@ export default function VendorCard({
             {vendor.url}
           </Text>
         )}
-      </div>
+      </span>
       {loading && <Loader size="sm" />}
-    </div>
+    </button>
   )
 }

@@ -154,7 +154,7 @@ function ConnectorCard({
         {reconnectBusy ? 'Opening...' : 'Reconnect'}
       </button>
     ) : (
-      <div className="grid h-7 w-7 place-items-center text-kumo-inactive transition-colors group-hover:text-kumo-default">
+      <div className="grid h-7 w-7 place-items-center text-kumo-subtle transition-colors group-hover:text-kumo-default">
         {state === 'available' ? (
           <Plus size={16} weight="bold" />
         ) : (
@@ -206,7 +206,7 @@ function ConnectorCard({
       tabIndex={0}
       onClick={onClick}
       onKeyDown={handleKeyDown}
-      className="group grid w-full cursor-pointer grid-cols-[48px_1fr_auto] items-center gap-4 rounded-xl bg-kumo-elevated p-5 text-left transition-[background-color,transform] duration-150 ease-out hover:-translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring active:scale-[0.995]"
+      className="group grid w-full cursor-pointer grid-cols-[48px_minmax(0,1fr)_auto] items-center gap-3 rounded-xl border border-kumo-line bg-kumo-card p-3 sm:gap-4 sm:p-5 text-left transition-[background-color,transform] duration-150 ease-out hover:-translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring active:scale-[0.995]"
     >
       <div className="self-start">
         <div className="relative">
@@ -247,7 +247,7 @@ function SectionEyebrow({ id, label, count }: { id: string; label: string; count
       </h2>
       <div className="h-px flex-1 bg-kumo-line" />
       {typeof count === 'number' && (
-        <span className="text-[12px] leading-4 font-semibold text-kumo-inactive">
+        <span className="text-[12px] leading-4 font-semibold text-kumo-subtle">
           {count}
         </span>
       )}
@@ -749,7 +749,7 @@ function ConnectorsPage() {
           <div className="relative flex-1">
             <MagnifyingGlass
               size={16}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-inactive"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-subtle"
             />
             <input
               type="text"
@@ -757,14 +757,14 @@ function ConnectorsPage() {
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search gatekeepers…"
               aria-label="Search gatekeepers"
-              className="h-10 w-full rounded-md border-0 bg-kumo-control pl-9 pr-4 text-[14px] leading-5 text-kumo-default placeholder:text-kumo-inactive transition-shadow focus:outline-none focus:ring-2 focus:ring-kumo-ring"
+              className="h-10 w-full rounded-md border-0 bg-kumo-control pl-9 pr-4 text-[14px] leading-5 text-kumo-default placeholder:text-kumo-subtle transition-shadow focus:outline-none focus:ring-2 focus:ring-kumo-ring"
             />
           </div>
           <ViewToggle view={view} onChange={setView} />
         </div>
 
         {loadError && (
-          <div role="alert" className="rounded-xl bg-kumo-elevated px-4 py-6 text-center">
+          <div role="alert" className="rounded-xl border border-kumo-line bg-kumo-card px-4 py-6 text-center">
             <p className="m-0 text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-danger">
               Something went wrong loading your gatekeepers.
             </p>
@@ -778,7 +778,7 @@ function ConnectorsPage() {
         )}
 
         {initialLoading && (
-          <div className="rounded-xl bg-kumo-elevated px-4 py-8 text-center text-[13px] leading-[18px] font-normal text-kumo-subtle">
+          <div className="rounded-xl border border-kumo-line bg-kumo-card px-4 py-8 text-center text-[13px] leading-[18px] font-normal text-kumo-subtle">
             Loading gatekeepers...
           </div>
         )}

@@ -386,14 +386,14 @@ function CollectionRow({
         </p>
         <p
           className={`mt-0.5 line-clamp-1 text-[12px] leading-4 ${
-            hasDescription ? "text-kumo-subtle" : "italic text-kumo-inactive"
+            hasDescription ? "text-kumo-subtle" : "italic text-kumo-subtle"
           }`}
         >
           {hasDescription ? collection.description : "No description"}
         </p>
       </div>
       {/* Fixed-width meta columns so rows line up like a table. */}
-      <div className="hidden shrink-0 items-center gap-6 text-xs text-kumo-inactive lg:flex">
+      <div className="hidden shrink-0 items-center gap-6 text-xs text-kumo-subtle lg:flex">
         <CollectionProvenance source={collection.source} />
         <span className="flex w-16 items-center justify-end gap-1 whitespace-nowrap">
           <Clock size={10} />
@@ -410,7 +410,7 @@ function CollectionsSkeleton() {
       {[1, 2, 3, 4, 5].map((i) => (
         <div
           key={i}
-          className="h-[58px] animate-pulse rounded-lg bg-kumo-elevated"
+          className="h-[58px] motion-safe:animate-pulse rounded-lg bg-kumo-line"
         />
       ))}
     </div>
@@ -433,7 +433,7 @@ const wsButtonTone = {
     "!h-9 bg-kumo-contrast px-3 text-kumo-inverse enabled:hover:bg-kumo-strong disabled:opacity-50",
   secondary:
     "!h-8 border-0 bg-kumo-control px-3 text-kumo-default enabled:hover:bg-kumo-fill-hover disabled:opacity-40",
-  danger: "!h-8 bg-kumo-danger px-3 text-white enabled:hover:opacity-90 disabled:opacity-50",
+  danger: "!h-8 bg-kumo-danger px-3 text-kumo-inverse enabled:hover:opacity-90 disabled:opacity-50",
 } as const;
 
 function buttonVariantForTone(
@@ -485,7 +485,7 @@ function WorkshopInput({ className = "", ...props }: ComponentProps<typeof Input
   return (
     <Input
       {...props}
-      className={`!h-9 rounded-md border-0 bg-kumo-control px-3 text-[13px] leading-[18px] font-normal text-kumo-default placeholder:text-kumo-inactive shadow-none focus:outline-none focus:ring-2 focus:ring-kumo-ring ${className}`}
+      className={`!h-9 rounded-md border-0 bg-kumo-control px-3 text-[13px] leading-[18px] font-normal text-kumo-default placeholder:text-kumo-subtle shadow-none focus:outline-none focus:ring-2 focus:ring-kumo-ring ${className}`}
     />
   );
 }
@@ -494,7 +494,7 @@ function WorkshopInputArea({ className = "", ...props }: ComponentProps<typeof I
   return (
     <InputArea
       {...props}
-      className={`rounded-md border-0 bg-kumo-control px-3 py-2 text-[13px] leading-[18px] font-normal text-kumo-default placeholder:text-kumo-inactive shadow-none focus:outline-none focus:ring-2 focus:ring-kumo-ring ${className}`}
+      className={`rounded-md border-0 bg-kumo-control px-3 py-2 text-[13px] leading-[18px] font-normal text-kumo-default placeholder:text-kumo-subtle shadow-none focus:outline-none focus:ring-2 focus:ring-kumo-ring ${className}`}
     />
   );
 }
@@ -509,14 +509,14 @@ function FieldLabel({
   return (
     <label className="mb-1.5 flex items-center gap-1.5 text-[12px] leading-4 font-medium tracking-[-0.2px] text-kumo-subtle">
       <span>{children}</span>
-      {optional ? <span className="font-normal text-kumo-inactive">Optional</span> : null}
+      {optional ? <span className="font-normal text-kumo-subtle">Optional</span> : null}
     </label>
   );
 }
 
 // Shared styling for the `…` overflow menus (file rows, folder rows, the tree's Add button).
 const MENU_CONTENT =
-  "z-[1100]! min-w-[168px]! rounded-lg border border-kumo-line bg-kumo-base p-1 shadow-[0_10px_24px_rgba(20,17,16,0.10)]";
+  "z-[1100]! min-w-[168px]! rounded-lg border border-kumo-line bg-kumo-overlay p-1 shadow-lg";
 const MENU_ITEM =
   "h-auto! rounded-md px-2.5! py-1.5! text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-default data-highlighted:bg-kumo-tint";
 const MENU_ITEM_DANGER =
@@ -582,7 +582,7 @@ function CollectionNameField({
           }}
           placeholder="A short name, e.g., Brand guidelines"
           autoFocus={autoFocus}
-          className="h-9 min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 pr-2 text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-default outline-none placeholder:text-kumo-inactive"
+          className="h-9 min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 pr-2 text-[13px] leading-[18px] tracking-[-0.25px] text-kumo-default outline-none placeholder:text-kumo-subtle"
         />
       </div>
     </>
@@ -904,14 +904,14 @@ function CreateCollectionView({
             >
               Cancel
             </WorkshopButton>
-            {/* Orange brand "create" button (page CTA, not a modal primary). The disabled overrides
+            {/* Brand "create" button (page CTA, not a modal primary). The disabled overrides
                 keep the inactive state grey rather than faded orange. */}
             <WorkshopButton
               tone="primary"
               onClick={handleCreate}
               loading={creating}
               disabled={!title.trim()}
-              className="press !bg-kumo-brand text-white enabled:hover:!bg-kumo-brand-hover disabled:!bg-kumo-fill disabled:!text-kumo-inactive disabled:!opacity-100"
+              className="press !bg-kumo-brand text-kumo-inverse enabled:hover:!bg-kumo-brand-hover disabled:!bg-kumo-fill disabled:!text-kumo-inactive disabled:!opacity-100"
             >
               Create collection
             </WorkshopButton>
@@ -1039,7 +1039,7 @@ export default function ContextLibraryPage() {
           <div className="relative">
             <MagnifyingGlass
               size={16}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-inactive"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-subtle"
             />
             <input
               type="text"
@@ -1047,7 +1047,7 @@ export default function ContextLibraryPage() {
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search collections…"
               aria-label="Search collections"
-              className="h-9 w-full rounded-md border-0 bg-kumo-control pl-9 pr-4 text-[13px] text-kumo-default placeholder:text-kumo-inactive transition-shadow duration-150 ease-out focus:outline-none focus:ring-2 focus:ring-kumo-ring"
+              className="h-9 w-full rounded-md border-0 bg-kumo-control pl-9 pr-4 text-[13px] text-kumo-default placeholder:text-kumo-subtle transition-shadow duration-150 ease-out focus:outline-none focus:ring-2 focus:ring-kumo-ring"
             />
           </div>
         </div>
@@ -1113,7 +1113,7 @@ function MetaField({
 }) {
   return (
     <div className={`flex flex-col gap-1 ${align === "right" ? "items-end text-right" : ""}`}>
-      <span className="text-[11px] leading-none font-medium tracking-[-0.1px] text-kumo-inactive">
+      <span className="text-[11px] leading-none font-medium tracking-[-0.1px] text-kumo-subtle">
         {label}
       </span>
       <span className="text-[13px] leading-[18px] tracking-[-0.2px] text-kumo-default">
@@ -1224,7 +1224,7 @@ function CollectionOverview({
               {metadata.description}
             </p>
           ) : (
-            <p className="text-[13px] italic leading-5 text-kumo-inactive">
+            <p className="text-[13px] italic leading-5 text-kumo-subtle">
               No description yet.
             </p>
           )}
@@ -1430,7 +1430,7 @@ function CollectionSettingsModal({
       onOpenChangeComplete={onOpenChangeComplete}
     >
       <Dialog
-        className="z-[1000]! w-[min(480px,calc(100vw-32px))]! overflow-visible bg-kumo-base p-0 top-[14%]! translate-y-0!"
+        className="z-[1000]! w-[min(480px,calc(100vw-32px))]! max-h-[84dvh]! overflow-y-auto overscroll-contain bg-kumo-overlay p-0 top-[8dvh]! translate-y-0!"
         size="sm"
       >
         {mode === "edit" ? (
@@ -1629,7 +1629,7 @@ function GitTokenManagementModal({
       onOpenChangeComplete={onOpenChangeComplete}
     >
       <Dialog
-        className="z-[1000]! w-[min(560px,calc(100vw-32px))]! overflow-visible bg-kumo-base p-0 top-[14%]! translate-y-0!"
+        className="z-[1000]! w-[min(560px,calc(100vw-32px))]! max-h-[84dvh]! overflow-y-auto overscroll-contain bg-kumo-overlay p-0 top-[8dvh]! translate-y-0!"
         size="sm"
       >
         <ModalHeader
@@ -1846,7 +1846,7 @@ const treePad = (depth: number, isFile: boolean) =>
 
 // Hover-kebab trigger styling for tree rows: hidden until row hover / menu open.
 const TREE_ROW_TRIGGER =
-  "!h-5 !w-5 shrink-0 text-kumo-inactive opacity-0 hover:bg-kumo-tint hover:text-kumo-default group-hover:opacity-100 data-[popup-open]:opacity-100";
+  "!h-5 !w-5 shrink-0 text-kumo-subtle opacity-0 hover:bg-kumo-tint hover:text-kumo-default group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 data-[popup-open]:opacity-100";
 
 // Inline text field for the tree's create and rename rows: auto-focus, Enter-commit/Escape-cancel,
 // and a blur guard that skips commit when focus moves to an action button. Rename rows pass
@@ -1885,7 +1885,7 @@ function TreeInlineInput({
       spellCheck={false}
       autoCapitalize="off"
       autoCorrect="off"
-      className={`min-w-0 flex-1 bg-transparent text-[13px] leading-[18px] tracking-[-0.2px] text-kumo-default outline-none placeholder:text-kumo-inactive ${className}`}
+      className={`min-w-0 flex-1 bg-transparent text-[13px] leading-[18px] tracking-[-0.2px] text-kumo-default outline-none placeholder:text-kumo-subtle ${className}`}
     />
   );
 }
@@ -1898,7 +1898,7 @@ function CreateRow({ depth, ctx }: { depth: number; ctx: TreeCtx }) {
       style={{ paddingLeft: `${treePad(depth, !isFolder)}px` }}
     >
       {isFolder ? (
-        <CaretRight size={12} className="shrink-0 text-kumo-inactive" />
+        <CaretRight size={12} className="shrink-0 text-kumo-subtle" />
       ) : (
         <FileText size={14} className="shrink-0 text-kumo-subtle" />
       )}
@@ -1980,9 +1980,9 @@ function FolderView({
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           >
             {open ? (
-              <CaretDown size={12} className="shrink-0 text-kumo-inactive" />
+              <CaretDown size={12} className="shrink-0 text-kumo-subtle" />
             ) : (
-              <CaretRight size={12} className="shrink-0 text-kumo-inactive" />
+              <CaretRight size={12} className="shrink-0 text-kumo-subtle" />
             )}
             {ctx.renaming === folder.path ? (
               <TreeInlineInput
@@ -2001,7 +2001,7 @@ function FolderView({
                 {isSkill && (
                   <span
                     title="Contains a valid Agent Skill"
-                    className="shrink-0 text-[10px] font-medium uppercase leading-none tracking-[0.4px] text-kumo-inactive"
+                    className="shrink-0 text-[10px] font-medium uppercase leading-none tracking-[0.4px] text-kumo-subtle"
                   >
                     skill
                   </span>
@@ -2545,7 +2545,7 @@ function CollectionEditor({
             <CaretLeft size={14} />
             Context &amp; Skills
           </button>
-          <div className="rounded-xl border border-kumo-line bg-kumo-base px-5 py-10 text-center shadow-[0_1px_2px_rgba(20,17,16,0.03)]">
+          <div className="rounded-xl border border-kumo-line bg-kumo-card px-5 py-10 text-center shadow-sm">
             <BookOpen size={32} className="mx-auto mb-3 text-kumo-subtle" />
             <p className="m-0 text-[15px] leading-5 font-medium tracking-[-0.25px] text-kumo-default">
               This collection is no longer available
@@ -2598,7 +2598,7 @@ function CollectionEditor({
         }}
       >
         <Dialog
-          className="z-[1000]! w-[min(440px,calc(100vw-32px))]! bg-kumo-base p-0 top-[16%]! translate-y-0!"
+          className="z-[1000]! w-[min(440px,calc(100vw-32px))]! max-h-[84dvh]! overflow-y-auto overscroll-contain bg-kumo-overlay p-0 top-[8dvh]! translate-y-0!"
           size="sm"
         >
           <ModalHeader
@@ -2686,7 +2686,7 @@ function CollectionEditor({
           )}
 
           <div className="flex h-8 shrink-0 items-center justify-between gap-2 px-5">
-            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-kumo-inactive">
+            <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-kumo-subtle">
               Files
             </span>
             {canEditDocuments && (
@@ -2761,7 +2761,7 @@ function CollectionEditor({
             {loading ? (
               <p className="px-2 py-2 text-[13px] text-kumo-subtle">Loading…</p>
             ) : docs.length === 0 && pendingFolders.size === 0 && !creating ? (
-              <p className="px-2 py-2 text-[12px] leading-5 text-kumo-inactive">
+              <p className="px-2 py-2 text-[12px] leading-5 text-kumo-subtle">
                 {metadata?.content.source === "git"
                   ? supportsGitCollections
                     ? "No files yet. Mirror content from git, then refresh."
@@ -2908,7 +2908,7 @@ function MarkdownPreview({
               {content}
             </ReactMarkdown>
           ) : (
-            <p className="italic text-kumo-inactive">This document is empty.</p>
+            <p className="italic text-kumo-subtle">This document is empty.</p>
           )}
         </div>
       </div>
@@ -3253,7 +3253,7 @@ function DocumentEditor({
           )}
           {extractedDescription !== null && (
             <span
-              className="ml-1 text-kumo-inactive"
+              className="ml-1 text-kumo-subtle"
               title="Defined in this file; edit it in the document below."
             >
               · from file
@@ -3263,7 +3263,7 @@ function DocumentEditor({
         {extractedDescription !== null ? (
           <p className="max-w-3xl text-[14px] leading-5 tracking-[-0.2px] text-kumo-default">
             {effectiveDescription || (
-              <span className="italic text-kumo-inactive">No description in this file yet.</span>
+              <span className="italic text-kumo-subtle">No description in this file yet.</span>
             )}
           </p>
         ) : descriptionIsEditable ? (
@@ -3275,12 +3275,12 @@ function DocumentEditor({
               setDirty(documentIsDirty(nextDescription, body));
             }}
             placeholder="Describe what this document contains and when an agent should use it…"
-            className="w-full bg-transparent text-[14px] leading-5 tracking-[-0.2px] text-kumo-default placeholder:text-kumo-inactive focus:outline-none"
+            className="w-full bg-transparent text-[14px] leading-5 tracking-[-0.2px] text-kumo-default placeholder:text-kumo-subtle focus:outline-none"
           />
         ) : (
           <p className="max-w-3xl text-[14px] leading-5 tracking-[-0.2px] text-kumo-default">
             {description || (
-              <span className="italic text-kumo-inactive">No description yet.</span>
+              <span className="italic text-kumo-subtle">No description yet.</span>
             )}
           </p>
         )}
@@ -3310,15 +3310,11 @@ function DocumentEditor({
   );
 }
 
-// Monospace font stack + syntax colors matching the Workshop's Monaco theme
-// (workshop-frontend/src/components/monacoTheme.ts).
-const monoFont =
-  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
+// Keep syntax colors in sync with Workshop's codeTheme.ts.
+const monoFont = "var(--font-mono)";
 
-// Token colors matching the Workshop's Monaco theme, including its subdued markdown (headers use
-// keyword purple, URLs green, the rest default).
-const gadgetsHighlightStyleLight = HighlightStyle.define([
-  { tag: t.comment, color: "#a39990", fontStyle: "italic" },
+const gadgetsHighlightStyle = HighlightStyle.define([
+  { tag: t.comment, color: "var(--text-color-kumo-subtle)", fontStyle: "italic" },
   {
     tag: [
       t.keyword,
@@ -3329,28 +3325,28 @@ const gadgetsHighlightStyleLight = HighlightStyle.define([
       t.modifier,
       t.self,
     ],
-    color: "#8e3aa6",
+    color: "var(--color-media-100)",
   },
-  { tag: t.operator, color: "#6b6157" },
-  { tag: [t.string, t.special(t.string), t.regexp, t.escape], color: "#4d8a44" },
-  { tag: [t.number, t.bool, t.null, t.atom], color: "#b56a1f" },
-  { tag: [t.typeName, t.className, t.namespace], color: "#b56a1f" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#3a72c9" },
-  { tag: [t.variableName, t.propertyName], color: "#1f1d1a" },
-  { tag: t.constant(t.variableName), color: "#b56a1f" },
-  { tag: t.standard(t.variableName), color: "#3a72c9" },
-  { tag: [t.punctuation, t.separator, t.bracket, t.paren, t.brace], color: "#6b6157" },
-  { tag: t.tagName, color: "#c14438" },
-  { tag: t.attributeName, color: "#b56a1f" },
-  { tag: t.attributeValue, color: "#4d8a44" },
+  { tag: t.operator, color: "var(--text-color-kumo-subtle)" },
+  { tag: [t.string, t.special(t.string), t.regexp, t.escape], color: "var(--text-color-kumo-success)" },
+  { tag: [t.number, t.bool, t.null, t.atom], color: "var(--text-color-kumo-warning)" },
+  { tag: [t.typeName, t.className, t.namespace], color: "var(--text-color-kumo-warning)" },
+  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "var(--text-color-kumo-link)" },
+  { tag: [t.variableName, t.propertyName], color: "var(--text-color-kumo-default)" },
+  { tag: t.constant(t.variableName), color: "var(--text-color-kumo-warning)" },
+  { tag: t.standard(t.variableName), color: "var(--text-color-kumo-link)" },
+  { tag: [t.punctuation, t.separator, t.bracket, t.paren, t.brace], color: "var(--text-color-kumo-subtle)" },
+  { tag: t.tagName, color: "var(--text-color-kumo-danger)" },
+  { tag: t.attributeName, color: "var(--text-color-kumo-warning)" },
+  { tag: t.attributeValue, color: "var(--text-color-kumo-success)" },
   // Markdown: match Monaco (headers = keyword purple, URLs green, the rest default).
-  { tag: t.heading, color: "#8e3aa6" },
-  { tag: t.url, color: "#4d8a44" },
+  { tag: t.heading, color: "var(--color-media-100)" },
+  { tag: t.url, color: "var(--text-color-kumo-success)" },
 ]);
 
-const gadgetsEditorThemeLight = EditorView.theme(
+const editorTheme = (dark: boolean) => EditorView.theme(
   {
-    "&": { color: "#1f1d1a", backgroundColor: "transparent", height: "100%", fontSize: "13px" },
+    "&": { color: "var(--text-color-kumo-default)", backgroundColor: "transparent", height: "100%", fontSize: "13px" },
     "&.cm-focused": { outline: "none" },
     ".cm-scroller": {
       fontFamily: monoFont,
@@ -3365,99 +3361,32 @@ const gadgetsEditorThemeLight = EditorView.theme(
       borderRadius: "4px",
     },
     ".cm-scroller::-webkit-scrollbar-track": { background: "transparent" },
-    ".cm-content": { padding: "12px 0", caretColor: "#1f1d1a" },
+    ".cm-content": { padding: "12px 0", caretColor: "var(--text-color-kumo-default)" },
     ".cm-line": { padding: "0 16px" },
     ".cm-gutters": {
       backgroundColor: "transparent",
       border: "none",
-      color: "#bdb7ae",
+      color: "var(--text-color-kumo-subtle)",
       fontSize: "12px",
     },
     ".cm-lineNumbers .cm-gutterElement": {
       padding: "0 8px 0 14px",
       minWidth: "28px",
     },
-    ".cm-activeLineGutter": { backgroundColor: "transparent", color: "#6b6157" },
-    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "#1f1d1a" },
+    ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--text-color-kumo-subtle)" },
+    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--text-color-kumo-default)" },
     "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
-      backgroundColor: "#b3d4ff",
+      backgroundColor: "var(--color-kumo-info-tint)",
     },
   },
-  { dark: false },
+  { dark },
 );
 
-const gadgetsHighlightStyleDark = HighlightStyle.define([
-  { tag: t.comment, color: "#858396", fontStyle: "italic" },
-  {
-    tag: [
-      t.keyword,
-      t.moduleKeyword,
-      t.controlKeyword,
-      t.operatorKeyword,
-      t.definitionKeyword,
-      t.modifier,
-      t.self,
-    ],
-    color: "#d8b4fe",
-  },
-  { tag: t.operator, color: "#b9b5c8" },
-  { tag: [t.string, t.special(t.string), t.regexp, t.escape], color: "#86efac" },
-  { tag: [t.number, t.bool, t.null, t.atom], color: "#fbbf24" },
-  { tag: [t.typeName, t.className, t.namespace], color: "#fbbf24" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName)], color: "#93c5fd" },
-  { tag: [t.variableName, t.propertyName], color: "#e8e6f0" },
-  { tag: t.constant(t.variableName), color: "#fbbf24" },
-  { tag: t.standard(t.variableName), color: "#93c5fd" },
-  { tag: [t.punctuation, t.separator, t.bracket, t.paren, t.brace], color: "#b9b5c8" },
-  { tag: t.tagName, color: "#fca5a5" },
-  { tag: t.attributeName, color: "#fbbf24" },
-  { tag: t.attributeValue, color: "#86efac" },
-  { tag: t.heading, color: "#d8b4fe" },
-  { tag: t.url, color: "#86efac" },
-]);
-
-const gadgetsEditorThemeDark = EditorView.theme(
-  {
-    "&": { color: "#e8e6f0", backgroundColor: "transparent", height: "100%", fontSize: "13px" },
-    "&.cm-focused": { outline: "none" },
-    ".cm-scroller": {
-      fontFamily: monoFont,
-      lineHeight: "1.7",
-      overflow: "auto",
-      scrollbarWidth: "thin",
-      scrollbarColor: "var(--color-kumo-line) transparent",
-    },
-    ".cm-scroller::-webkit-scrollbar": { width: "4px", height: "4px" },
-    ".cm-scroller::-webkit-scrollbar-thumb": {
-      background: "var(--color-kumo-line)",
-      borderRadius: "4px",
-    },
-    ".cm-scroller::-webkit-scrollbar-track": { background: "transparent" },
-    ".cm-content": { padding: "12px 0", caretColor: "#e8e6f0" },
-    ".cm-line": { padding: "0 16px" },
-    ".cm-gutters": {
-      backgroundColor: "transparent",
-      border: "none",
-      color: "#6d6880",
-      fontSize: "12px",
-    },
-    ".cm-lineNumbers .cm-gutterElement": {
-      padding: "0 8px 0 14px",
-      minWidth: "28px",
-    },
-    ".cm-activeLineGutter": { backgroundColor: "transparent", color: "#b9b5c8" },
-    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "#e8e6f0" },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
-      backgroundColor: "#4b3d66",
-    },
-  },
-  { dark: true },
-);
+const gadgetsEditorThemeDark = editorTheme(true);
+const gadgetsEditorThemeLight = editorTheme(false);
 
 function editorThemeExtensions(mode: "light" | "dark"): Extension {
-  return mode === "dark"
-    ? [syntaxHighlighting(gadgetsHighlightStyleDark), gadgetsEditorThemeDark]
-    : [syntaxHighlighting(gadgetsHighlightStyleLight), gadgetsEditorThemeLight];
+  return [syntaxHighlighting(gadgetsHighlightStyle), mode === "dark" ? gadgetsEditorThemeDark : gadgetsEditorThemeLight];
 }
 
 // Pick a CodeMirror language grammar from the file extension; unknown types get none (plain text).

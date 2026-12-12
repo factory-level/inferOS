@@ -103,7 +103,7 @@ export function BlueprintCard({
   const badges = uniqueBindingBadges(metadata.bindings);
 
   return (
-    <div className="themed-card-hover-shadow group relative isolate flex min-h-[150px] flex-col overflow-hidden rounded-2xl bg-kumo-elevated text-left transition-[background-color,transform,box-shadow] duration-150 ease-out hover:-translate-y-px hover:bg-kumo-overlay active:scale-[0.995]">
+    <div className="themed-card-hover-shadow group relative isolate flex min-h-[150px] flex-col overflow-hidden rounded-xl border border-kumo-line bg-kumo-card text-left transition-[background-color,transform,box-shadow] duration-150 ease-out hover:-translate-y-px hover:bg-kumo-overlay active:scale-[0.995]">
       {featured && (
         <Star
           size={72}

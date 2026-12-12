@@ -12,7 +12,7 @@ export function CountBadge({
   if (count <= 0) return null
 
   const toneClassName = tone === 'solid'
-    ? 'border border-kumo-base bg-kumo-brand text-white'
+    ? 'border border-kumo-base bg-kumo-brand text-kumo-inverse'
     : 'bg-kumo-brand/15 text-kumo-strong'
 
   return (

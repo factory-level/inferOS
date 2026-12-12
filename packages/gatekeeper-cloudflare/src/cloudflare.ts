@@ -6,7 +6,7 @@ import {
   SupportedResource, ResourceConfiguratorFrame, ResourceDescription, ApprovalQueue, ActionKind,
   GitCache, stripTrailingSlashes, type ConnectHandoff,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
+import { connectHandoffPageHtml, errorPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import {
@@ -107,19 +107,16 @@ function getBasePath(env: Env) {
   return path === "/" ? "" : path;
 }
 
-const INVALID_LINK_HTML = `<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><title>Authorization Link Expired</title></head>
-<body style="font-family: system-ui, sans-serif; text-align: center; padding: 3rem;">
-<h1 style="color:#d97706;">Authorization Link Expired</h1>
-<p>This authorization link is invalid or has expired. Please return to Cloudflare OS and try again.</p>
-<button onclick="window.close()">Close</button></body></html>`;
+const INVALID_LINK_HTML = errorPageHtml(
+  "Authorization Link Expired",
+  "This authorization link is invalid or has expired. Please return to InferOS and try again.",
+  true,
+);
 
-const NOT_CONFIGURED_HTML = `<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><title>Configuration Required</title></head>
-<body style="font-family: system-ui, sans-serif; text-align: center; padding: 3rem;">
-<h1 style="color:#d97706;">Cloudflare Gatekeeper Not Configured</h1>
-<p>Please see the README.md for instructions on configuring an OAuth client ID and secret.</p>
-</body></html>`;
+const NOT_CONFIGURED_HTML = errorPageHtml(
+  "Cloudflare Gatekeeper Not Configured",
+  "Please see the README.md for instructions on configuring an OAuth client ID and secret.",
+);
 
 /** Main HTTP entrypoint — used only to initiate and complete the OAuth flow. */
 export default {

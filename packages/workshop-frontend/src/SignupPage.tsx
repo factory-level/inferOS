@@ -2,7 +2,6 @@ import { useState, FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { RpcStub } from "capnweb";
 import { PublicApi } from "@gadgets/workshop-shared/api";
-import { Hexagon } from "@phosphor-icons/react";
 import { Input, Button, Banner, Loader } from "@cloudflare/kumo";
 import { hashPassword } from "./passwordHash";
 import { useServerConfig, useServerConfigError, useSiteName } from "./ServerConfigContext";
@@ -107,30 +106,26 @@ export default function SignupPage({ rpcStub }: SignupPageProps) {
   const passwordAuthEnabled = serverConfig.passwordAuthEnabled && signupsEnabled;
 
   return (
-    <div className="flex h-full min-h-0 flex-col items-center justify-start overflow-y-auto bg-kumo-base px-4 py-8">
+    <main className="flex h-full min-h-0 flex-col items-center justify-start overflow-y-auto bg-kumo-base px-4 py-8">
 
-      <div className="themed-floating-shadow-lg my-auto w-full max-w-sm rounded-2xl bg-kumo-elevated px-6 pb-8 pt-10 sm:px-8">
-        {/* Logo */}
-        <div className="flex flex-col items-center mb-8">
-          <SiteLogo size={40} className="mb-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-kumo-info-tint mb-3">
-              <Hexagon size={20} className="text-kumo-brand" weight="bold" />
-            </div>
-          </SiteLogo>
-          <h1 className="text-[18px] leading-[26px] font-semibold text-kumo-default">
-            {siteName}
-          </h1>
-          <p className="text-sm text-kumo-subtle mt-1">Create your account</p>
-        </div>
+      <div className="my-auto w-full max-w-md px-2 sm:px-6">
+        <header className="mb-7">
+          <div className="flex items-center gap-3">
+            <SiteLogo size={32} />
+            <h1 className="min-w-0 text-xl font-semibold text-kumo-default [overflow-wrap:anywhere]">{siteName}</h1>
+          </div>
+          <img src="/inferlab-lines.svg" alt="" className="my-6 h-12 w-full" />
+          <p className="text-2xl font-semibold tracking-tight text-kumo-default">{signupsEnabled ? "Create your account" : "Account registration"}</p>
+          <p className="mt-2 text-sm text-kumo-subtle">Work with apps and agents in your workspace.</p>
+        </header>
 
         {!signupsEnabled && (
           <Banner
             variant="default"
             title="Signups are closed"
             className="mb-4"
-          >
-            New account registration is currently disabled on this deployment.
-          </Banner>
+            description="New account registration is currently disabled on this deployment."
+          />
         )}
 
         {passwordAuthEnabled && (
@@ -138,7 +133,7 @@ export default function SignupPage({ rpcStub }: SignupPageProps) {
             {/* Form */}
             <form onSubmit={handleSubmit} className="space-y-4">
               <Input
-                className="w-full"
+                className="w-full h-11"
                 label="Username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -150,26 +145,24 @@ export default function SignupPage({ rpcStub }: SignupPageProps) {
               />
 
               <Input
-                className="w-full"
+                className="w-full h-11"
                 type="password"
                 label="Password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="new-password"
                 disabled={loading}
-                placeholder="••••••••"
                 error={passwordError}
               />
 
               <Input
-                className="w-full"
+                className="w-full h-11"
                 type="password"
                 label="Confirm Password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 autoComplete="new-password"
                 disabled={loading}
-                placeholder="••••••••"
                 error={confirmError}
               />
 
@@ -180,7 +173,8 @@ export default function SignupPage({ rpcStub }: SignupPageProps) {
                 variant="primary"
                 disabled={!canSubmit}
                 loading={loading}
-                className="w-full justify-center"
+                className="w-full min-h-11 justify-center"
+                size="lg"
               >
                 Create account
               </Button>
@@ -202,15 +196,13 @@ export default function SignupPage({ rpcStub }: SignupPageProps) {
           </div>
         )}
 
-        {passwordAuthEnabled && (
-          <p className="text-center text-sm text-kumo-subtle mt-6">
-            Already have an account?{" "}
-            <Link to="/" className="text-kumo-brand hover:underline font-medium">
-              Sign in
-            </Link>
-          </p>
-        )}
+        <p className="text-center text-sm text-kumo-subtle mt-6">
+          {passwordAuthEnabled && "Already have an account? "}
+          <Link to="/" className="text-kumo-brand hover:underline font-medium">
+            {passwordAuthEnabled ? "Sign in" : "Back to sign in"}
+          </Link>
+        </p>
       </div>
-    </div>
+    </main>
   );
 }

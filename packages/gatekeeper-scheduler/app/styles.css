@@ -1,46 +1,8 @@
 @source "../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
 @import "@cloudflare/kumo/styles";
 @import "tailwindcss";
-
-@theme {
-  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
-    sans-serif;
-  --color-kumo-base: #f6f5fb;
-  --color-kumo-elevated: #ffffff;
-  --color-kumo-tint: #eceaf6;
-  --color-kumo-control: #eceaf6;
-  --color-kumo-fill: #eceaf6;
-  --color-kumo-brand: #1d4ed8;
-  --color-kumo-brand-hover: #1c4f92;
-  --color-kumo-line: #e0dded;
-  --color-kumo-ring: #1d4ed8;
-  --color-kumo-danger: #c0384f;
-  --color-kumo-danger-tint: #fbdde2;
-  --text-color-kumo-default: #141223;
-  --text-color-kumo-subtle: #5c5875;
-  --text-color-kumo-inactive: #b6b2cc;
-  --text-color-kumo-link: #1d4ed8;
-  --text-color-kumo-danger: #c0384f;
-}
-
-[data-mode="dark"] {
-  --color-kumo-base: #030208;
-  --color-kumo-elevated: #0a0912;
-  --color-kumo-tint: #1b1930;
-  --color-kumo-control: #1b1930;
-  --color-kumo-fill: #1b1930;
-  --color-kumo-brand: #60a5fa;
-  --color-kumo-brand-hover: #93c5fd;
-  --color-kumo-line: #93c5fd1f;
-  --color-kumo-ring: #60a5fa;
-  --color-kumo-danger: #f7768e;
-  --color-kumo-danger-tint: #4a2028;
-  --text-color-kumo-default: #eceaf6;
-  --text-color-kumo-subtle: #9b98b5;
-  --text-color-kumo-inactive: #55526e;
-  --text-color-kumo-link: #93c5fd;
-  --text-color-kumo-danger: #f7768e;
-}
+@import "../../ui/src/theme.css";
+@source "../../ui/src/**/*.tsx";
 
 html,
 body,

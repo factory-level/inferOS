@@ -1,0 +1,294 @@
+/* InferLab Astryx values mapped to Kumo. Imported only by the three first-party
+   app documents, including their portals. Keep sandbox content independent. */
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src:
+    url("./fonts/geist-latin-wght-normal.woff2") format("woff2-variations"),
+    url("./fonts/geist-latin-wght-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src:
+    url("./fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations"),
+    url("./fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304,
+    U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@theme static {
+  /* ===== FONTS ===== */
+  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
+    sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Monaco, Consolas, monospace;
+
+  /* ===== TEXT SIZES (restore Tailwind defaults, overriding Kumo's 12/13/14/16px) ===== */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.75rem;
+
+  /* ===== KUMO SEMANTIC COLOR OVERRIDES (light) ===== */
+
+  /* Background tokens */
+  --color-kumo-base: #f6f5fb;
+  --color-kumo-elevated: #ffffff;
+  --color-kumo-tint: #eceaf6;
+  --color-kumo-overlay: #ffffff;
+  --color-kumo-recessed: #eceaf6;
+  --color-kumo-control: #eceaf6;
+  --color-kumo-contrast: var(--color-kumo-brand);
+  --color-kumo-strong: var(--color-kumo-brand-hover);
+  --color-kumo-card: #ffffff;
+  --color-kumo-fill: #eceaf6;
+  --color-kumo-fill-hover: #e0dded;
+  --color-kumo-interact: #a7a2c0;
+
+  /* Brand — blue strand, intent only */
+  --color-kumo-brand: #2563eb;
+  --color-kumo-brand-hover: #1c4f92;
+
+  /* Border / line tokens */
+  --color-kumo-line: #e0dded;
+  --color-kumo-ring: #2563eb;
+  /* Kumo draws its own focus rings with kumo-focus; keep them on the accent like ours. */
+  --color-kumo-focus: var(--color-kumo-ring);
+
+  /* Chat surface tokens */
+  --color-kumo-bubble-user: #eceaf6;
+
+  /* Status — tinted, never solid */
+  --color-kumo-info: #1d4ed8;
+  --color-kumo-info-tint: #dbe9fd;
+  --color-kumo-warning: #8a6321;
+  --color-kumo-warning-tint: #f7e8cd;
+  --color-kumo-danger: #c0384f;
+  --color-kumo-danger-tint: #fbdde2;
+  --color-kumo-success: #3f7d20;
+  --color-kumo-success-tint: #dff0cd;
+
+  /* Tooltip */
+  --color-kumo-tip-shadow: #14122314;
+  --color-kumo-arrow-edge: var(--color-kumo-line);
+  --color-kumo-arrow-stroke: transparent;
+
+  /* Text color tokens */
+  --text-color-kumo-default: #141223;
+  --text-color-kumo-default-hover: #0f0e1a;
+  --text-color-kumo-inverse: #ffffff;
+  --text-color-kumo-strong: #141223;
+  --text-color-kumo-placeholder: var(--text-color-kumo-subtle);
+  --text-color-kumo-subtle: #5c5875;
+  --text-color-kumo-inactive: #b6b2cc;
+  --text-color-kumo-brand: #1d4ed8;
+  --text-color-kumo-link: #1d4ed8;
+  --text-color-kumo-success: #3f7d20;
+  --text-color-kumo-danger: #c0384f;
+  --text-color-kumo-warning: #8a6321;
+
+  /* ===== LEGACY BRAND TOKENS (aliases; prefer the Kumo names in new code) ===== */
+  --color-accent-100: #2563eb;
+  --color-accent-200: #1d4ed8;
+  --color-background-100: #f6f5fb;
+  --color-background-200: #ffffff;
+  --color-background-300: #eceaf6;
+  --color-foreground-100: #141223;
+  --color-foreground-200: #141223;
+  --color-foreground-300: #5c5875;
+  --color-border-100: #e0dded;
+  --color-border-100-50: #e0dded80;
+  --color-selection-bg: #dbe9fd;
+  --color-selection-text: #1d4ed8;
+  --color-shadow-accent-light: #93c5fd;
+  --color-shadow-accent-dark: #1c4f92;
+
+  /* Category colors */
+  --color-compute-100: #1c4f92;
+  --color-compute-200: #dbe9fd;
+  --color-storage-100: #0e6d80;
+  --color-storage-200: #cdf1f7;
+  --color-ai-100: #3f7d20;
+  --color-ai-200: #dff0cd;
+  --color-media-100: #5b3bc4;
+  --color-media-200: #e7e0fd;
+
+  /* Status colors */
+  --color-status-live: #3f7d20;
+  --color-status-draft: #8a6321;
+  --color-status-building: #1c4f92;
+
+  /* Spacing / layout */
+  --spacing: 0.25rem;
+  --container-md: 28rem;
+  --container-lg: 32rem;
+  --container-2xl: 42rem;
+  --container-3xl: 48rem;
+  --container-4xl: 56rem;
+
+  /* Radius */
+  --radius-sm: 0.25rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
+
+  /* Transitions.
+     Default CSS curves are too weak to feel intentional; keep them for legacy callers but add
+     stronger custom variants (per Emil Kowalski's guidance) for UI motion:
+       --ease-out-strong    entrances / responsive feedback (starts fast)
+       --ease-in-out-strong on-screen movement / morphing
+       --ease-drawer        iOS-like drawer/sheet curve */
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --default-transition-duration: 0.15s;
+  --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Astryx Stone elevation */
+  --shadow-sm: 0 2px 4px #25252a0d, 0 4px 8px #25252a1a;
+  --shadow-md: 0 2px 4px #25252a0d, 0 4px 12px #25252a1a;
+  --shadow-lg: 0 4px 6px #25252a1a, 0 12px 24px #25252a26;
+  --shadow-stack: var(--shadow-md);
+}
+
+[data-mode="dark"] {
+  /* The Infermind tile is the ground; surfaces climb from it. */
+  --color-kumo-base: #030208;
+  --color-kumo-elevated: #0c0b16;
+  --color-kumo-card: #161427;
+  --color-kumo-tint: #24213f;
+  --color-kumo-overlay: #1c1a30;
+  --color-kumo-recessed: #030208;
+  --color-kumo-control: #24213f;
+  /* Kumo's primary button is "contrast": the accent in dark, with tile-coloured text. */
+  --color-kumo-contrast: var(--color-kumo-brand);
+  --color-kumo-strong: var(--color-kumo-brand-hover);
+  --color-kumo-fill: #24213f;
+  --color-kumo-fill-hover: #2c2946;
+  --color-kumo-interact: #4f4b70;
+  --color-kumo-line: #2c2946;
+  --color-kumo-ring: #60a5fa;
+  --color-kumo-focus: var(--color-kumo-ring);
+  --color-kumo-bubble-user: #24213f;
+
+  --color-kumo-brand: #60a5fa;
+  --color-kumo-brand-hover: #93c5fd;
+
+  --color-kumo-info: #60a5fa;
+  --color-kumo-info-tint: #16263f;
+  --color-kumo-warning: #e0af68;
+  --color-kumo-warning-tint: #453218;
+  --color-kumo-danger: #f7768e;
+  --color-kumo-danger-tint: #4a2028;
+  --color-kumo-success: #9ece6a;
+  --color-kumo-success-tint: #2b3d1c;
+
+  --color-kumo-tip-shadow: #00000066;
+  --color-kumo-arrow-edge: transparent;
+  --color-kumo-arrow-stroke: var(--color-kumo-line);
+
+  --text-color-kumo-default: #eceaf6;
+  --text-color-kumo-default-hover: #ffffff;
+  --text-color-kumo-inverse: #030208;
+  --text-color-kumo-strong: #eceaf6;
+  --text-color-kumo-placeholder: var(--text-color-kumo-subtle);
+  --text-color-kumo-subtle: #9b98b5;
+  --text-color-kumo-inactive: #55526e;
+  --text-color-kumo-brand: #93c5fd;
+  --text-color-kumo-link: #93c5fd;
+  --text-color-kumo-success: #9ece6a;
+  --text-color-kumo-danger: #f7768e;
+  --text-color-kumo-warning: #e0af68;
+
+  --color-accent-100: #60a5fa;
+  --color-accent-200: #93c5fd;
+  --color-background-100: #030208;
+  --color-background-200: #0c0b16;
+  --color-background-300: #24213f;
+  --color-foreground-100: #eceaf6;
+  --color-foreground-200: #eceaf6;
+  --color-foreground-300: #9b98b5;
+  --color-border-100: #2c2946;
+  --color-border-100-50: #93c5fd10;
+  --color-selection-bg: #16263f;
+  --color-selection-text: #93c5fd;
+  --color-shadow-accent-light: #60a5fa55;
+  --color-shadow-accent-dark: #00000080;
+
+  --color-compute-100: #60a5fa;
+  --color-compute-200: #16263f;
+  --color-storage-100: #22d3ee;
+  --color-storage-200: #0c3640;
+  --color-ai-100: #9ece6a;
+  --color-ai-200: #1e2f14;
+  --color-media-100: #a78bfa;
+  --color-media-200: #241d47;
+
+  --color-status-live: #9ece6a;
+  --color-status-draft: #e0af68;
+  --color-status-building: #60a5fa;
+
+  --shadow-sm: 0 2px 4px #00000033, 0 4px 8px #00000040;
+  --shadow-md: 0 2px 4px #00000033, 0 4px 12px #00000050;
+  --shadow-lg: 0 4px 6px #00000033, 0 12px 24px #00000066;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    accent-color: var(--color-kumo-brand);
+  }
+
+  :root[data-mode="dark"] {
+    color-scheme: dark;
+  }
+
+  body {
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-kumo-interact) transparent;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-kumo-ring);
+    outline-offset: 2px;
+  }
+
+  :disabled {
+    cursor: not-allowed;
+  }
+
+  :where([role="alert"], [role="status"], [role="dialog"] p) {
+    overflow-wrap: anywhere;
+  }
+
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+
+  ::selection {
+    background-color: var(--color-selection-bg);
+    color: var(--color-selection-text);
+  }
+}

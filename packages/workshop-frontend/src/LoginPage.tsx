@@ -2,7 +2,6 @@ import { useState, FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
 import { RpcStub } from 'capnweb'
 import { PublicApi } from '@gadgets/workshop-shared/api'
-import { Hexagon } from '@phosphor-icons/react'
 import { Input, Button, Banner, Loader } from '@cloudflare/kumo'
 import { hashPassword } from './passwordHash'
 import { useServerConfig, useServerConfigError, useSiteName } from './ServerConfigContext'
@@ -90,70 +89,59 @@ export default function LoginPage({ rpcStub, onLoginSuccess, signOutWarning, onD
   const passwordAuthEnabled = serverConfig.passwordAuthEnabled
 
   return (
-    <div className="flex h-full min-h-0 flex-col items-center justify-start overflow-y-auto bg-kumo-base px-4 py-8">
+    <main className="flex h-full min-h-0 flex-col items-center justify-start overflow-y-auto bg-kumo-base px-4 py-8">
 
-      <div className="themed-floating-shadow-lg my-auto w-full max-w-sm rounded-2xl bg-kumo-elevated px-6 pb-8 pt-10 sm:px-8">
-        {/* Logo */}
-        <div className="flex flex-col items-center mb-8">
-          <SiteLogo size={40} className="mb-3">
-            <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-kumo-info-tint mb-3">
-              <Hexagon size={20} className="text-kumo-brand" weight="bold" />
-            </div>
-          </SiteLogo>
-          <h1 className="text-[18px] leading-[26px] font-semibold text-kumo-default">{siteName}</h1>
-          <p className="text-sm text-kumo-subtle mt-1">Sign in to your account</p>
-        </div>
+      <div className="my-auto w-full max-w-md px-2 sm:px-6">
+        <header className="mb-7">
+          <div className="flex items-center gap-3">
+            <SiteLogo size={32} />
+            <h1 className="min-w-0 text-xl font-semibold text-kumo-default [overflow-wrap:anywhere]">{siteName}</h1>
+          </div>
+          <img src="/inferlab-lines.svg" alt="" className="my-6 h-12 w-full" />
+          <p className="text-2xl font-semibold tracking-tight text-kumo-default">{passwordAuthEnabled || authVendors.length ? 'Sign in to your account' : 'Account access'}</p>
+          <p className="mt-2 text-sm text-kumo-subtle">Work with apps and agents in your workspace.</p>
+        </header>
 
         {signOutWarning && <SignOutWarning kind={signOutWarning} onDismiss={() => onDismissSignOutWarning?.()} />}
 
         {passwordAuthEnabled && (
-          <>
-            {/* Username / password form */}
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <Input
-                className="w-full"
-                label="Username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoFocus
-                autoComplete="username"
-                disabled={loading}
-                placeholder="your-username"
-              />
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <Input
+              className="w-full h-11"
+              label="Username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              autoFocus
+              autoComplete="username"
+              disabled={loading}
+              placeholder="your-username"
+            />
 
-              <Input
-                className="w-full"
-                type="password"
-                label="Password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                disabled={loading}
-                placeholder="••••••••"
-              />
+            <Input
+              className="w-full h-11"
+              type="password"
+              label="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              disabled={loading}
+            />
 
-              {error && (
-                <Banner variant="error" title={error} />
-              )}
+            {error && (
+              <Banner variant="error" title={error} />
+            )}
 
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={!username || !password}
-                loading={loading}
-                className="w-full justify-center"
-              >
-                Sign in
-              </Button>
-            </form>
-
-            <p className="text-center text-sm text-kumo-subtle mt-6">
-              Don't have an account?{' '}
-              <Link to="/signup" className="text-kumo-brand hover:underline font-medium">
-                Create one
-              </Link>
-            </p>
-          </>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!username || !password}
+              loading={loading}
+              className="w-full min-h-11 justify-center"
+              size="lg"
+            >
+              Sign in
+            </Button>
+          </form>
         )}
 
         {/* Gatekeeper sign-in options, shown whenever any auth vendor is configured. */}
@@ -172,7 +160,21 @@ export default function LoginPage({ rpcStub, onLoginSuccess, signOutWarning, onD
             <OAuthButtons rpcStub={rpcStub} vendors={authVendors} onSuccess={onLoginSuccess} />
           </div>
         )}
+
+        {passwordAuthEnabled && serverConfig.signupsEnabled && (
+          <p className="text-center text-sm text-kumo-subtle mt-6">
+            Don’t have an account?{' '}
+            <Link to="/signup" className="text-kumo-brand hover:underline font-medium">
+              Create one
+            </Link>
+          </p>
+        )}
+
+        {!passwordAuthEnabled && authVendors.length === 0 && (
+          <Banner variant="default" title="Sign-in is unavailable"
+            description="Ask your administrator to enable a sign-in method for this site." />
+        )}
       </div>
-    </div>
+    </main>
   )
 }

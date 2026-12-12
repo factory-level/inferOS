@@ -16,7 +16,7 @@ import {
   type SupportedResource,
   type VendorDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
-import { connectHandoffPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
+import { connectHandoffPageHtml, errorPageHtml, htmlResponse, PAGE_META, PAGE_STYLE } from "@gadgets/gatekeeper-kit/connect-pages";
 import { commitStagedCredentials, stageCredentials } from "@gadgets/gatekeeper-kit/credential-stage";
 import INSTANCE_CONFIGURATOR_HTML from "./generated/instance-configurator-ui.txt";
 import AREA_CONFIGURATOR_HTML from "./generated/area-configurator-ui.txt";
@@ -193,27 +193,28 @@ const CONNECT_FORM_HTML = (params: { actionUrl: string; error?: string }) => `<!
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Connect Home Assistant</title>
+${PAGE_META}
+<title>Connect Home Assistant - InferOS</title>
 <style>
-  body { font-family: system-ui, -apple-system, sans-serif; background: #f5f5f5; margin: 0; min-height: 100vh; display: flex; justify-content: center; align-items: center; }
-  .card { background: white; padding: 2rem; max-width: 540px; width: 100%; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
-  h1 { margin-top: 0; font-size: 1.4rem; color: #03a9f4; }
-  label { display: block; font-weight: 600; margin-top: 1rem; margin-bottom: 0.25rem; color: #333; }
-  input { width: 100%; box-sizing: border-box; padding: 0.5rem; font-size: 1rem; border: 1px solid #ccc; border-radius: 4px; font-family: ui-monospace, monospace; }
-  details { margin-top: 1rem; font-size: 0.9rem; color: #555; }
-  summary { cursor: pointer; color: #03a9f4; }
-  details ol { padding-left: 1.25rem; }
-  button { margin-top: 1.5rem; padding: 0.6rem 1.5rem; background: #03a9f4; color: white; border: none; border-radius: 4px; font-size: 1rem; cursor: pointer; }
-  button:hover { background: #0288d1; }
-  .error { background: #ffebee; color: #c62828; padding: 0.75rem 1rem; border-radius: 4px; margin: 1rem 0; }
-  .hint { font-size: 0.85rem; color: #666; margin-top: 0.25rem; }
+  ${PAGE_STYLE}
+  label { display: block; font-weight: 600; margin: 16px 0 4px; }
+  input { width: 100%; padding: 8px 12px; color: inherit; background: var(--control);
+          border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+  input:focus { border-color: var(--brand); }
+  @media (pointer: coarse) { input { font-size: 16px; } }
+  details { margin-top: 16px; color: var(--subtle); }
+  summary { cursor: pointer; color: var(--brand); }
+  details ol { padding-left: 20px; }
+  button { margin-top: 24px; width: 100%; }
+  .error { color: var(--danger); margin: 16px 0; }
+  .hint { font-size: 13px; color: var(--subtle); margin-top: 4px; }
 </style>
 </head>
 <body>
-  <div class="card">
+  <main>
     <h1>Connect Home Assistant</h1>
-    <p>Provide the URL of your Home Assistant instance and a long-lived access token. Cloudflare OS will use these to read entity states and control devices.</p>
-    ${params.error ? `<div class="error">${escapeHtml(params.error)}</div>` : ""}
+    <p>Provide the URL of your Home Assistant instance and a long-lived access token. InferOS will use these to read entity states and control devices.</p>
+    ${params.error ? `<div class="error" role="alert">${escapeHtml(params.error)}</div>` : ""}
     <form method="POST" action="${escapeAttr(params.actionUrl)}">
       <label for="baseUrl">Home Assistant URL</label>
       <input id="baseUrl" name="baseUrl" type="url" required placeholder="https://homeassistant.local:8123" autofocus>
@@ -230,24 +231,20 @@ const CONNECT_FORM_HTML = (params: { actionUrl: string; error?: string }) => `<!
           <li>Click your username in the bottom-left corner.</li>
           <li>Select the <b>Security</b> tab.</li>
           <li>Scroll to the bottom and click <b>Create Token</b> under "Long-lived access tokens".</li>
-          <li>Give it a name like "Cloudflare OS", then copy the token and paste it above.</li>
+          <li>Give it a name like "InferOS", then copy the token and paste it above.</li>
         </ol>
       </details>
 
       <button type="submit">Connect</button>
     </form>
-  </div>
+  </main>
 </body>
 </html>`;
 
-const INVALID_LINK_HTML = `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="UTF-8"><title>Link Expired</title></head>
-<body style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center;">
-  <h2 style="color: #d97706;">Authorization Link Expired</h2>
-  <p>This connection link is invalid or has expired. Please return to Cloudflare OS and start over.</p>
-</body>
-</html>`;
+const INVALID_LINK_HTML = errorPageHtml(
+  "Authorization Link Expired",
+  "This connection link is invalid or has expired. Please return to InferOS and start over.",
+);
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));

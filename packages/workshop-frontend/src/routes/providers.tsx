@@ -89,7 +89,7 @@ function ModelRow({
             </span>
           )}
         </div>
-        <span className="mt-0.5 block truncate font-mono text-[12px] leading-4 text-kumo-inactive">
+        <span className="mt-0.5 block truncate font-mono text-[12px] leading-4 text-kumo-subtle">
           {model.id}
         </span>
       </div>
@@ -139,7 +139,7 @@ function ModelRow({
 
 function Notice({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex items-start gap-3 rounded-xl bg-kumo-elevated px-4 py-3 text-[14px] leading-5 text-kumo-subtle">
+    <div className="flex items-start gap-3 rounded-xl border border-kumo-line bg-kumo-card px-4 py-3 text-[14px] leading-5 text-kumo-subtle">
       {children}
     </div>
   )
@@ -270,14 +270,14 @@ function ProvidersPage() {
       {!loading && !loadError && models.length > 0 && (
         <div className="mb-3 px-3">
           <div className="relative">
-            <MagnifyingGlass size={16} aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-inactive" />
+            <MagnifyingGlass size={16} aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-kumo-subtle" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search providers…"
               aria-label="Search providers"
-              className="h-9 w-full rounded-md border-0 bg-kumo-control pl-9 pr-4 text-[14px] text-kumo-default placeholder:text-kumo-inactive transition-shadow duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
+              className="h-9 w-full rounded-md border-0 bg-kumo-control pl-9 pr-4 text-[14px] text-kumo-default placeholder:text-kumo-subtle transition-shadow duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-kumo-ring"
             />
           </div>
         </div>
@@ -317,7 +317,7 @@ function ProvidersPage() {
         {loading ? (
           <div className="flex flex-col gap-0.5 px-3">
             {[1, 2, 3].map((i) => (
-              <div key={i} className="h-[56px] animate-pulse rounded-xl bg-kumo-elevated" />
+              <div key={i} className="h-[56px] motion-safe:animate-pulse rounded-xl bg-kumo-line" />
             ))}
           </div>
         ) : loadError ? (
@@ -344,7 +344,7 @@ function ProvidersPage() {
             </button>
           </div>
         ) : filtered.length === 0 ? (
-          <div className="py-12 text-center text-sm text-kumo-inactive">No providers found</div>
+          <div className="py-12 text-center text-sm text-kumo-subtle">No providers found</div>
         ) : (
           filtered.map((model) => (
             <div

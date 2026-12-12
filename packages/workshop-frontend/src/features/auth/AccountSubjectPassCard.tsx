@@ -47,7 +47,7 @@ export const AccountSubjectPassCard = ({ admin }: Props) => {
   }
 
   return (
-    <section aria-labelledby="account-subject-pass-title" className="rounded-xl bg-kumo-elevated p-6">
+    <section aria-labelledby="account-subject-pass-title" className="rounded-xl border border-kumo-line bg-kumo-card p-6">
       <h2 id="account-subject-pass-title" className="mb-1 text-[16px] leading-6 font-semibold text-kumo-default">
         Keep accounts across email changes
       </h2>

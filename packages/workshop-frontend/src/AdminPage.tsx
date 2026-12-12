@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, type ChangeEvent } from 'react'
 import { RpcStub } from 'capnweb'
 import { Switch, Textarea, Input, Button, Tabs, useKumoToastManager } from '@cloudflare/kumo'
-import { Hexagon, MagnifyingGlass, ShieldWarning, UserPlus } from '@phosphor-icons/react'
+import { MagnifyingGlass, ShieldWarning, UserPlus } from '@phosphor-icons/react'
 import { useAuthenticatedApi } from './AuthContext'
 import { AdminApi, AdminFormat, AdminResourceVendor, AmbientGatekeeperMode, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_ANNOUNCEMENT_LENGTH, MAX_SITE_NAME_LENGTH, DEFAULT_SITE_NAME, BannerColor, BANNER_COLORS, DEFAULT_BANNER_COLOR } from '@gadgets/workshop-shared/api'
 import { applyAccentColor, DEFAULT_ACCENT_COLOR } from './theme'
@@ -22,8 +22,7 @@ const ACCENT_PRESETS: { label: string; value: string }[] = [
   { label: 'Teal', value: '#0d9488' },
 ]
 
-// Settings cards separate from the page by tone alone (no border), per the InferOS surface ladder.
-const CARD = 'rounded-xl bg-kumo-elevated p-6'
+const CARD = 'rounded-xl border border-kumo-line bg-kumo-card p-4 sm:p-6'
 const CARD_TITLE = 'mb-1 text-[16px] leading-6 font-semibold text-kumo-default'
 const CARD_DESCRIPTION = 'mb-5 text-[14px] leading-5 text-kumo-subtle'
 // Filled pill used for the accent and banner-type pickers; the chosen one takes the accent tint.
@@ -556,9 +555,7 @@ export default function AdminPage() {
 
           <div className="flex flex-wrap items-center gap-4">
             <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-kumo-base p-2">
-              <SiteLogo size={40} srcOverride={siteLogoUrl}>
-                <Hexagon size={32} weight="bold" className="text-kumo-brand" />
-              </SiteLogo>
+              <SiteLogo size={40} srcOverride={siteLogoUrl} />
             </div>
             <input
               ref={siteLogoInputRef}
