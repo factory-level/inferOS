@@ -97,3 +97,20 @@ it('offers the owner a move whenever there is somewhere to go, and unlinking eve
   expect(offersSpaceMove(true, [], null)).toBe(false)
   expect(offersSpaceMove(false, context.spaces, DRONE)).toBe(false)
 })
+
+// FAC-487: shell search trusts `navigation.work`. A Work result opens on the Space's own Work
+// host, so each Space's link is that Space's Work origin, deployed and local.
+it("links Work to the origin each Space's Work opens on, when InferOps names it", () => {
+  const deployed = company({ work: 'https://work.acme.test', workBySpace: undefined, workOriginBySpace: {
+    [ELECTRICAL]: `https://${ELECTRICAL}.work.dev.inferlab.io`, [DRONE]: `https://${DRONE}.work.dev.inferlab.io` } })
+  expect(navigationFor(deployed, DRONE).work).toBe(`https://${DRONE}.work.dev.inferlab.io/?space=${DRONE}`)
+  expect(navigationFor(deployed, ELECTRICAL).work).toBe(`https://${ELECTRICAL}.work.dev.inferlab.io/?space=${ELECTRICAL}`)
+  const local = company({ workOriginBySpace: { [DRONE]: `http://${DRONE}.work.localhost:32731` } })
+  expect(navigationFor(local, DRONE).work).toBe(`http://${DRONE}.work.localhost:32731/?space=${DRONE}`)
+  // A Space it names no origin for keeps its mapped instance; an unsafe origin is never used.
+  expect(navigationFor(local, ELECTRICAL).work).toBe(`http://localhost:32730/?space=${ELECTRICAL}`)
+  const unsafe = company({ workBySpace: {}, workOriginBySpace: { [DRONE]: 'http://work.example.test' } })
+  expect(navigationFor(unsafe, DRONE).work).toBeUndefined()
+  expect(navigationFor(company({ workOriginBySpace: { [DRONE]: 'http://x.localhost.example.test' } }), DRONE).work)
+    .toBe(`http://localhost:32731/?space=${DRONE}`)
+})
