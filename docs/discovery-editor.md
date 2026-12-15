@@ -13,6 +13,11 @@ The original kept InferLab person sign-in supplies authority. The native anchor 
 5. Compare metadata against requested and indexed snapshots. Source changes require review and an explicit save. **Save & index** / **Update index** saves if needed and submits only the returned exact revision, digest and generation. A queued request is not readiness. The editor shows separate keyword and semantic states; **Test search** is keyword-only and never indexes.
 6. **Load current state** preserves local edits and displays the current server version. Explicitly reload server fields or keep the reviewed local fields on the new base revision, then save. A conflict never silently replaces another author's work.
 7. **Retry requested revision N** retries that exact immutable request while keeping any newer private draft. **Remove from search** advances withdrawal state and keeps the native app/template intact.
+8. **Show activity** on a saved entry reads its audit trail from InferOps' `discovery.history`, newest first, 20 events a page: the action (saved, save rejected, requested indexing, indexed, indexing failed, invalidated, removed), whether a person, service account or InferOps acted, the principal ID (InferOps returns no display name), the time, the revision and the sanitized failure reason. The bridge reads the entry's management projection first, so only a current editor sees the trail, and it drops the recorded definitions and bindings.
+
+Validation: the editor shows its own field checks as written ("Enter a purpose of at most 2,000 characters."). When InferOps refuses the fields (HTTP 400 or 422), the editor says so and keeps the edits; the owner's response text is never relayed.
+
+Pending apps: an agent's app that is not accepted yet is not a native source. Desktop hides **Manage discovery** for it and the mobile menu disables it.
 
 Creation, import, code edits, native publication, rename, route edits, UI open, target/procedure preview and draft saves do not enroll or index anything. The only native editor submission path is the explicit action above; the former synchronous keyword-application call is removed. Actual delivery remains the owning Ops worker's responsibility.
 
@@ -23,6 +28,10 @@ Creation, import, code edits, native publication, rename, route edits, UI open, 
 Native `choices` is a narrowly scoped, pure owner-local read, admitted through the existing original-session bridge and current anchor edit proof. It lists only current eligible owner publications/uploads, sorted by stable native ID, at most 20 visible choices per page, with a last-visible-ID cursor used opaquely by the UI and no total count. Saved third-party templates, retired/deleted/pending-deletion records and dirty/unpublished sources are excluded. Source-backed publications use pure current-schema Overseer verification and final owner epoch/version/publication rechecks. After supplemental choice reads, the bridge obtains fresh original-session destination/source edit admission, then repeats the anchor session/Space and owner-local checks before returning any choices; no migration or publication recovery is started. Every later bind/preview/save reauthorizes. The only authority response extension is optional nullable `owner_label`, clipped from the already-read owner profile.
 
 Private UI state is keyed by API, confirmed principal, anchor, editor mode and explicit entry/target selection. Request generations prevent late success/error/finally and stale save-to-submit chaining. A changed Space/environment/branch response clears private state before a new selection; synchronous pending guards prevent duplicate clicks. Test search preserves unsaved metadata within the same editor scope.
+
+## Who can use it
+
+`workshop-backend/__tests__/discovery-editor-matrix.test.ts` checks every app origin (scratch, Blueprint template instance, imported upload, agent-created, agent-pending) against every native role (owner, a build collaborator who never opened the workspace, use, revoked). Manage discovery admits the owner and build collaborators of accepted apps; Search this Space also admits use grants; the owner inventory InferOps verifies selections with agrees; and no check writes native storage or adds the collaborator to the workspace. Revoking the grant refuses the collaborator at once.
 
 ## Boundaries
 
