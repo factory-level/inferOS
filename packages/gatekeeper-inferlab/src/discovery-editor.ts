@@ -58,18 +58,28 @@ export const discoveryEditorRequest = async (
     check();
     const url = new URL(path, originOf(origin));
     if (!shared) url.searchParams.set("owner", owner);
-    const response = await inferLabFetch(origin)(url.href, {
-      method,
-      redirect: "manual",
-      signal,
-      headers: {
-        authorization: `Bearer ${token}`,
-        "x-space-id": spaceId,
-        "content-type": "application/json",
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    const send = () =>
+      inferLabFetch(origin)(url.href, {
+        method,
+        redirect: "manual",
+        signal,
+        headers: {
+          authorization: `Bearer ${token}`,
+          "x-space-id": spaceId,
+          "content-type": "application/json",
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    let response = await send();
     check();
+    // A read is answered 409 when the entry changed while it was read, as when a queued delivery
+    // applies just after Save & index. Reading again is safe; a write's 409 is its
+    // compare-and-swap refusal, so it is reported and never sent again.
+    for (let reread = 0; response.status === 409 && method === "GET" && reread < 2; reread++) {
+      await response.body?.cancel();
+      response = await send();
+      check();
+    }
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error(

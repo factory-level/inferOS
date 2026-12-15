@@ -154,6 +154,55 @@ it("forwards all draft fields and queues only an explicit exact revision without
     false,
   );
 });
+it("rereads after a read meets a concurrent delivery, but never retries a write's conflict", async () => {
+  const fetch = setup();
+  const answer = fetch.getMockImplementation()!;
+  // Delivery applies while the reply after Save & index is read: the owner's consistency check
+  // answers that read 409 once. The bridge reads again; the index itself succeeded.
+  let raced = false;
+  fetch.mockImplementation(async (url, init) => {
+    if (!raced && init?.method === "GET" && new URL(String(url)).pathname.endsWith("/management")) {
+      raced = true;
+      return new Response(null, { status: 409 });
+    }
+    return answer(url, init);
+  });
+  const reply = await request({
+    kind: "index",
+    selection: { entryId: id },
+    revision: 2,
+    digest: entry.digest,
+    generation: 3,
+  });
+  expect(raced).toBe(true);
+  expect(reply.entry?.id).toBe(id);
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes("/submissions"))).toHaveLength(1);
+  // A read that keeps conflicting still fails, after a bounded number of tries.
+  fetch.mockImplementation(async (url, init) =>
+    init?.method === "GET" && new URL(String(url)).pathname.endsWith("/management")
+      ? new Response(null, { status: 409 })
+      : answer(url, init),
+  );
+  fetch.mockClear();
+  await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
+    "DISCOVERY_CONFLICT",
+  );
+  expect(fetch.mock.calls.length).toBeLessThanOrEqual(6);
+  // A write's 409 is its compare-and-swap refusal: it is reported, never sent again.
+  fetch.mockImplementation(async (url, init) =>
+    (init?.method ?? "GET") !== "GET" ? new Response(null, { status: 409 }) : answer(url, init),
+  );
+  fetch.mockClear();
+  await expect(
+    request({
+      kind: "save",
+      selection: { entryId: id },
+      fields: { title: "T", purpose: "P", aliases: [], examples: [], procedures: [] },
+      expectedRevision: 2,
+    }),
+  ).rejects.toThrow("DISCOVERY_CONFLICT");
+  expect(fetch.mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET")).toHaveLength(1);
+});
 it("preserves exact historical retry identity instead of substituting the current draft", async () => {
   const fetch = setup();
   await request({
