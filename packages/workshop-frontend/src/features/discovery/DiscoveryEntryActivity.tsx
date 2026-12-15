@@ -66,10 +66,18 @@ export const DiscoveryEntryActivity = ({
                 {actionLabels[event.action]} · revision {event.requestedRevision ?? event.revision}
               </p>
               <p className="text-kumo-subtle">
-                {actorLabels[event.actorType]}{" "}
-                <span className="font-mono" title={event.actor}>
-                  {event.actor.slice(0, 8)}
-                </span>{" "}
+                {event.actorName ? (
+                  <span title={event.actor}>{event.actorName}</span>
+                ) : (
+                  <>
+                    {actorLabels[event.actorType]}{" "}
+                    {event.actorType !== "system" && (
+                      <span className="font-mono" title={event.actor}>
+                        {event.actor.slice(0, 8)}
+                      </span>
+                    )}
+                  </>
+                )}{" "}
                 ·{" "}
                 <time dateTime={event.at} title={new Date(event.at).toLocaleString()}>
                   {formatRelativeTime(new Date(event.at))}

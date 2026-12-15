@@ -18,7 +18,8 @@ import { DiscoveryEditor } from "./DiscoveryEditor";
 import "../../styles.css";
 
 // Only navigation and server replies are substitutes. AuthProvider, editor and Kumo are real.
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn<() => void>() }));
+const navigate = vi.hoisted(() => vi.fn<(to: unknown) => void>());
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 const output = {
   workspaceId: "a".repeat(64),
   workpieceId: 1,
@@ -71,15 +72,17 @@ const reply = (name: string): DiscoveryEditorReply => ({
   },
   results: [
     {
-      id: name,
+      rank: 1,
+      entryId: name,
+      kind: "app",
       title: `${name} private result`,
-      purpose: `${name} result purpose`,
-      revision: 1,
-      target: { kind: "app", objectKey: `${output.workspaceId}.1` },
-      workspaceId: output.workspaceId,
-      workpieceId: 1,
+      excerpt: `${name} result purpose`,
+      reasons: ["title"],
+      indexedRevision: 1,
     },
   ],
+  search: { mode: "keyword_fallback", reason: "not_configured", partial: false, entries: "keyword_only" },
+  opened: null,
 });
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -136,7 +139,7 @@ const settle = () =>
 const title = () => page.getByLabelText("Search title", { exact: true });
 const saveIndex = () => page.getByRole("button", { name: "Save & index", exact: true });
 const search = async () => {
-  await userEvent.fill(page.getByLabelText("Keyword or title"), "private");
+  await userEvent.fill(page.getByLabelText("Search for"), "private");
   await userEvent.click(page.getByRole("button", { name: "Search", exact: true }));
 };
 afterEach(() => {
@@ -161,7 +164,7 @@ it("clears old search metadata on mounted API replacement before the next identi
   who.resolve({ type: "user", id: "next", name: "Next" });
   await settle();
   await expect.poll(() => confirmed).toBe("next");
-  await expect.element(page.getByLabelText("Keyword or title")).toHaveValue("");
+  await expect.element(page.getByLabelText("Search for")).toHaveValue("");
   expect(document.body.textContent).not.toContain("old private");
 });
 
@@ -198,8 +201,8 @@ it("discards a late old search after replacement identity confirmation", async (
   pending.resolve(reply("old"));
   await settle();
   expect(document.body.textContent).not.toContain("old private");
-  await expect.element(page.getByLabelText("Keyword or title")).toHaveValue("");
-  expect(document.body.textContent).not.toContain("Open · revision");
+  await expect.element(page.getByLabelText("Search for")).toHaveValue("");
+  expect(document.body.textContent).not.toContain("old private result");
 });
 
 it("does not continue from a stale save into index on either API", async () => {
@@ -287,7 +290,7 @@ it("resets on native target and mode changes but preserves edits on same-scope r
   await expect.element(page.getByText("same private result", { exact: true })).toBeVisible();
   show(client, true, { ...output, workpieceId: 2 });
   expect(document.body.textContent).not.toContain("same private result");
-  await expect.element(page.getByLabelText("Keyword or title")).toHaveValue("");
+  await expect.element(page.getByLabelText("Search for")).toHaveValue("");
 });
 
 it("round trips all authored fields and submits only the returned saved identity, with no write on open or test search", async () => {
@@ -341,7 +344,7 @@ it("round trips all authored fields and submits only the returned saved identity
     digest: "b".repeat(64),
     generation: 3,
   });
-  await userEvent.click(page.getByRole("button", { name: "Test search", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "Search this Space", exact: true }));
   await search();
   expect(client.discoveryEditor.mock.calls.map((c) => c[2].kind)).toEqual([
     "load",
@@ -506,6 +509,7 @@ it("shows who acted on an entry, when and why indexing failed, only when asked a
     action: "saved" as const,
     actorType: "user" as const,
     actor: `${n}${n}${n}${n}aaaa-0000-4000-8000-000000000000`,
+    actorName: null as string | null,
     revision: n,
     generation: 0,
     requestedRevision: null,
@@ -521,7 +525,8 @@ it("shows who acted on an entry, when and why indexing failed, only when asked a
         nextCursor: "20",
         history: [
           event(3, { action: "failed", actorType: "system", requestedRevision: 2, failureReason: "PROVIDER_TIMEOUT" }),
-          event(2, { action: "submitted", requestedRevision: 2 }),
+          event(2, { action: "submitted", requestedRevision: 2, actorName: "Parker Publisher" }),
+          event(4, { actorType: "service_account" }),
         ],
       };
     return { ...reply("audit"), history: [event(1)] };
@@ -534,7 +539,11 @@ it("shows who acted on an entry, when and why indexing failed, only when asked a
   await expect.element(activity.getByText("Indexing failed · revision 2")).toBeVisible();
   await expect.element(activity.getByText("Reason: PROVIDER_TIMEOUT")).toBeVisible();
   await expect.element(activity.getByText("Requested indexing · revision 2")).toBeVisible();
-  await expect.element(activity.getByText("3333aaaa")).toBeVisible();
+  // People are named; a principal without a profile here keeps its short id; system work has none.
+  await expect.element(activity.getByText("Parker Publisher")).toBeVisible();
+  await expect.element(activity.getByText("4444aaaa")).toBeVisible();
+  expect(activity.element().textContent).not.toContain("3333aaaa");
+  expect(activity.element().textContent).not.toContain("2222aaaa");
   expect(client.discoveryEditor.mock.calls.find(([, , a]) => a.kind === "history")?.[2]).toEqual({
     kind: "history",
     selection: { entryId: "audit" },
@@ -568,7 +577,7 @@ it("fits a phone: no sideways scroll, every control inside the dialog and operab
     expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
     // Tall content scrolls inside the dialog instead of running off the screen.
     expect(box.height).toBeLessThanOrEqual(667);
-    for (const name of ["Edit selected entry", "Choose target", "Manage entries", "Test search",
+    for (const name of ["Edit selected entry", "Choose target", "Manage entries", "Search this Space",
       "Save draft", "Save & index", "Remove from search", "Load current state", "Show activity", "Close"]) {
       const button = page.getByRole("button", { name, exact: true }).first();
       await expect.element(button).toBeInTheDocument();
@@ -580,7 +589,7 @@ it("fits a phone: no sideways scroll, every control inside the dialog and operab
     await saveIndex().element().scrollIntoView();
     await userEvent.click(saveIndex());
     await expect.poll(() => saves.map((a) => a.kind)).toEqual(["save", "index"]);
-    await userEvent.click(page.getByRole("button", { name: "Test search", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: "Search this Space", exact: true }));
     await search();
     await expect.element(page.getByText("phone private result", { exact: true })).toBeVisible();
     expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
@@ -633,4 +642,175 @@ it("names procedures by their authorized title in the reviewed diff, and marks u
     .element(diff.getByText(/^After: Site visit checklist\nUnavailable reference 00000000/))
     .toBeVisible();
   expect(diff.element().textContent).not.toContain(`After: ${known}`);
+});
+
+it("shows shared search's rank, match mode and indexed revision against the draft, and opens by resolving again", async () => {
+  navigate.mockClear();
+  const state = reply("shared");
+  state.entry = { ...state.entry!, id: "shared", revision: 3, indexedRevision: 2 };
+  state.results = [
+    { rank: 2, entryId: "shared", kind: "app", title: "Packing list", excerpt: "Pack the van",
+      reasons: ["alias", "lexical"], indexedRevision: 2 },
+    { rank: 5, entryId: "other", kind: "blueprint", title: "Site template", excerpt: "A template",
+      reasons: ["lexical"], indexedRevision: 7 },
+  ];
+  state.search = { mode: "keyword_fallback", reason: "not_configured", partial: true, entries: "keyword_only" };
+  const client = api("shared", async (action) =>
+    action.kind === "open"
+      ? { ...state, opened: { target: { kind: "app", objectKey: `${"b".repeat(64)}.4` }, revision: 2 } }
+      : state,
+  );
+  show(client);
+  await expect.element(title()).toHaveValue("shared private draft");
+  await userEvent.click(page.getByRole("button", { name: "Search this Space", exact: true }));
+  await expect
+    .element(page.getByText(/not a private preview/))
+    .toBeVisible();
+  await search();
+  const results = page.getByRole("region", { name: "Search results" });
+  await expect
+    .element(results.getByRole("status"))
+    .toHaveTextContent(
+      "Match mode: keyword. Matched on titles, aliases and words only, because semantic search is not configured. Some sources did not answer, so this list may be incomplete.",
+    );
+  await expect.element(results.getByText("#2 ·")).toBeVisible();
+  await expect
+    .element(results.getByText("Installed app · Matched on alias, keywords · Indexed revision 2"))
+    .toBeVisible();
+  await expect
+    .element(results.getByText(/Search shows indexed revision 2, but your saved draft is revision 3/))
+    .toBeVisible();
+  await expect
+    .element(results.getByText("Blueprint template · Matched on keywords · Indexed revision 7"))
+    .toBeVisible();
+  // Only the entry being edited is compared with its draft.
+  expect(results.element().textContent?.match(/entry you are editing/g)).toHaveLength(1);
+  // The client asks for shared search only: no preview, audience or branch ever leaves it.
+  const asked = client.discoveryEditor.mock.calls.find((c) => c[2].kind === "search")![2];
+  expect(asked).toEqual({ kind: "search", query: "private" });
+  expect(JSON.stringify(client.discoveryEditor.mock.calls)).not.toContain("preview");
+  await userEvent.click(results.getByRole("button", { name: "Open Packing list" }));
+  expect(client.discoveryEditor.mock.calls.at(-1)![2]).toEqual({ kind: "open", entryId: "shared" });
+  await expect.poll(() => navigate.mock.calls.length).toBe(1);
+  expect(navigate.mock.calls[0]![0]).toEqual({
+    to: "/workspace/$id",
+    params: { id: "b".repeat(64) },
+    search: { w: 4 },
+  });
+});
+
+it("says when the draft is what search shows, and when an opened result is gone", async () => {
+  navigate.mockClear();
+  const state = reply("current");
+  state.entry = { ...state.entry!, id: "current", revision: 2, indexedRevision: 2 };
+  state.results = [{ ...state.results[0]!, entryId: "current", indexedRevision: 2 }];
+  state.search = { mode: "semantic", reason: null, partial: false, entries: "semantic" };
+  const client = api("current", async (action) => {
+    if (action.kind === "open") throw new Error("This result is no longer available to you.");
+    return state;
+  });
+  show(client);
+  await expect.element(title()).toHaveValue("current private draft");
+  await userEvent.click(page.getByRole("button", { name: "Search this Space", exact: true }));
+  await search();
+  await expect
+    .element(page.getByText("Match mode: semantic. Ranked by meaning and keywords."))
+    .toBeVisible();
+  await expect.element(page.getByText(/Search shows your saved draft, revision 2/)).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Open current private result" }));
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("This result is no longer available to you. Search again.");
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("shows indexing progress live after Save & index, without a reload or the conflict view", async () => {
+  let loads = 0;
+  const base = reply("live");
+  const indexing = {
+    ...base,
+    entry: { ...base.entry!, status: "indexing", requestedRevision: 1 },
+    readiness: { status: "pending", keyword: "pending", semantic: "keyword_only",
+      mode: "keyword_only" as const, model: null, failureReason: null, attempts: 0 },
+  };
+  const client = api("live", async (action) => {
+    if (action.kind === "index") return indexing;
+    if (action.kind === "load" && "selection" in action && action.selection && "entryId" in action.selection) {
+      loads++;
+      if (loads < 2) return indexing;
+      return {
+        ...indexing,
+        entry: { ...indexing.entry, status: "keyword_ready", indexedRevision: 1,
+          // A poll never replaces what the author typed with server fields.
+          title: "Server title" },
+        readiness: { ...indexing.readiness, status: "keyword_ready", keyword: "ready", attempts: 1 },
+      };
+    }
+    return base;
+  });
+  show(client);
+  await expect.element(title()).toHaveValue("live private draft");
+  await userEvent.click(saveIndex());
+  await expect
+    .element(page.getByText("Indexing in progress. Status updates here automatically."))
+    .toBeVisible();
+  await expect
+    .poll(() => document.querySelector('[role="status"]')?.textContent, { timeout: 8000 })
+    .toBe("keyword_ready · Draft revision 1 · Requested 1 · Indexed 1");
+  await expect.element(page.getByText(/Keyword: ready/)).toBeVisible();
+  await expect
+    .element(page.getByText("Indexing in progress. Status updates here automatically."))
+    .not.toBeInTheDocument();
+  await expect.element(title()).toHaveValue("live private draft");
+  await expect
+    .element(page.getByRole("button", { name: "Reload server fields" }))
+    .not.toBeInTheDocument();
+  const settled = loads;
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  // Once ready, it stops asking.
+  expect(loads).toBe(settled);
+  expect(client.discoveryEditor.mock.calls.filter((c) => c[2].kind === "save")).toHaveLength(0);
+});
+
+it("stops checking and asks for review when the draft changed elsewhere while indexing", async () => {
+  const base = reply("moved");
+  const indexing = { ...base, entry: { ...base.entry!, status: "indexing" } };
+  const client = api("moved", async (action) =>
+    action.kind === "load" && "selection" in action && action.selection && "entryId" in action.selection
+      ? { ...indexing, entry: { ...indexing.entry, revision: 5, title: "Someone else's title" } }
+      : indexing,
+  );
+  show(client);
+  await expect.element(title()).toHaveValue("moved private draft");
+  await expect
+    .poll(
+      () => document.querySelector('[aria-label="Conflict and current server state"]')?.textContent,
+      { timeout: 5000 },
+    )
+    .toContain("Current server revision 5");
+  await expect.element(title()).toHaveValue("moved private draft");
+  const asked = client.discoveryEditor.mock.calls.length;
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  expect(client.discoveryEditor.mock.calls.length).toBe(asked);
+});
+
+it("keeps checking indexing status after one failed check", async () => {
+  let loads = 0;
+  const base = reply("flaky");
+  const indexing = { ...base, entry: { ...base.entry!, status: "indexing", requestedRevision: 1 } };
+  const client = api("flaky", async (action) => {
+    if (action.kind === "load" && "selection" in action && action.selection && "entryId" in action.selection) {
+      loads++;
+      if (loads === 1) throw new Error("Discovery is unavailable. Reload to check saved status.");
+      return { ...indexing, entry: { ...indexing.entry, status: "keyword_ready", indexedRevision: 1 } };
+    }
+    return indexing;
+  });
+  show(client);
+  await expect.element(title()).toHaveValue("flaky private draft");
+  await expect
+    .poll(() => document.querySelector('[role="status"]')?.textContent, { timeout: 8000 })
+    .toBe("keyword_ready · Draft revision 1 · Requested 1 · Indexed 1");
+  expect(loads).toBe(2);
+  expect(document.querySelector('[role="alert"]')).toBeNull();
 });

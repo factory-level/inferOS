@@ -194,6 +194,25 @@ export class OverseerDurableObject extends RealOverseerDurableObject {
     storage.spaceVersion.put((storage.spaceVersion.get() ?? 0) + 1);
   }
 
+  /**
+   * Leave the trace each way an app comes to exist leaves on its record, as
+   * workshop-backend/__tests__/discovery-editor-matrix.test.ts does: a Blueprint template
+   * instance, an imported upload, an agent-created app, or an agent's app not yet accepted.
+   */
+  fixtureOrigin(gadgetId: number, origin: string): void {
+    const gadget = this.#impl.storage.gadgets.get(gadgetId);
+    if (gadget?.type !== "gadget") throw new Error(`No gadget ${gadgetId}`);
+    const traces: Record<string, object> = {
+      template: { upstream: { blueprintId: randomHex(16), commitId: "c".repeat(40) } },
+      imported: { upstream: { blueprintId: randomHex(16) } },
+      "agent-created": { upstream: undefined },
+      "agent-pending": { upstream: undefined, pending: { chatId: 1 }, commitId: undefined },
+    };
+    const trace = traces[origin];
+    if (!trace) throw new Error(`Unknown origin: ${origin}`);
+    this.#impl.storage.gadgets.put({ ...gadget, ...trace } as typeof gadget);
+  }
+
   /** Move a gadget's head commit, as a commit to it would. */
   fixtureRevision(gadgetId: number, revision: string): void {
     const gadget = this.#impl.storage.gadgets.get(gadgetId);
@@ -424,6 +443,17 @@ async function control(body: any, ctx: ExecutionContext) {
     await source.fixtureSourceTransition(s.sourceBlueprintKey, body.sourceTransition, sourceMetadata);
   }
   if (typeof body.ownerDeletion === "string") await owner.fixtureOwnerDeletion(s.sourceBlueprintKey, body.ownerDeletion);
+  if (typeof body.origin === "string") {
+    // A new app in the scratch workspace, created through the real API, then given its origin.
+    const title = `Discovery ${body.origin} app ${randomHex(4)}`;
+    await openAndClose(ctx, s.workspaceId, s.ownerUserId, s.ownerName, async opened => {
+      await opened.createGadget(title, undefined, `ORIGIN_${randomHex(4).toUpperCase()}`);
+    });
+    const gadget = (await workspace.fixtureGadgets()).find((g: { title: string }) => g.title === title);
+    if (!gadget) throw new Error("The origin gadget was not created.");
+    await workspace.fixtureOrigin(gadget.id, body.origin);
+    return { ok: true, gadgetKey: `${s.workspaceId}.${gadget.id}` };
+  }
   return { ok: true };
 }
 
