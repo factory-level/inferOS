@@ -1,81 +1,370 @@
-// The local discovery editor's owner reads (review L1 on inferOS#549): it finds its one app's entry
-// by asking the owner for that app, never by scanning a capped number of list pages.
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { discoveryEditorRequest } from "../src/discovery-editor.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { discoveryEditorRequest } from "../src/discovery-editor";
+import {
+  validateDiscoveryEditorAction,
+  type DiscoveryEditorAction,
+} from "@gadgets/workshop-shared/discovery-editor";
 
-const OWNER_ORIGIN = "http://localhost:23380";
-const SPACE = "00000000-0000-4000-8000-000000000011";
-const SOURCE = "00000000-0000-4000-8000-0000000000aa";
-const APP = `${"a".repeat(64)}.7`;
-const OTHERS = 1200;
-
-const entry = (n: number, objectKey: string) => ({
-  id: `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`,
-  tenant_id: "00000000-0000-4000-8000-000000000001",
-  space_id: SPACE,
-  scope: { environment: "local", branch: null },
-  definition: {
-    v: 1, entry_key: `native.${objectKey}`, source: "inferos", object_key: objectKey,
-    target: { kind: "app", key: "root", parameters: {} },
-    title: `App ${n}`, purpose: "An explicitly selected app.", aliases: [], examples: [], procedures: [],
-  },
-  binding: { source_instance: SOURCE, object_key: objectKey },
-  editor: null,
-  revision: 1,
-  digest: "0".repeat(64),
-  generation: 0,
+const space = "00000000-0000-4000-8000-000000000001",
+  id = "00000000-0000-4000-8000-000000000002";
+const object = `${"a".repeat(64)}.1`,
+  scope = { environment: "test", branch: null };
+const binding = {
+  source_instance: "native",
+  container_key: "a".repeat(64),
+  object_key: object,
+  target_key: "root",
+  binding_version: 1,
+  source_revision: "source",
+  audience: "native",
+  native_ref: null,
+};
+const definition = {
+  v: 1,
+  entry_key: "explicit",
+  source: "inferos",
+  object_key: object,
+  target: { kind: "app", key: "root", parameters: {} },
+  title: "Saved",
+  purpose: "Purpose",
+  aliases: ["Alias"],
+  examples: ["Example"],
+  procedures: [],
+};
+const entry = {
+  id,
+  tenant_id: space,
+  space_id: space,
+  scope,
+  definition,
+  binding,
+  editor: space,
+  revision: 2,
+  digest: "a".repeat(64),
+  generation: 3,
   requested: null,
   indexed: null,
   status: "draft",
   failure_reason: null,
-  created_at: "2026-12-15T00:00:00.000Z",
-  updated_at: "2026-12-15T00:00:00.000Z",
-});
-
-// Many other apps first, this app's entry last: a scan capped at 1000 entries never reaches it.
-const stored = [
-  ...Array.from({ length: OTHERS }, (_, n) => entry(n + 1, `${n.toString(16).padStart(64, "b")}.1`)),
-  entry(OTHERS + 1, APP),
-];
-const seen: string[] = [];
-
-/** The owner's list contract: `targetObject` narrows to one app, pages of `limit` from `offset`. */
-function owner(url: URL): unknown {
-  if (url.pathname === "/knowledge/discovery-targets") {
-    return {
-      current_projection_epoch: 1,
-      targets: [{ source: "inferos", object_key: APP, target: { kind: "app", key: "root" } }],
-    };
-  }
-  if (url.pathname === "/knowledge/discovery-entries") {
-    const target = url.searchParams.get("targetObject");
-    const rows = target ? stored.filter(row => row.definition.object_key === target) : stored;
-    const limit = Number(url.searchParams.get("limit")), offset = Number(url.searchParams.get("offset"));
-    return {
-      entries: rows.slice(offset, offset + limit),
-      next_offset: rows.length > offset + limit ? offset + limit : null,
-    };
-  }
-  throw new Error(`unexpected ${url.pathname}`);
-}
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  seen.length = 0;
-});
-
-describe("discovery editor owner reads", () => {
-  it("loads this app's entry however many other entries the Space holds", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      seen.push(url.pathname + url.search);
-      return Response.json(owner(url));
-    });
-    const reply = await discoveryEditorRequest(OWNER_ORIGIN, "native", "token", SPACE, APP, SOURCE,
-      { kind: "load" }, () => true);
-    expect(reply.entry?.title).toBe(`App ${OTHERS + 1}`);
-    const lists = seen.filter(path => path.startsWith("/knowledge/discovery-entries"));
-    expect(lists).toHaveLength(1);
-    expect(new URL(lists[0]!, OWNER_ORIGIN).searchParams.get("targetObject")).toBe(APP);
+  created_at: "2026-12-13T00:00:00.000Z",
+  updated_at: "2026-12-13T00:00:00.000Z",
+};
+const projection = {
+  current_binding: binding,
+  source: { label: "InferOS", target_label: "App", owner_label: "Owner" },
+  space: { id: space, label: "Space" },
+  scope,
+  audience_summary: "Current sharing intersected with destination access",
+  capabilities: { edit: true, publish: true, remove: true },
+  procedures: [],
+};
+const management = {
+  ...projection,
+  entry,
+  requested_definition: null,
+  indexed_definition: null,
+  diff: { draft_requested: [], draft_indexed: [], source_changed: false },
+};
+const readiness = {
+  request: null,
+  status: "draft",
+  keyword: "pending",
+  semantic: "keyword_only",
+  mode: "keyword_only",
+  model: null,
+  attempts: 0,
+  failure_reason: null,
+  submitted_at: null,
+  keyword_ready_at: null,
+  semantic_ready_at: null,
+};
+const preview = {
+  ...projection,
+  target: { source: definition.source, object_key: object, target: definition.target },
+};
+afterEach(() => vi.restoreAllMocks());
+const request = (action: DiscoveryEditorAction, live = () => true) =>
+  discoveryEditorRequest(
+    "https://ops.test",
+    "configured",
+    "private-token",
+    space,
+    object,
+    "native",
+    action,
+    live,
+  );
+const setup = () =>
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    const parsed = new URL(String(url));
+    expect(parsed.origin).toBe("https://ops.test");
+    expect(parsed.searchParams.get("owner")).toBe("configured");
+    expect(new Headers(init?.headers).get("x-space-id")).toBe(space);
+    expect(init?.redirect).toBe("manual");
+    expect(init?.signal).toBeDefined();
+    if (parsed.pathname === "/knowledge/discovery-target-management")
+      return Response.json({ management: preview });
+    if (parsed.pathname === "/knowledge/discovery-management")
+      return Response.json({ entries: [], next_cursor: null });
+    if (parsed.pathname.endsWith("/management")) return Response.json({ management });
+    if (parsed.pathname.endsWith("/readiness") || parsed.pathname.endsWith("/retries"))
+      return Response.json(readiness);
+    return Response.json({ entry });
   });
+
+it("previews a new target with no enrollment and preserves nullable owner presentation", async () => {
+  const fetch = setup();
+  const result = await request({ kind: "load" });
+  expect(result.entry).toBeNull();
+  expect(result.context?.target).toEqual({ kind: "app", objectKey: object });
+  expect(result.context?.ownerLabel).toBe("Owner");
+  expect(fetch.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+});
+// Review L1 on inferOS#549, kept through the FAC-482 editor: the editor finds its one app's entry
+// with a single target-filtered owner read, never by scanning the Space's list in capped pages.
+it("finds this app's entry by one target-filtered read, never a paged list scan", async () => {
+  const fetch = setup();
+  await request({ kind: "load" });
+  const paths = fetch.mock.calls.map(([url]) => new URL(String(url)));
+  const lists = paths.filter((url) => url.pathname === "/knowledge/discovery-management");
+  expect(lists).toHaveLength(1);
+  expect(lists[0]!.searchParams.get("gadgetIds")).toBe(object);
+  expect(paths.some((url) => url.pathname === "/knowledge/discovery-entries")).toBe(false);
+  expect(paths.some((url) => url.searchParams.has("offset"))).toBe(false);
+});
+it("forwards all draft fields and queues only an explicit exact revision without synchronous keyword activation", async () => {
+  const fetch = setup();
+  const fields = {
+    title: "Authored",
+    purpose: "Safe purpose",
+    aliases: ["One", "Two"],
+    examples: ["Query"],
+    procedures: [],
+  };
+  await request({ kind: "save", fields, expectedRevision: null });
+  const save = fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
+  expect(JSON.parse(String(save[1]?.body)).definition).toMatchObject({
+    ...fields,
+    source: "inferos",
+    object_key: object,
+    target: definition.target,
+  });
+  await request({
+    kind: "index",
+    selection: { entryId: id },
+    revision: 2,
+    digest: entry.digest,
+    generation: 3,
+  });
+  const index = fetch.mock.calls.find(([url]) => String(url).includes("/submissions"))!;
+  expect(JSON.parse(String(index[1]?.body))).toEqual({
+    revision: 2,
+    digest: entry.digest,
+    expectedGeneration: 3,
+  });
+  expect(fetch.mock.calls.some(([url]) => String(url).includes("keyword-applications"))).toBe(
+    false,
+  );
+});
+it("preserves exact historical retry identity instead of substituting the current draft", async () => {
+  const fetch = setup();
+  await request({
+    kind: "retry",
+    selection: { entryId: id },
+    request: { requestId: space, revision: 1, digest: "b".repeat(64), generation: 2 },
+  });
+  const retry = fetch.mock.calls.find(([url]) => String(url).includes("/retries"))!;
+  expect(JSON.parse(String(retry[1]?.body))).toEqual({
+    request_id: space,
+    revision: 1,
+    digest: "b".repeat(64),
+    expected_generation: 2,
+  });
+});
+it("refuses an ambiguous target rather than choosing the first private entry", async () => {
+  const fetch = setup();
+  const original = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) =>
+    new URL(String(url)).pathname === "/knowledge/discovery-management"
+      ? Response.json({ entries: [management, management], next_cursor: null })
+      : original(url, init),
+  );
+  await expect(request({ kind: "load" })).rejects.toThrow("Multiple entries");
+  expect(fetch.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+});
+it("withholds a late response after the original session ended and never chains a write", async () => {
+  let live = true;
+  const fetch = setup();
+  const original = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) => {
+    const response = await original(url, init);
+    live = false;
+    return response;
+  });
+  await expect(
+    request(
+      {
+        kind: "save",
+        fields: { title: "A", purpose: "B", aliases: [], examples: [], procedures: [] },
+        expectedRevision: null,
+      },
+      () => live,
+    ),
+  ).rejects.toThrow("sign-in ended");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it("rejects response scope/source substitution and redirects without leaking their text or following Location", async () => {
+  const fetch = setup();
+  fetch.mockResolvedValue(
+    Response.json({
+      management: { ...management, space: { id: crypto.randomUUID(), label: "Hidden" } },
+    }),
+  );
+  await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
+    "invalid response",
+  );
+  fetch.mockResolvedValue(
+    new Response("private upstream detail", {
+      status: 302,
+      headers: { Location: "https://evil.test" },
+    }),
+  );
+  await expect(request({ kind: "load" })).rejects.toThrow("Discovery is unavailable");
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+it("rejects unknown authority fields, target URLs, malformed references and raw oversized fields before fetching", async () => {
+  const fetch = setup();
+  const bad: unknown[] = [
+    { kind: "load", owner: "attacker" },
+    { kind: "load", selection: { target: { kind: "app", objectKey: "https://evil.test" } } },
+    {
+      kind: "retry",
+      selection: { entryId: id },
+      request: { requestId: space, revision: 1, digest: "bad", generation: 0 },
+    },
+    {
+      kind: "save",
+      expectedRevision: null,
+      fields: {
+        title: " ".repeat(120) + "x",
+        purpose: "P",
+        aliases: [],
+        examples: [],
+        procedures: [],
+      },
+    },
+  ];
+  for (const action of bad)
+    expect(() => validateDiscoveryEditorAction(action as DiscoveryEditorAction)).toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+});
+it("admits native choices through current target preview only and does not enumerate or select", async () => {
+  const fetch = setup();
+  const result = await request({ kind: "choices", cursor: null });
+  expect(result.choices).toEqual([]);
+  expect(result.entry).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(String(fetch.mock.calls[0]![0])).toContain("discovery-target-management");
+});
+
+it("refuses mixed management/readiness snapshots and a final entry change", async () => {
+  const fetch = setup();
+  const original = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) =>
+    String(url).includes("/readiness")
+      ? Response.json({ ...readiness, request: { request_id: space } })
+      : original(url, init),
+  );
+  await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
+    "DISCOVERY_CONFLICT",
+  );
+  let managementReads = 0;
+  fetch.mockImplementation(async (url, init) => {
+    if (new URL(String(url)).pathname.endsWith("/management") && ++managementReads === 2)
+      return Response.json({
+        management: { ...management, entry: { ...entry, generation: 4, status: "withdrawn" } },
+      });
+    return original(url, init);
+  });
+  await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
+    "DISCOVERY_CONFLICT",
+  );
+});
+
+it("drops a procedure label revoked during readiness while retaining its saved reference", async () => {
+  const fetch = setup();
+  const saved = { ...entry, definition: { ...definition, procedures: [space] } };
+  let current = {
+    ...management,
+    entry: saved,
+    procedures: [{ id: space, title: "REVOKED PRIVATE LABEL" }],
+  };
+  fetch.mockImplementation(async (url) => {
+    if (new URL(String(url)).pathname.endsWith("/readiness")) {
+      current = { ...current, procedures: [] };
+      return Response.json(readiness);
+    }
+    return Response.json({ management: current });
+  });
+  const result = await request({ kind: "load", selection: { entryId: id } });
+  expect(result.procedures).toEqual([]);
+  expect(result.entry?.procedures).toEqual([space]);
+  expect(JSON.stringify(result)).not.toContain("REVOKED PRIVATE LABEL");
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("uses final capabilities, source presentation, binding and audience after readiness", async () => {
+  const fetch = setup();
+  const current = {
+    ...management,
+    capabilities: { edit: true, publish: false, remove: false },
+    source: { label: "Current source", target_label: "Current target", owner_label: null },
+    space: { id: space, label: "Current Space" },
+    current_binding: { ...binding, binding_version: 2, source_revision: "new-source" },
+    audience_summary: "Current narrower audience",
+    diff: { ...management.diff, source_changed: true },
+  };
+  let ready = false;
+  fetch.mockImplementation(async (url) => {
+    if (new URL(String(url)).pathname.endsWith("/readiness")) {
+      ready = true;
+      return Response.json(readiness);
+    }
+    return Response.json({ management: ready ? current : management });
+  });
+  const result = await request({ kind: "load", selection: { entryId: id } });
+  expect(result.context).toMatchObject({
+    canEdit: true,
+    canPublish: false,
+    canRemove: false,
+    sourceLabel: "Current source",
+    targetLabel: "Current target",
+    ownerLabel: null,
+    spaceLabel: "Current Space",
+    bindingVersion: 2,
+    sourceRevision: "new-source",
+    audience: "Current narrower audience",
+    sourceChanged: true,
+  });
+  expect(result.entry).toMatchObject({
+    revision: 2,
+    digest: entry.digest,
+    generation: 3,
+    bindingVersion: 1,
+    sourceRevision: "source",
+  });
+  expect(fetch.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
+});
+
+it("withholds all presentation if final management loses source admission", async () => {
+  const fetch = setup();
+  let reads = 0;
+  fetch.mockImplementation(async (url) => {
+    if (new URL(String(url)).pathname.endsWith("/readiness")) return Response.json(readiness);
+    return ++reads === 1 ? Response.json({ management }) : new Response(null, { status: 404 });
+  });
+  await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
+    "not permitted",
+  );
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
