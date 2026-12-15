@@ -123,6 +123,15 @@ for (const name of ["FAC477_NATIVE_FIXTURE", "FAC480_NATIVE_FIXTURE", "FAC478_NA
 }
 console.log("DISCOVERY_FIXTURE_READY");
 
+// The harness installs its own signal handlers and can exit the process before an async stop
+// finishes, so the files go in a synchronous exit hook, which runs however the process ends.
+function removeFiles() {
+  frontend?.kill("SIGTERM");
+  if (frontend) rmSync(join(PILOT_DIR, "frontend-origin"), { force: true });
+  if (!args.keep) rmSync(dir, { recursive: true, force: true });
+}
+process.on("exit", removeFiles);
+
 let stopping = false;
 async function stop() {
   if (stopping) return;
@@ -131,8 +140,6 @@ async function stop() {
     frontend?.kill("SIGTERM");
     await server.close();
   } finally {
-    if (frontend) rmSync(join(PILOT_DIR, "frontend-origin"), { force: true });
-    if (!args.keep) rmSync(dir, { recursive: true, force: true });
     process.exit(0);
   }
 }
