@@ -1,3 +1,4 @@
+import { Input } from "@cloudflare/kumo";
 import { useEffect, useState } from "react";
 import type {
   DiscoveryEditorAction,
@@ -214,22 +215,19 @@ export const DiscoveryAuthorForm = ({
         procedures={reply?.procedures ?? []}
       />
       <form
-        className="flex flex-wrap gap-2"
+        className="flex flex-wrap items-end gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           procedures(false);
         }}
       >
-        <label className="text-sm">
-          Find authorized procedures{" "}
-          <input
-            className="rounded border border-kumo-line bg-kumo-base p-2"
-            value={procedureQuery}
-            maxLength={200}
-            disabled={busy || !c?.canEdit}
-            onChange={(event) => setProcedureQuery(event.target.value)}
-          />
-        </label>
+        <Input
+          label="Find authorized procedures"
+          value={procedureQuery}
+          maxLength={200}
+          disabled={busy || !c?.canEdit}
+          onChange={(event) => setProcedureQuery(event.target.value)}
+        />
         <WorkshopButton type="submit" disabled={busy || !c?.canEdit}>
           Find procedures
         </WorkshopButton>

@@ -588,3 +588,27 @@ it("fits a phone: no sideways scroll, every control inside the dialog and operab
     await page.viewport(previous.width, previous.height);
   }
 });
+
+it("tells the author what to fix, locally and when InferOps rejects the fields, keeping the edits", async () => {
+  const writes: DiscoveryEditorAction[] = [];
+  const client = api("valid", async (action) => {
+    if (action.kind === "save") {
+      writes.push(action);
+      throw new Error("DISCOVERY_INVALID: rejected");
+    }
+    return reply("valid");
+  });
+  show(client);
+  await expect.element(title()).toHaveValue("valid private draft");
+  await userEvent.fill(page.getByLabelText("Purpose"), "");
+  await userEvent.click(page.getByRole("button", { name: "Save draft" }));
+  await expect
+    .element(page.getByText("Enter a purpose of at most 2,000 characters."))
+    .toHaveRole("alert");
+  expect(writes).toEqual([]);
+  await userEvent.fill(page.getByLabelText("Purpose"), "See https://example.test");
+  await userEvent.click(page.getByRole("button", { name: "Save draft" }));
+  await expect.element(page.getByText(/^InferOps rejected these fields\./)).toHaveRole("alert");
+  expect(writes).toHaveLength(1);
+  await expect.element(page.getByLabelText("Purpose")).toHaveValue("See https://example.test");
+});

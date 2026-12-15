@@ -71,7 +71,9 @@ export const discoveryEditorRequest = async (
       throw new Error(
         response.status === 409
           ? "DISCOVERY_CONFLICT: Saved state changed. Load current state to merge or reload."
-          : response.status === 401
+          : response.status === 400 || response.status === 422
+            ? "DISCOVERY_INVALID: The owner rejected these fields."
+            : response.status === 401
             ? "The sign-in ended. Sign in again."
             : response.status === 403 || response.status === 404
               ? "Discovery is not permitted for this target and Space."

@@ -456,3 +456,22 @@ it("refuses audit for a target selection, a bad cursor and events from another e
     request({ kind: "history", selection: { entryId: id }, cursor: null }),
   ).rejects.toThrow("invalid response");
 });
+it("reports an owner validation rejection as such without relaying its text", async () => {
+  const fetch = setup();
+  fetch.mockImplementation(async (url, init) =>
+    init?.method === "POST"
+      ? new Response("purpose: contains https://secret.example", { status: 400 })
+      : Response.json(
+          new URL(String(url)).pathname === "/knowledge/discovery-target-management"
+            ? { management: preview }
+            : { entries: [], next_cursor: null },
+        ),
+  );
+  const failure = request({
+    kind: "save",
+    fields: { title: "T", purpose: "P", aliases: [], examples: [], procedures: [] },
+    expectedRevision: null,
+  });
+  await expect(failure).rejects.toThrow("DISCOVERY_INVALID");
+  await expect(failure).rejects.not.toThrow("secret");
+});
