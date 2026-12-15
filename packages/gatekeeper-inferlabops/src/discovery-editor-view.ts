@@ -304,6 +304,7 @@ const searchSources = new Set<unknown>([
   "widget.definition",
   "knowledge.mention",
 ]);
+const entryOwners = new Set<unknown>(["inferos", "inferwork"]);
 const reasonCode = (v: unknown): string => {
   if (typeof v !== "string" || !/^[a-z_]{1,40}$/.test(v)) throw malformed();
   return v;
@@ -322,11 +323,17 @@ export const searchView = (
   if (m.mode !== "semantic" && m.mode !== "keyword_fallback") throw malformed();
   const reason = m.reason === undefined ? null : reasonCode(m.reason);
   let entries: DiscoverySearchSummary["entries"] = null;
-  for (const value of items(m.availability, searchSources.size)) {
+  // One row per source, plus one naming an entry owner that did not answer while the other did
+  // (FAC-487 finding 10). That row is only ever unavailable; the answering owners keep their row.
+  for (const value of items(m.availability, searchSources.size + 1)) {
     const a = record(value);
-    exact(a, "reason" in a ? ["source", "status", "reason"] : ["source", "status"]);
+    exact(a, ["source", "status", ...("reason" in a ? ["reason"] : []), ...("origin" in a ? ["origin"] : [])]);
     if (!searchSources.has(a.source) || !sourceStatuses.has(a.status)) throw malformed();
     if (a.reason !== undefined) reasonCode(a.reason);
+    if (a.origin !== undefined) {
+      if (a.source !== "discovery.entry" || a.status !== "unavailable" || !entryOwners.has(a.origin)) throw malformed();
+      continue;
+    }
     if (a.source === "discovery.entry") entries = a.status as DiscoverySearchSummary["entries"];
   }
   const results = items(m.hits, 20).flatMap((value): DiscoverySearchHit[] => {

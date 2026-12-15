@@ -187,10 +187,19 @@ const answerOf = (v: unknown): ShellSearchResult => {
   if (m.mode !== 'semantic' && m.mode !== 'keyword_fallback') throw new Malformed()
   if (m.reason !== undefined) text(m.reason, 40)
   whole(m.k, 1)
-  for (const a of list(m.availability, SOURCES.size)) {
-    const row = record(a, ['source', 'status'], ['reason'])
+  // One row per source, plus one naming an entry owner that did not answer while the other did
+  // (FAC-487 finding 10); `partial` already says so, and the answering owners keep their row.
+  for (const a of list(m.availability, SOURCES.size + 1)) {
+    const row = record(a, ['source', 'status'], ['reason', 'origin'])
     member(row.source, SOURCES)
     member(row.status, STATUSES)
+    if (
+      row.origin !== undefined &&
+      (row.source !== 'discovery.entry' ||
+        row.status !== 'unavailable' ||
+        (row.origin !== 'inferos' && row.origin !== 'inferwork'))
+    )
+      throw new Malformed()
   }
   const hits = list(m.hits, 20).map(hitOf).toSorted((a, b) => a.rank - b.rank)
   return { kind: 'answer', hits, keyword: m.mode === 'keyword_fallback', partial: m.partial }

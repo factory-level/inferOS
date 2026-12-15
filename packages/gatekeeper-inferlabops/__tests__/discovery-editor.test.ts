@@ -690,6 +690,32 @@ it("reports a keyword fallback with its reason and an unavailable entry source a
     entries: "unavailable",
   });
 });
+it("reads an owner that did not answer, named, beside the owner that did (FAC-487 finding 10)", async () => {
+  sharedSetup(
+    searchResponse({
+      partial: true,
+      availability: [
+        { source: "discovery.entry", status: "keyword_only", reason: "not_configured" },
+        { source: "discovery.entry", status: "unavailable", reason: "timeout", origin: "inferwork" },
+        { source: "knowledge.document", status: "keyword_only", reason: "not_configured" },
+        { source: "widget.registry", status: "keyword_only", reason: "not_configured" },
+        { source: "widget.definition", status: "keyword_only", reason: "not_configured" },
+        { source: "knowledge.mention", status: "keyword_only" },
+      ],
+    }),
+  );
+  const reply = await request({ kind: "search", query: "anything" });
+  // The entries that answered still answered; the missing owner makes the answer partial.
+  expect(reply.search).toMatchObject({ partial: true, entries: "keyword_only" });
+  for (const row of [
+    { source: "discovery.entry", status: "unavailable", reason: "timeout", origin: "elsewhere" },
+    { source: "discovery.entry", status: "keyword_only", origin: "inferos" },
+  ]) {
+    vi.restoreAllMocks();
+    sharedSetup(searchResponse({ partial: true, availability: [row] }));
+    await expect(request({ kind: "search", query: "anything" })).rejects.toThrow("invalid response");
+  }
+});
 it("refuses preview answers, unknown hit kinds and malformed hits from shared search", async () => {
   for (const body of [
     searchResponse({ preview: true }),

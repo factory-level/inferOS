@@ -137,6 +137,24 @@ describe('shell search transport', () => {
   })
 })
 
+describe('shell search with an owner that did not answer (FAC-487 finding 10)', () => {
+  it('keeps the answering owner and reads the named missing one as partial', async () => {
+    const availability = [
+      { source: 'discovery.entry', status: 'keyword_only', reason: 'not_configured' },
+      { source: 'discovery.entry', status: 'unavailable', reason: 'timeout', origin: 'inferos' },
+      { source: 'knowledge.document', status: 'keyword_only', reason: 'not_configured' },
+      { source: 'widget.registry', status: 'keyword_only', reason: 'not_configured' },
+      { source: 'widget.definition', status: 'keyword_only', reason: 'not_configured' },
+      { source: 'knowledge.mention', status: 'keyword_only' },
+    ]
+    const fake = owner({
+      '/knowledge/discovery-search': () => Response.json(answer({ partial: true, availability })),
+    })
+    const result = await createShellSearch(options(fake.fetcher)).search('handover')
+    expect(result).toMatchObject({ kind: 'answer', partial: true })
+  })
+})
+
 describe('shell search availability', () => {
   it('hides search where the probe says it would not serve, and keeps it on a failed probe', async () => {
     const answers: [() => Response, string][] = [
