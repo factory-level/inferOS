@@ -245,8 +245,9 @@ export const DiscoveryAuthorForm = ({
             setPolls((n) => n + 1);
           } else setServer(value);
         },
+        // A failed check is one attempt: keep backing off, and give up only with the others.
         () => {
-          if (!stopped) setPolls(POLL_DELAYS_MS.length);
+          if (!stopped) setPolls((n) => n + 1);
         },
       );
     }, POLL_DELAYS_MS[polls]);

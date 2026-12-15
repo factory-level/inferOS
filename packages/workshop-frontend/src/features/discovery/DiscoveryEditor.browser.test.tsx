@@ -793,3 +793,24 @@ it("stops checking and asks for review when the draft changed elsewhere while in
   await new Promise((resolve) => setTimeout(resolve, 2500));
   expect(client.discoveryEditor.mock.calls.length).toBe(asked);
 });
+
+it("keeps checking indexing status after one failed check", async () => {
+  let loads = 0;
+  const base = reply("flaky");
+  const indexing = { ...base, entry: { ...base.entry!, status: "indexing", requestedRevision: 1 } };
+  const client = api("flaky", async (action) => {
+    if (action.kind === "load" && "selection" in action && action.selection && "entryId" in action.selection) {
+      loads++;
+      if (loads === 1) throw new Error("Discovery is unavailable. Reload to check saved status.");
+      return { ...indexing, entry: { ...indexing.entry, status: "keyword_ready", indexedRevision: 1 } };
+    }
+    return indexing;
+  });
+  show(client);
+  await expect.element(title()).toHaveValue("flaky private draft");
+  await expect
+    .poll(() => document.querySelector('[role="status"]')?.textContent, { timeout: 8000 })
+    .toBe("keyword_ready · Draft revision 1 · Requested 1 · Indexed 1");
+  expect(loads).toBe(2);
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+});
