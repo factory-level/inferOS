@@ -14,7 +14,8 @@ describe("customer app navigation", () => {
   });
   it("refuses unsafe URLs in every app and malformed configuration", () => {
     for (const key of Object.keys(apps.pod)) {
-      for (const url of ["javascript:alert(1)", "https://user:secret@host.test", "http://remote.test", "//host.test"]) {
+      for (const url of ["javascript:alert(1)", "https://user:secret@host.test", "http://remote.test", "//host.test",
+        "http://localhost.remote.test", "http://work.localhost.remote.test"]) {
         expect(customerAppsFrom(JSON.stringify({ ...apps, pod: { ...apps.pod, [key]: url } }))).toBeUndefined();
       }
     }
@@ -24,5 +25,10 @@ describe("customer app navigation", () => {
   it("supports local ports and ignores unknown config fields", () => {
     const local = { name: "Local", pod: { inferlab: "http://localhost:3000", inferos: "http://localhost:8787" } };
     expect(customerAppsFrom(JSON.stringify({ ...local, secret: "do-not-expose" }))).toEqual(local);
+  });
+  it("supports a local Work Space host, which is loopback too (FAC-487)", () => {
+    const local = { name: "Local", pod: { inferlab: "http://localhost:3700", inferos: "http://localhost:9487",
+      work: "http://00000000-0000-4000-8000-00000000c100.work.localhost:3730" } };
+    expect(customerAppsFrom(JSON.stringify(local))).toEqual(local);
   });
 });
