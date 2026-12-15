@@ -443,6 +443,22 @@ async function control(body: any, ctx: ExecutionContext) {
     await source.fixtureSourceTransition(s.sourceBlueprintKey, body.sourceTransition, sourceMetadata);
   }
   if (typeof body.ownerDeletion === "string") await owner.fixtureOwnerDeletion(s.sourceBlueprintKey, body.ownerDeletion);
+  if (typeof body.removeApp === "string") {
+    // Deletes one app of the scratch workspace through the real API. Lane C sends no signal for a
+    // single app, so only read-time source checks keep its entries out of discovery.
+    const [container, gadgetId] = body.removeApp.split(".");
+    if (container !== s.workspaceId || Number(gadgetId) === s.gadgetId) throw new Error("Remove only a created app.");
+    await openAndClose(ctx, s.workspaceId, s.ownerUserId, s.ownerName, async opened => {
+      const gadget = await opened.getGadget(Number(gadgetId));
+      try { await gadget.remove(); } finally { gadget[Symbol.dispose]?.(); }
+    });
+    return { ok: true };
+  }
+  if (body.missingWorkspace === true) {
+    // A well-formed workspace ID that was never created: the same native state as one wiped after
+    // deletion. Nothing is stored for it, so its discovery inventory must answer "no target".
+    return { ok: true, containerKey: overseers.newUniqueId().toString() };
+  }
   if (typeof body.origin === "string") {
     // A new app in the scratch workspace, created through the real API, then given its origin.
     const title = `Discovery ${body.origin} app ${randomHex(4)}`;
