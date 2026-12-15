@@ -11798,9 +11798,12 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   async getDiscoveryGadgets(profileId: string, scope: DiscoveryScope, gadgetIds: number[], readOnly: boolean): Promise<DiscoveryTarget[] | {error: "AUTHORITY_UNAVAILABLE"}> {
     if (gadgetIds.length > 20) return {error: "AUTHORITY_UNAVAILABLE"};
     const storage = this.impl.storage;
-    if (storage.version.get() !== OVERSEER_STORAGE_VERSION) return {error: "AUTHORITY_UNAVAILABLE"};
+    // No owner means no workspace: never created, or wiped after deletion. That is "no such
+    // source", not an outage, so one stale entry cannot fail a whole inventory (FAC-482).
     const ownerId = storage.ownerId.get();
-    if (!ownerId || storage.deleting.get()) return [];
+    if (!ownerId) return [];
+    if (storage.version.get() !== OVERSEER_STORAGE_VERSION) return {error: "AUTHORITY_UNAVAILABLE"};
+    if (storage.deleting.get()) return [];
     const owner = await this.ctx.exports.UserDurableObject.get(
       this.ctx.exports.UserDurableObject.idFromString(ownerId)).whoamiIfExists();
     // Recheck everything after the sole cross-DO await; a concurrent ordinary call may have changed it.

@@ -112,6 +112,26 @@ export class UserDurableObject extends RealUserDurableObject {
     this.#gate = gate;
   }
 
+  /**
+   * Keeps `account` as this person's connected account of `vendorId`, as a finished connect does
+   * once the browser confirms it (connect-handoff.ts), in place of any earlier one of that vendor,
+   * which is forgotten as a disconnect forgets it; returns its id.
+   */
+  async fixtureConnect(vendorId: string, account: Fetcher<never>): Promise<number> {
+    const storage = (this as unknown as { storage: {
+      nextAccountId: { get(): number; put(value: number): void };
+      connectedAccounts: { get(id: number): { vendorId: string } | undefined; put(record: object): void; delete(id: number): void };
+    } }).storage;
+    for (let earlier = 0; earlier < storage.nextAccountId.get(); earlier++) {
+      if (storage.connectedAccounts.get(earlier)?.vendorId === vendorId) storage.connectedAccounts.delete(earlier);
+    }
+    const id = storage.nextAccountId.get();
+    storage.nextAccountId.put(id + 1);
+    storage.connectedAccounts.put({ id, account, vendorId,
+      description: { displayName: "InferLab operations", uniqueName: `InferLab operations ${id}` } });
+    return id;
+  }
+
   /** Upload an independent Blueprint to this person's library. */
   async fixtureUploadBlueprint(id: string, title: string): Promise<void> {
     await this.importBlueprint(id, metadataFor(this.#name(), title));
@@ -330,8 +350,12 @@ function timingSafeEqual(a: string, b: string): boolean {
 type FixtureEnv = Cloudflare.Env & {
   DISCOVERY_FIXTURE_TOKEN?: string;
   DISCOVERY_FIXTURE_SIGN_IN: Fetcher & {
-    configure(settings: { issuer: string; tenantId: string; baseUrl: string; owner: string }): Promise<void>;
+    configure(settings: { issuer: string; tenantId: string; baseUrl: string }): Promise<void>;
     mint(subject: { issuer: string; subject: string }, refreshToken: string): Promise<unknown>;
+  };
+  DISCOVERY_FIXTURE_OPERATIONS: Fetcher & {
+    configure(settings: { issuer: string; tenantId: string; baseUrl: string; owner: string }): Promise<void>;
+    mintConnection(subject: { issuer: string; subject: string }, refreshToken: string): Promise<unknown>;
   };
 };
 
@@ -361,8 +385,11 @@ async function openAndClose(ctx: ExecutionContext, workspaceId: string, userId: 
 async function seed(body: any, env: FixtureEnv, ctx: ExecutionContext, origin: string) {
   authority = { config: body.config, secret: body.secret };
   await env.DISCOVERY_FIXTURE_SIGN_IN.configure({
+    issuer: body.config.viewerIssuer, tenantId: body.config.tenantId, baseUrl: `${origin}/gatekeeper/inferlab`,
+  });
+  await env.DISCOVERY_FIXTURE_OPERATIONS.configure({
     issuer: body.config.viewerIssuer, tenantId: body.config.tenantId,
-    baseUrl: `${origin}/gatekeeper/inferlab`, owner: body.config.ownerKey,
+    baseUrl: `${origin}/gatekeeper/inferlabops`, owner: body.config.ownerKey,
   });
   const ownerName = nameOf(body.subject);
   const owner = await ensureUser(ctx, ownerName);
@@ -443,6 +470,22 @@ async function control(body: any, ctx: ExecutionContext) {
     await source.fixtureSourceTransition(s.sourceBlueprintKey, body.sourceTransition, sourceMetadata);
   }
   if (typeof body.ownerDeletion === "string") await owner.fixtureOwnerDeletion(s.sourceBlueprintKey, body.ownerDeletion);
+  if (typeof body.removeApp === "string") {
+    // Deletes one app of the scratch workspace through the real API. Lane C sends no signal for a
+    // single app, so only read-time source checks keep its entries out of discovery.
+    const [container, gadgetId] = body.removeApp.split(".");
+    if (container !== s.workspaceId || Number(gadgetId) === s.gadgetId) throw new Error("Remove only a created app.");
+    await openAndClose(ctx, s.workspaceId, s.ownerUserId, s.ownerName, async opened => {
+      const gadget = await opened.getGadget(Number(gadgetId));
+      try { await gadget.remove(); } finally { gadget[Symbol.dispose]?.(); }
+    });
+    return { ok: true };
+  }
+  if (body.missingWorkspace === true) {
+    // A well-formed workspace ID that was never created: the same native state as one wiped after
+    // deletion. Nothing is stored for it, so its discovery inventory must answer "no target".
+    return { ok: true, containerKey: overseers.newUniqueId().toString() };
+  }
   if (typeof body.origin === "string") {
     // A new app in the scratch workspace, created through the real API, then given its origin.
     const title = `Discovery ${body.origin} app ${randomHex(4)}`;
@@ -474,6 +517,20 @@ async function signIn(body: any, env: FixtureEnv, ctx: ExecutionContext) {
   return { token: `${name}:${secret}` };
 }
 
+/**
+ * Connects `subject`'s InferLab operations connection (FAC-235), holding `refreshToken`: an
+ * InferOps refresh token the test opened as an operations connection (FAC-435). The discovery
+ * editor sends every request over it. `connectionSubject` connects another person's instead.
+ */
+async function connectOperations(body: any, env: FixtureEnv, ctx: ExecutionContext) {
+  if (!authority) throw new Error("Seed the fixture first.");
+  const user = ctx.exports.UserDurableObject.getByName(nameOf(String(body.subject)));
+  const account = await env.DISCOVERY_FIXTURE_OPERATIONS.mintConnection(
+    { issuer: authority.config.viewerIssuer, subject: String(body.connectionSubject ?? body.subject) },
+    String(body.refreshToken));
+  return { accountId: await user.fixtureConnect("inferlabops", account) };
+}
+
 async function handleFixture(req: Request, env: FixtureEnv, ctx: ExecutionContext): Promise<Response> {
   const expected = env.DISCOVERY_FIXTURE_TOKEN;
   const presented = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
@@ -484,6 +541,7 @@ async function handleFixture(req: Request, env: FixtureEnv, ctx: ExecutionContex
     if (action === "seed") return json(await seed(body, env, ctx, new URL(req.url).origin));
     if (action === "control") return json(await control(body, ctx));
     if (action === "sign-in") return json(await signIn(body, env, ctx));
+    if (action === "connect-operations") return json(await connectOperations(body, env, ctx));
     return json({ error: "not found" }, 404);
   } catch (error) {
     console.error(`fixture ${action} failed`, error);

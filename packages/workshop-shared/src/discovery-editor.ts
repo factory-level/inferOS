@@ -102,6 +102,21 @@ export interface DiscoveryEditorListEntry {
   /** Trusted environment. */ environment: string;
   /** Trusted branch. */ branch: string | null;
 }
+/**
+ * An entry no source vouches for now: its app or workspace is gone, or you lost access to it, and
+ * InferOps does not say which. Listed only to someone who may remove entries from search in this
+ * Space, with only what removing it needs.
+ */
+export interface DiscoverySourceMissingEntry {
+  /** Durable entry ID. */ id: string;
+  /** Saved title. */ title: string;
+  /** Owner publication state. */ status: string;
+  /** Saved draft revision. */ revision: number;
+  /** Current generation watermark, the removal's compare-and-swap token. */ generation: number;
+  /** Selected requested revision. */ requestedRevision: number | null;
+  /** Active indexed revision. */ indexedRevision: number | null;
+  /** Durable last update. */ updatedAt: string;
+}
 /** Pure owner-local picker metadata; observed versions are CAS tokens, never authority. */
 export interface DiscoveryBlueprintChoice {
   /** Independently owned template identity. */ id: string;
@@ -148,6 +163,8 @@ export interface DiscoveryEditorReply {
     /** Authorized title. */ title: string;
   }[];
   /** Current authorized editor list. */ entries: DiscoveryEditorListEntry[];
+  /** List rows no source vouches for; empty unless the action was "list". */
+  missingEntries: DiscoverySourceMissingEntry[];
   /** Opaque list cursor. */ nextCursor: string | null;
   /** Owner-local eligible template locators, never installed instances. */ choices: DiscoveryBlueprintChoice[];
   /** Shared search hits for InferOS entries; empty unless the action was "search". */
@@ -220,6 +237,11 @@ export type DiscoveryEditorAction =
   | {
       /** Resolve one search hit again under current authority; never a stored route. */ kind: "open";
       /** The hit's entry. */ entryId: string;
+    }
+  | {
+      /** Take a source-missing entry out of search; it changes nothing else. */ kind: "remove";
+      /** The listed entry. */ entryId: string;
+      /** Its listed generation. */ generation: number;
     };
 
 const integer = (value: unknown, min: number) =>
@@ -279,6 +301,7 @@ export const validateDiscoveryEditorAction = (
     bind: ["kind", "blueprintId", "expectedBindingVersion"],
     search: ["kind", "query"],
     open: ["kind", "entryId"],
+    remove: ["kind", "entryId", "generation"],
     history: ["kind", "selection", "cursor"],
   };
   if (
@@ -336,7 +359,9 @@ export const validateDiscoveryEditorAction = (
       (raw.kind === "search" && !raw.query.trim()))
   )
     throw new Error("Invalid query.");
-  if (raw.kind === "open" && !uuid(raw.entryId)) throw new Error("Invalid entry.");
+  if ((raw.kind === "open" || raw.kind === "remove") && !uuid(raw.entryId))
+    throw new Error("Invalid entry.");
+  if (raw.kind === "remove" && !integer(raw.generation, 0)) throw new Error("Invalid generation.");
   if (raw.kind === "history" && raw.cursor !== null && !/^[1-9][0-9]{0,5}$/.test(raw.cursor))
     throw new Error("Invalid history cursor.");
   if (raw.kind === "choices" && raw.cursor !== null && !key(raw.cursor))

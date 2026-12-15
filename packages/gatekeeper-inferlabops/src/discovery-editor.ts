@@ -24,9 +24,21 @@ import {
   auditView,
   searchView,
   openedView,
+  isSourceMissing,
+  sourceMissingView,
 } from "./discovery-editor-view";
 
-/** Only the configured owner, current native Space and exact original session reach these paths. */
+/** The operations connection was disconnected, or InferOps ended it (401). */
+export const CONNECTION_ENDED =
+  "Your InferLab operations connection has ended. Reconnect it in the Workshop.";
+
+/**
+ * The Workshop's discovery editor, spoken to the configured discovery owner with the person's own
+ * operations connection (FAC-235, opened as an InferOS operations connection under FAC-435): never
+ * the sign-in's session, which grants nothing. InferOps re-checks the person's current grant in the
+ * Space on every call, so the connection never widens what they may do. `stillLive` reports whether
+ * the connection is still installed; a request is not sent, or its answer used, once it is not.
+ */
 export const discoveryEditorRequest = async (
   origin: InferLabOriginLike,
   owner: string | undefined,
@@ -43,13 +55,13 @@ export const discoveryEditorRequest = async (
     !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(owner) ||
     ["constructor", "prototype", "__proto__"].includes(owner)
   )
-    throw new Error("Discovery is not configured for this sign-in.");
+    throw new Error("Discovery is not configured for this connection.");
   uuid(spaceId);
   const anchor = validateDiscoveryEditorTarget({ kind: "app", objectKey });
   const signal = AbortSignal.timeout(15_000);
   const check = () => {
-    if (!stillLive() || signal.aborted)
-      throw new Error("Discovery request expired or the sign-in ended.");
+    if (!stillLive()) throw new Error(CONNECTION_ENDED);
+    if (signal.aborted) throw new Error("Discovery request expired. Reload to check saved status.");
   };
   // Shared reads (`discovery.search`, `discovery.open`) take no owner: the server derives every
   // source from the session, and their strict query schemas refuse unknown parameters.
@@ -89,7 +101,7 @@ export const discoveryEditorRequest = async (
           : response.status === 400 || response.status === 422
             ? "DISCOVERY_INVALID: The owner rejected these fields."
             : response.status === 401
-            ? "The sign-in ended. Sign in again."
+            ? CONNECTION_ENDED
             : shared && response.status === 404
               ? "This result is no longer available to you."
             : response.status === 403 || response.status === 404
@@ -114,6 +126,7 @@ export const discoveryEditorRequest = async (
     readiness: null,
     procedures: [],
     entries: [],
+    missingEntries: [],
     nextCursor: null,
     choices: [],
     results: [],
@@ -179,11 +192,36 @@ export const discoveryEditorRequest = async (
       await request(pagePath("/knowledge/discovery-management", action.query, action.cursor, 2)),
       ["entries", "next_cursor"],
     );
+    // A row no source vouches for (FAC-482) is listed apart, with only what removing it needs.
+    const rows = items(response.entries, 2);
     return {
       ...blank(),
-      entries: items(response.entries, 2).map((v) => managementView(v, spaceId, sourceInstance)),
+      entries: rows
+        .filter((v) => !isSourceMissing(v))
+        .map((v) => managementView(v, spaceId, sourceInstance)),
+      missingEntries: rows.filter(isSourceMissing).map(sourceMissingView),
       nextCursor: response.next_cursor === null ? null : text(response.next_cursor, 2048),
     };
+  }
+  if (action.kind === "remove") {
+    // Withdrawal only: InferOps admits it for a source-missing entry to a Space withdrawer.
+    const removed = record(
+      exact(
+        await request(
+          `/knowledge/discovery-entries/${encodeURIComponent(action.entryId)}/withdrawals`,
+          "POST",
+          { expectedGeneration: action.generation },
+        ),
+        ["entry"],
+      ).entry,
+    );
+    if (
+      removed.id !== action.entryId ||
+      removed.status !== "withdrawn" ||
+      removed.generation !== action.generation + 1
+    )
+      throw malformed();
+    return blank();
   }
   if (action.kind === "bind") {
     const b = exact(

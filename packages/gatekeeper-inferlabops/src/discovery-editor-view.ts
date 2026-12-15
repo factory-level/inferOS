@@ -8,6 +8,7 @@ import {
   type DiscoveryOpened,
   type DiscoverySearchHit,
   type DiscoverySearchSummary,
+  type DiscoverySourceMissingEntry,
 } from "@gadgets/workshop-shared/discovery-editor";
 
 export const malformed = () => new Error("Discovery owner returned an invalid response.");
@@ -46,6 +47,33 @@ const digest = (v: unknown): string => {
   const s = text(v, 64);
   if (!/^[a-f0-9]{64}$/.test(s)) throw malformed();
   return s;
+};
+const revisionOrNull = (v: unknown): number | null => (v === null ? null : integer(v, 1));
+/** A list row no source vouches for (FAC-482): exactly what removing it needs, nothing more. */
+export const isSourceMissing = (v: unknown): boolean => record(v).source_missing !== undefined;
+export const sourceMissingView = (v: unknown): DiscoverySourceMissingEntry => {
+  const row = exact(v, ["source_missing", "entry"]);
+  if (row.source_missing !== true) throw malformed();
+  const e = exact(row.entry, [
+    "id",
+    "title",
+    "status",
+    "revision",
+    "generation",
+    "requested_revision",
+    "indexed_revision",
+    "updated_at",
+  ]);
+  return {
+    id: uuid(e.id),
+    title: text(e.title, 120),
+    status: text(e.status, 32),
+    revision: integer(e.revision, 1),
+    generation: integer(e.generation),
+    requestedRevision: revisionOrNull(e.requested_revision),
+    indexedRevision: revisionOrNull(e.indexed_revision),
+    updatedAt: text(e.updated_at, 40),
+  };
 };
 export const targetView = (definition: Record<string, unknown>): DiscoveryEditorTarget => {
   const t = exact(definition.target, ["kind", "key", "parameters"]);

@@ -47,6 +47,7 @@ const reply = (name: string): DiscoveryEditorReply => ({
   readiness: null,
   procedures: [],
   entries: [],
+  missingEntries: [],
   nextCursor: null,
   choices: [],
   history: [],
@@ -813,4 +814,49 @@ it("keeps checking indexing status after one failed check", async () => {
     .toBe("keyword_ready · Draft revision 1 · Requested 1 · Indexed 1");
   expect(loads).toBe(2);
   expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("lists an entry whose app is gone as source missing, removes it from search, and keeps listing the rest", async () => {
+  const gone = {
+    id: "gone",
+    title: "Gone app entry",
+    status: "keyword_ready",
+    revision: 2,
+    generation: 3,
+    requestedRevision: 2,
+    indexedRevision: 2,
+    updatedAt: "2026-12-13T00:00:00.000Z",
+  };
+  const live = reply("live");
+  let removed = false;
+  const client = api("old", async (action) => {
+    if (action.kind === "list")
+      return {
+        ...reply("old"),
+        entries: [{ entry: live.entry!, context: live.context!, spaceId: live.spaceId, environment: "test", branch: "main" }],
+        missingEntries: [removed ? { ...gone, status: "withdrawn", generation: 4, indexedRevision: null, requestedRevision: null } : gone],
+      };
+    if (action.kind === "remove") {
+      removed = true;
+      return { ...reply("old"), entry: null };
+    }
+    return reply("old");
+  });
+  show(client);
+  await expect.element(title()).toHaveValue("old private draft");
+  await userEvent.click(page.getByRole("button", { name: "Manage entries", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "Find entries", exact: true }));
+  // The live entry is still listed and managed as before.
+  await expect.element(page.getByRole("button", { name: "Manage live private draft", exact: true })).toBeVisible();
+  const row = page.getByRole("region", { name: "Gone app entry" });
+  await expect.element(row.getByText("Source missing", { exact: true })).toBeVisible();
+  await expect.element(row.getByText("keyword_ready · Draft 2 · Requested 2 · Indexed 2")).toBeVisible();
+  // No source, so nothing to manage: only removal from search.
+  expect(row.getByRole("button", { name: "Manage Gone app entry" }).elements()).toHaveLength(0);
+  await userEvent.click(row.getByRole("button", { name: "Remove Gone app entry from search", exact: true }));
+  await expect.element(row.getByText("withdrawn · Draft 2 · Requested none · Indexed none")).toBeVisible();
+  await expect.element(row.getByRole("button", { name: "Remove Gone app entry from search", exact: true })).toBeDisabled();
+  const removals = client.discoveryEditor.mock.calls.filter((c) => c[2].kind === "remove");
+  expect(removals.map((c) => c[2])).toEqual([{ kind: "remove", entryId: "gone", generation: 3 }]);
+  expect(client.discoveryEditor.mock.calls.some((c) => c[2].kind === "withdraw")).toBe(false);
 });
