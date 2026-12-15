@@ -512,12 +512,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (signedIn?.issuer !== expected.issuer || signedIn.subject !== expected.subject)
       throw new Error("The sign-in identity changed.");
     const record = await this.#discoveryConnection(expected);
+    const connection = record.account;
+    if (typeof connection.discoveryEditor !== "function") throw new Error(DISCOVERY_NEEDS_CONNECTION);
     const live = () => !!tokenId && this.storage.sessions.get(tokenId)?.backing?.id === backingId &&
       !!this.#backingRecord(backingId!) && this.storage.connectedAccounts.get(record.id)?.account !== undefined;
     const source = this.ctx.exports.OverseerDurableObject.get(this.ctx.exports.OverseerDurableObject.idFromString(workspaceId));
     const before = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
     if (!live()) throw new Error("The sign-in or connection ended. Reopen discovery.");
-    const result = await record.account.discoveryEditor!(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
+    const result = await connection.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
     const after = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
     if (!live() || after.spaceId !== before.spaceId || after.version !== before.version || after.sourceInstance !== before.sourceInstance || result.spaceId !== before.spaceId)
       throw new Error("The connection or native Space changed. Reopen discovery.");
@@ -529,8 +531,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async #discoveryConnection(expected: GatekeeperSubject): Promise<ConnectedAccountRecord> {
     const candidates = [...this.#connectedAccountRecords()].filter(record =>
       record.vendorId === DISCOVERY_VENDOR_ID && areCredentialsValid(record));
-    const subjects = await Promise.all(candidates.map(record => record.account.getAuthenticatedSubject?.()
-      .catch(() => null) ?? null));
+    const subjects = await Promise.all(candidates.map(record => {
+      const account = record.account;
+      return typeof account.getAuthenticatedSubject === "function" ? account.getAuthenticatedSubject().catch(() => null) : null;
+    }));
     const own = candidates.filter((_, i) =>
       subjects[i]?.issuer === expected.issuer && subjects[i]?.subject === expected.subject);
     if (own.length === 0) throw new Error(DISCOVERY_NEEDS_CONNECTION);

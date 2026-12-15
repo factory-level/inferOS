@@ -3,7 +3,6 @@
 // browser session only says who the person is, and must be their own InferLab sign-in; the kernel
 // hands the request to the one connected account of the operations vendor whose subject is theirs,
 // with live credentials. The sign-in's account is never called.
-import { env } from "cloudflare:workers";
 import { createExecutionContext, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { subjectAccountName } from "../src/account-subject";
