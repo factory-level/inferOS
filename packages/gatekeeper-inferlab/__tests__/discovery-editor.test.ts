@@ -687,3 +687,80 @@ it("answers a missing, revoked or withdrawn hit with one indistinguishable messa
   await expect(failure).rejects.toThrow("no longer available");
   await expect(failure).rejects.not.toThrow("hidden text");
 });
+const missing = {
+  source_missing: true,
+  entry: {
+    id,
+    title: "Gone app",
+    status: "keyword_ready",
+    revision: 2,
+    generation: 3,
+    requested_revision: 2,
+    indexed_revision: 2,
+    updated_at: "2026-12-13T00:00:00.000Z",
+  },
+};
+it("lists an entry no source vouches for apart from the managed rows, with only what removing it needs", async () => {
+  const fetch = setup();
+  const answer = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) =>
+    new URL(String(url)).pathname === "/knowledge/discovery-management"
+      ? Response.json({ entries: [management, missing], next_cursor: null })
+      : answer(url, init),
+  );
+  const reply = await request({ kind: "list", query: "", cursor: null });
+  expect(reply.entries.map((row) => row.entry.id)).toEqual([id]);
+  expect(reply.missingEntries).toEqual([
+    {
+      id,
+      title: "Gone app",
+      status: "keyword_ready",
+      revision: 2,
+      generation: 3,
+      requestedRevision: 2,
+      indexedRevision: 2,
+      updatedAt: "2026-12-13T00:00:00.000Z",
+    },
+  ]);
+  // Anything beyond title, status and revisions, or a row claiming less, is refused.
+  for (const row of [
+    { ...missing, entry: { ...missing.entry, purpose: "Private draft" } },
+    { ...missing, current_binding: binding },
+    { ...missing, source_missing: false },
+    { ...missing, entry: { ...missing.entry, id: "nope" } },
+  ]) {
+    fetch.mockImplementation(async (url, init) =>
+      new URL(String(url)).pathname === "/knowledge/discovery-management"
+        ? Response.json({ entries: [row], next_cursor: null })
+        : answer(url, init),
+    );
+    await expect(request({ kind: "list", query: "", cursor: null })).rejects.toThrow();
+  }
+});
+it("removes a source-missing entry by its observed generation, writing nothing else", async () => {
+  const fetch = setup();
+  const answer = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) =>
+    new URL(String(url)).pathname.endsWith("/withdrawals")
+      ? Response.json({ entry: { ...entry, status: "withdrawn", generation: 4 } })
+      : answer(url, init),
+  );
+  const reply = await request({ kind: "remove", entryId: id, generation: 3 });
+  expect(fetch.mock.calls).toHaveLength(1);
+  const [url, init] = fetch.mock.calls[0]!;
+  expect(new URL(String(url)).pathname).toBe(`/knowledge/discovery-entries/${id}/withdrawals`);
+  expect(init?.method).toBe("POST");
+  expect(JSON.parse(String(init?.body))).toEqual({ expectedGeneration: 3 });
+  expect(reply.entry).toBeNull();
+  // The owner must answer for exactly this entry, now withdrawn.
+  for (const answered of [{ ...entry, generation: 4 }, { ...entry, id: space, status: "withdrawn" }]) {
+    fetch.mockImplementation(async () => Response.json({ entry: answered }));
+    await expect(request({ kind: "remove", entryId: id, generation: 3 })).rejects.toThrow();
+  }
+  for (const bad of [
+    { kind: "remove", entryId: "nope", generation: 3 },
+    { kind: "remove", entryId: id, generation: -1 },
+    { kind: "remove", entryId: id, generation: 3, selection: { entryId: id } },
+  ])
+    expect(() => validateDiscoveryEditorAction(bad as DiscoveryEditorAction)).toThrow();
+});

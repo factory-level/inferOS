@@ -24,6 +24,8 @@ import {
   auditView,
   searchView,
   openedView,
+  isSourceMissing,
+  sourceMissingView,
 } from "./discovery-editor-view";
 
 /** Only the configured owner, current native Space and exact original session reach these paths. */
@@ -114,6 +116,7 @@ export const discoveryEditorRequest = async (
     readiness: null,
     procedures: [],
     entries: [],
+    missingEntries: [],
     nextCursor: null,
     choices: [],
     results: [],
@@ -179,11 +182,36 @@ export const discoveryEditorRequest = async (
       await request(pagePath("/knowledge/discovery-management", action.query, action.cursor, 2)),
       ["entries", "next_cursor"],
     );
+    // A row no source vouches for (FAC-482) is listed apart, with only what removing it needs.
+    const rows = items(response.entries, 2);
     return {
       ...blank(),
-      entries: items(response.entries, 2).map((v) => managementView(v, spaceId, sourceInstance)),
+      entries: rows
+        .filter((v) => !isSourceMissing(v))
+        .map((v) => managementView(v, spaceId, sourceInstance)),
+      missingEntries: rows.filter(isSourceMissing).map(sourceMissingView),
       nextCursor: response.next_cursor === null ? null : text(response.next_cursor, 2048),
     };
+  }
+  if (action.kind === "remove") {
+    // Withdrawal only: InferOps admits it for a source-missing entry to a Space withdrawer.
+    const removed = record(
+      exact(
+        await request(
+          `/knowledge/discovery-entries/${encodeURIComponent(action.entryId)}/withdrawals`,
+          "POST",
+          { expectedGeneration: action.generation },
+        ),
+        ["entry"],
+      ).entry,
+    );
+    if (
+      removed.id !== action.entryId ||
+      removed.status !== "withdrawn" ||
+      removed.generation !== action.generation + 1
+    )
+      throw malformed();
+    return blank();
   }
   if (action.kind === "bind") {
     const b = exact(
