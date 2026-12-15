@@ -1,5 +1,6 @@
 import {
   validateDiscoveryEditorTarget,
+  type DiscoveryEditorAuditEvent,
   type DiscoveryEditorFields,
   type DiscoveryEditorListEntry,
   type DiscoveryEditorRequestRef,
@@ -246,5 +247,55 @@ export const previewView = (v: unknown, spaceId: string, sourceInstance: string)
       bindingVersion: integer(b.binding_version, 1),
       sourceChanged: false,
     },
+  };
+};
+const auditActions = new Set<unknown>([
+  "saved",
+  "conflict",
+  "submitted",
+  "withdrawn",
+  "invalidated",
+  "indexed",
+  "failed",
+] satisfies DiscoveryEditorAuditEvent["action"][]);
+const actorTypes = new Set<unknown>([
+  "user",
+  "service_account",
+  "system",
+] satisfies DiscoveryEditorAuditEvent["actorType"][]);
+/** Keep who, when, which revision and why; drop the recorded definition and binding. */
+export const auditView = (v: unknown, entryId: string): DiscoveryEditorAuditEvent => {
+  const required = [
+    "id",
+    "entry_id",
+    "actor",
+    "actor_type",
+    "request",
+    "action",
+    "revision",
+    "generation",
+    "created_at",
+    "definition",
+    "digest",
+    "binding",
+  ];
+  const row = record(v);
+  exact(row, "failure_reason" in row ? [...required, "failure_reason"] : required);
+  if (row.entry_id !== entryId || !auditActions.has(row.action) || !actorTypes.has(row.actor_type))
+    throw malformed();
+  const request = reference(row.request);
+  return {
+    id: uuid(row.id),
+    action: row.action as DiscoveryEditorAuditEvent["action"],
+    actorType: row.actor_type as DiscoveryEditorAuditEvent["actorType"],
+    actor: uuid(row.actor),
+    revision: integer(row.revision),
+    generation: integer(row.generation),
+    requestedRevision: request?.revision ?? null,
+    failureReason:
+      row.failure_reason === undefined || row.failure_reason === null
+        ? null
+        : text(row.failure_reason, 300),
+    at: text(row.created_at, 40),
   };
 };

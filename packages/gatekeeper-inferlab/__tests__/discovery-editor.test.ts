@@ -368,3 +368,122 @@ it("withholds all presentation if final management loses source admission", asyn
   );
   expect(fetch).toHaveBeenCalledTimes(3);
 });
+
+const auditEvent = (overrides: Record<string, unknown> = {}) => ({
+  id: "00000000-0000-4000-8000-0000000000a1",
+  entry_id: id,
+  actor: "00000000-0000-4000-8000-0000000000b1",
+  actor_type: "user",
+  request: {
+    request_id: "00000000-0000-4000-8000-0000000000c1",
+    entry_id: id,
+    tenant_id: space,
+    space_id: space,
+    scope,
+    revision: 2,
+    digest: "a".repeat(64),
+    generation: 3,
+    projection_epoch: "epoch",
+    binding,
+  },
+  failure_reason: "PROVIDER_TIMEOUT",
+  action: "failed",
+  revision: 2,
+  generation: 3,
+  created_at: "2026-12-14T10:00:00.000Z",
+  definition: null,
+  digest: null,
+  binding: null,
+  ...overrides,
+});
+const auditSetup = (body: unknown) => {
+  const fetch = setup();
+  const base = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) =>
+    new URL(String(url)).pathname.endsWith("/history") ? Response.json(body) : base(url, init),
+  );
+  return fetch;
+};
+it("reads the audit trail only after current management authority, without authored metadata", async () => {
+  const saved = auditEvent({
+    id: "00000000-0000-4000-8000-0000000000a2",
+    action: "saved",
+    request: null,
+    failure_reason: undefined,
+    definition,
+    digest: "a".repeat(64),
+    binding,
+  });
+  delete (saved as Record<string, unknown>).failure_reason;
+  const fetch = auditSetup({ scope, events: [auditEvent(), saved], next_offset: 20 });
+  const reply = await request({ kind: "history", selection: { entryId: id }, cursor: null });
+  const paths = fetch.mock.calls.map(([url]) => new URL(String(url)));
+  expect(paths[0]!.pathname).toBe(`/knowledge/discovery-entries/${id}/management`);
+  const history = paths.find((u) => u.pathname.endsWith("/history"))!;
+  expect(history.searchParams.get("limit")).toBe("20");
+  expect(history.searchParams.get("offset")).toBe("0");
+  expect(fetch.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
+  expect(reply.history).toEqual([
+    {
+      id: "00000000-0000-4000-8000-0000000000a1",
+      action: "failed",
+      actorType: "user",
+      actor: "00000000-0000-4000-8000-0000000000b1",
+      revision: 2,
+      generation: 3,
+      requestedRevision: 2,
+      failureReason: "PROVIDER_TIMEOUT",
+      at: "2026-12-14T10:00:00.000Z",
+    },
+    expect.objectContaining({ action: "saved", requestedRevision: null, failureReason: null }),
+  ]);
+  expect(JSON.stringify(reply)).not.toContain("Purpose");
+  expect(reply.nextCursor).toBe("20");
+  await request({ kind: "history", selection: { entryId: id }, cursor: "20" });
+  expect(
+    new URL(String(fetch.mock.calls.at(-1)![0])).searchParams.get("offset"),
+  ).toBe("20");
+});
+it("refuses audit for a target selection, a bad cursor and events from another entry", async () => {
+  expect(() =>
+    validateDiscoveryEditorAction({
+      kind: "history",
+      selection: { target: { kind: "app", objectKey: object } },
+      cursor: null,
+    } as unknown as DiscoveryEditorAction),
+  ).toThrow();
+  expect(() =>
+    validateDiscoveryEditorAction({ kind: "history", selection: { entryId: id }, cursor: "-1" }),
+  ).toThrow();
+  auditSetup({
+    scope,
+    events: [auditEvent({ entry_id: "00000000-0000-4000-8000-0000000000ff" })],
+    next_offset: null,
+  });
+  await expect(
+    request({ kind: "history", selection: { entryId: id }, cursor: null }),
+  ).rejects.toThrow("invalid response");
+  auditSetup({ scope, events: [auditEvent({ action: "rewritten" })], next_offset: null });
+  await expect(
+    request({ kind: "history", selection: { entryId: id }, cursor: null }),
+  ).rejects.toThrow("invalid response");
+});
+it("reports an owner validation rejection as such without relaying its text", async () => {
+  const fetch = setup();
+  fetch.mockImplementation(async (url, init) =>
+    init?.method === "POST"
+      ? new Response("purpose: contains https://secret.example", { status: 400 })
+      : Response.json(
+          new URL(String(url)).pathname === "/knowledge/discovery-target-management"
+            ? { management: preview }
+            : { entries: [], next_cursor: null },
+        ),
+  );
+  const failure = request({
+    kind: "save",
+    fields: { title: "T", purpose: "P", aliases: [], examples: [], procedures: [] },
+    expectedRevision: null,
+  });
+  await expect(failure).rejects.toThrow("DISCOVERY_INVALID");
+  await expect(failure).rejects.not.toThrow("secret");
+});

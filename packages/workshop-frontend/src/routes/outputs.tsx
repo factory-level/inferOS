@@ -691,8 +691,8 @@ function OutputsPage() {
                          onOpen={() => openOutput(output)}
                          onOpenWorkspace={() => openWorkspace(output)}
                          onDiscovery={canModify(output) ? () => setDiscovery({output, searchOnly: false}) : undefined}
-                          onSearch={() => setDiscovery({output, searchOnly: true})}
-                          onRename={canModify(output) ? () => beginRename(output) : undefined}
+                         onSearch={() => setDiscovery({output, searchOnly: true})}
+                         onRename={canModify(output) ? () => beginRename(output) : undefined}
                          onRemove={canModify(output) ? () => setRemoveOutput(output) : undefined} />
             ))}
           </div>

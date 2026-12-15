@@ -48,6 +48,7 @@ const reply = (name: string): DiscoveryEditorReply => ({
   entries: [],
   nextCursor: null,
   choices: [],
+  history: [],
   entry: {
     aliases: [],
     examples: [],
@@ -497,4 +498,139 @@ it('ignores a pending save across an explicit management entry replacement witho
   pending.resolve(reply('old')); await settle();
   await expect.element(title()).toHaveValue('replacement private draft');
   expect(client.discoveryEditor.mock.calls.some(c=>c[2].kind==='index')).toBe(false);
+});
+
+it("shows who acted on an entry, when and why indexing failed, only when asked and page by page", async () => {
+  const event = (n: number, overrides: object = {}) => ({
+    id: `00000000-0000-4000-8000-00000000000${n}`,
+    action: "saved" as const,
+    actorType: "user" as const,
+    actor: `${n}${n}${n}${n}aaaa-0000-4000-8000-000000000000`,
+    revision: n,
+    generation: 0,
+    requestedRevision: null,
+    failureReason: null,
+    at: new Date(Date.now() - n * 60_000).toISOString(),
+    ...overrides,
+  });
+  const client = api("audit", async (action) => {
+    if (action.kind !== "history") return reply("audit");
+    if (action.cursor === null)
+      return {
+        ...reply("audit"),
+        nextCursor: "20",
+        history: [
+          event(3, { action: "failed", actorType: "system", requestedRevision: 2, failureReason: "PROVIDER_TIMEOUT" }),
+          event(2, { action: "submitted", requestedRevision: 2 }),
+        ],
+      };
+    return { ...reply("audit"), history: [event(1)] };
+  });
+  show(client);
+  await expect.element(title()).toHaveValue("audit private draft");
+  expect(client.discoveryEditor.mock.calls.some(([, , a]) => a.kind === "history")).toBe(false);
+  await userEvent.click(page.getByRole("button", { name: "Show activity" }));
+  const activity = page.getByRole("region", { name: "Entry activity" });
+  await expect.element(activity.getByText("Indexing failed · revision 2")).toBeVisible();
+  await expect.element(activity.getByText("Reason: PROVIDER_TIMEOUT")).toBeVisible();
+  await expect.element(activity.getByText("Requested indexing · revision 2")).toBeVisible();
+  await expect.element(activity.getByText("3333aaaa")).toBeVisible();
+  expect(client.discoveryEditor.mock.calls.find(([, , a]) => a.kind === "history")?.[2]).toEqual({
+    kind: "history",
+    selection: { entryId: "audit" },
+    cursor: null,
+  });
+  await userEvent.click(page.getByRole("button", { name: "Older activity" }));
+  await expect.element(activity.getByText("Saved draft · revision 1")).toBeVisible();
+  await expect.element(activity.getByText("Indexing failed · revision 2")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Older activity" })).not.toBeInTheDocument();
+  // An audit read never writes.
+  expect(
+    client.discoveryEditor.mock.calls.every(([, , a]) => ["load", "history"].includes(a.kind)),
+  ).toBe(true);
+});
+
+it("fits a phone: no sideways scroll, every control inside the dialog and operable", async () => {
+  const previous = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(375, 667);
+  try {
+    const saves: DiscoveryEditorAction[] = [];
+    const client = api("phone", async (action) => {
+      if (action.kind === "save" || action.kind === "index") saves.push(action);
+      return reply("phone");
+    });
+    show(client);
+    await expect.element(title()).toHaveValue("phone private draft");
+    const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+    const box = dialog.getBoundingClientRect();
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(375);
+    expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
+    // Tall content scrolls inside the dialog instead of running off the screen.
+    expect(box.height).toBeLessThanOrEqual(667);
+    for (const name of ["Edit selected entry", "Choose target", "Manage entries", "Test search",
+      "Save draft", "Save & index", "Remove from search", "Load current state", "Show activity", "Close"]) {
+      const button = page.getByRole("button", { name, exact: true }).first();
+      await expect.element(button).toBeInTheDocument();
+      const rect = button.element().getBoundingClientRect();
+      expect({ name, left: rect.left >= box.left }).toEqual({ name, left: true });
+      expect({ name, right: rect.right <= box.right }).toEqual({ name, right: true });
+    }
+    await userEvent.fill(title(), "Phone title");
+    await saveIndex().element().scrollIntoView();
+    await userEvent.click(saveIndex());
+    await expect.poll(() => saves.map((a) => a.kind)).toEqual(["save", "index"]);
+    await userEvent.click(page.getByRole("button", { name: "Test search", exact: true }));
+    await search();
+    await expect.element(page.getByText("phone private result", { exact: true })).toBeVisible();
+    expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
+  } finally {
+    await page.viewport(previous.width, previous.height);
+  }
+});
+
+it("tells the author what to fix, locally and when InferOps rejects the fields, keeping the edits", async () => {
+  const writes: DiscoveryEditorAction[] = [];
+  const client = api("valid", async (action) => {
+    if (action.kind === "save") {
+      writes.push(action);
+      throw new Error("DISCOVERY_INVALID: rejected");
+    }
+    return reply("valid");
+  });
+  show(client);
+  await expect.element(title()).toHaveValue("valid private draft");
+  await userEvent.fill(page.getByLabelText("Purpose"), "");
+  await userEvent.click(page.getByRole("button", { name: "Save draft" }));
+  await expect
+    .element(page.getByText("Enter a purpose of at most 2,000 characters."))
+    .toHaveRole("alert");
+  expect(writes).toEqual([]);
+  await userEvent.fill(page.getByLabelText("Purpose"), "See https://example.test");
+  await userEvent.click(page.getByRole("button", { name: "Save draft" }));
+  await expect.element(page.getByText(/^InferOps rejected these fields\./)).toHaveRole("alert");
+  expect(writes).toHaveLength(1);
+  await expect.element(page.getByLabelText("Purpose")).toHaveValue("See https://example.test");
+});
+
+it("names procedures by their authorized title in the reviewed diff, and marks unreadable ones", async () => {
+  const known = "6f1c2d3e-4a5b-4c6d-8e7f-8091a2b3c4d5",
+    hidden = "00000000-0000-4000-8000-0000000000dd";
+  const base = reply("diff");
+  show(
+    api("diff", async () => ({
+      ...base,
+      procedures: [{ id: known, title: "Site visit checklist" }],
+      entry: {
+        ...base.entry!,
+        procedures: [known, hidden],
+        indexedFields: { ...base.entry!, procedures: [] },
+      },
+    })),
+  );
+  const diff = page.getByRole("region", { name: "Review changes from indexed metadata" });
+  await expect
+    .element(diff.getByText(/^After: Site visit checklist\nUnavailable reference 00000000/))
+    .toBeVisible();
+  expect(diff.element().textContent).not.toContain(`After: ${known}`);
 });

@@ -1,4 +1,15 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { DiscoveryDraftError } from "./discoveryDraft";
+
+const messageFor = (cause: unknown): string => {
+  if (cause instanceof DiscoveryDraftError) return cause.message;
+  const text = cause instanceof Error ? cause.message : "";
+  if (text.includes("DISCOVERY_CONFLICT"))
+    return "Saved state changed. Your edits are kept. Load current state to merge or reload.";
+  if (text.includes("DISCOVERY_INVALID"))
+    return "InferOps rejected these fields. Your edits are kept. Use plain authored text without links, code, markup or credentials.";
+  return "Could not complete this action. Your edits are kept. Refresh current state and permissions before retrying.";
+};
 
 /** One synchronous pending fence and generation per mounted private editor scope. */
 export const useDiscoveryOperation = () => {
@@ -24,12 +35,7 @@ export const useDiscoveryOperation = () => {
     try {
       await body(current);
     } catch (cause) {
-      if (current())
-        setError(
-          cause instanceof Error && cause.message.includes("DISCOVERY_CONFLICT")
-            ? "Saved state changed. Your edits are kept. Load current state to merge or reload."
-            : "Could not complete this action. Your edits are kept. Refresh current state and permissions before retrying.",
-        );
+      if (current()) setError(messageFor(cause));
     } finally {
       if (current()) {
         pending.current = false;

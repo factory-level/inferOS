@@ -1,3 +1,4 @@
+import { Input } from "@cloudflare/kumo";
 import { useEffect, useState } from "react";
 import type {
   DiscoveryEditorAction,
@@ -5,6 +6,7 @@ import type {
   DiscoveryEditorSelection,
 } from "@gadgets/workshop-shared/discovery-editor";
 import { WorkshopButton } from "../../components/WorkshopControls";
+import { DiscoveryEntryActivity } from "./DiscoveryEntryActivity";
 import { DiscoveryFields } from "./DiscoveryFields";
 import { DiscoveryRevisionDiff } from "./DiscoveryRevisionDiff";
 import { draftFromFields, fieldsFromDraft } from "./discoveryDraft";
@@ -213,22 +215,19 @@ export const DiscoveryAuthorForm = ({
         procedures={reply?.procedures ?? []}
       />
       <form
-        className="flex flex-wrap gap-2"
+        className="flex flex-wrap items-end gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           procedures(false);
         }}
       >
-        <label className="text-sm">
-          Find authorized procedures{" "}
-          <input
-            className="rounded border border-kumo-line bg-kumo-base p-2"
-            value={procedureQuery}
-            maxLength={200}
-            disabled={busy || !c?.canEdit}
-            onChange={(event) => setProcedureQuery(event.target.value)}
-          />
-        </label>
+        <Input
+          label="Find authorized procedures"
+          value={procedureQuery}
+          maxLength={200}
+          disabled={busy || !c?.canEdit}
+          onChange={(event) => setProcedureQuery(event.target.value)}
+        />
         <WorkshopButton type="submit" disabled={busy || !c?.canEdit}>
           Find procedures
         </WorkshopButton>
@@ -256,12 +255,14 @@ export const DiscoveryAuthorForm = ({
         before={e?.indexedFields ?? null}
         after={displayFields}
         label="Review changes from indexed metadata"
+          procedures={reply?.procedures ?? []}
       />
       {e?.requestedFields && (
         <DiscoveryRevisionDiff
           before={e.requestedFields}
           after={displayFields}
           label="Changes from requested metadata"
+          procedures={reply?.procedures ?? []}
         />
       )}
       <div className="flex flex-wrap gap-2">
@@ -300,6 +301,7 @@ export const DiscoveryAuthorForm = ({
         Saving does not enroll or index. Removing from search keeps the native app intact. Index
         requests are durable and may finish later.
       </p>
+      {e && <DiscoveryEntryActivity key={e.id} call={call} entryId={e.id} />}
       {server && (
         <section
           aria-label="Conflict and current server state"
@@ -313,6 +315,7 @@ export const DiscoveryAuthorForm = ({
             before={server.entry}
             after={displayFields}
             label="Local edits versus current server"
+          procedures={reply?.procedures ?? []}
           />
           <WorkshopButton disabled={busy} onClick={() => adopt(false)}>
             Reload server fields
