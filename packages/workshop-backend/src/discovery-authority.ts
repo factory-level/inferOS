@@ -172,7 +172,17 @@ export async function handleDiscoveryRequest(req: Request, env: Cloudflare.Env, 
     controller.signal.throwIfAborted();
     const profileId = subjectAccountName(claims.viewer);
     const user = ctx.exports.UserDurableObject.getByName(profileId);
-    if ((await user.whoamiIfExists())?.id !== profileId) throw new DiscoveryError("NOT_FOUND");
+    const known = (await user.whoamiIfExists())?.id === profileId;
+    // FAC-487 finding 9: a centrally proven Space member who has never opened InferOS may see no
+    // InferOS target. A read answers that exactly as it answers a known viewer with no access (an
+    // empty target list), so it is neither an outage nor a way to tell the two apart. Enumeration,
+    // authoring and binding still refuse an unknown viewer.
+    if (!known && !("identities" in input)) throw new DiscoveryError("NOT_FOUND");
+    if ("identities" in input && !known) {
+      controller.signal.throwIfAborted();
+      return json({v: 1, source_instance: config.sourceInstance,
+        scope: {tenant_id: scope.tenant_id, space_id: scope.space_id, environment: scope.environment, branch: scope.branch}, targets: []});
+    }
     if ("identities" in input) {
       const candidates: DiscoveryTarget[] = [];
       const groups = new Map<string, number[]>();
