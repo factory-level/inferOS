@@ -1325,6 +1325,10 @@ export type BlueprintRelease = {
 export type BlueprintGadgetRecord = {
   id: string;
   metadata: BlueprintMetadata;
+  /** Fences discovery before asynchronous deletion propagation; publication must not revive it. */
+  discoveryRetiring?: boolean;
+  /** Exact generation invalidated at the owner before this source transition began. */
+  discoveryPublication?: number;
 
   /** Which gadget this blueprint exports. If omitted, use `defaultGadgetId`. */
   gadgetId?: WorkpieceId;
