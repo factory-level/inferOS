@@ -29,6 +29,8 @@ import {
 } from "./discovery-editor-view";
 
 /** The operations connection was disconnected, or InferOps ended it (401). */
+/** The end of a conflict from an entry that moved between one read's parts; worth reading again. */
+const MOVED = "while reading readiness.";
 export const CONNECTION_ENDED =
   "Your InferLab operations connection has ended. Reconnect it in the Workshop.";
 
@@ -256,7 +258,19 @@ export const discoveryEditorRequest = async (
   }
   const selection = action.selection ?? { target: anchor };
   const base = "/knowledge/discovery-entries";
+  // One consistent read of an entry: its management view, readiness, and a confirming management
+  // read that must match. A queued delivery that applies in between moves the entry, as right
+  // after Save & index; reading again is safe, so it is retried a bounded number of times.
   const loadEntry = async (id: string) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await readEntry(id);
+      } catch (error) {
+        if (attempt >= 2 || !(error instanceof Error && error.message.endsWith(MOVED))) throw error;
+      }
+    }
+  };
+  const readEntry = async (id: string) => {
     const response = exact(await request(`${base}/${encodeURIComponent(id)}/management`), [
       "management",
     ]);
@@ -278,11 +292,11 @@ export const discoveryEditorRequest = async (
     if (state.mode !== "keyword_only" && state.mode !== "semantic") throw malformed();
     const requestRef = record(response.management).entry;
     if (!sameJson(record(requestRef).requested, state.request))
-      throw new Error("DISCOVERY_CONFLICT: Selection changed while reading readiness.");
+      throw new Error(`DISCOVERY_CONFLICT: Selection changed ${MOVED}`);
     const confirmed = exact(await request(`${base}/${id}/management`), ["management"]);
     const confirmedView = managementView(confirmed.management, spaceId, sourceInstance);
     if (!sameJson(record(confirmed.management).entry, requestRef))
-      throw new Error("DISCOVERY_CONFLICT: Saved state changed while reading readiness.");
+      throw new Error(`DISCOVERY_CONFLICT: Saved state changed ${MOVED}`);
 
     return {
       raw: record(confirmed.management),

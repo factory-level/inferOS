@@ -136,18 +136,41 @@ export const DiscoveryAuthorForm = ({
         setReply(saved);
         setServer(null);
       }
-      if (index && saved.entry && current()) {
-        const value = await call({
+      const submitted = saved.entry;
+      if (!index || !submitted || !current()) return;
+      // Nothing to submit: this exact revision is already indexed, so a second click is a no-op.
+      if (saved === reply && submitted.indexedRevision === submitted.revision && submitted.status.endsWith("_ready"))
+        return;
+      let value: DiscoveryEditorReply;
+      try {
+        value = await call({
           kind: "index",
-          selection: { entryId: saved.entry.id },
-          revision: saved.entry.revision,
-          digest: saved.entry.digest,
-          generation: saved.entry.generation,
+          selection: { entryId: submitted.id },
+          revision: submitted.revision,
+          digest: submitted.digest,
+          generation: submitted.generation,
         });
-        if (!current() || !sameSpace(value)) return;
-        setReply(value);
-        setPolls(0);
+      } catch (cause) {
+        // Save & index only submits, and a queued delivery can apply while the entry is read back,
+        // so that read can fail although the submit took effect. Adopt the saved state when it
+        // shows exactly that (same entry and revision, a later generation); the next click then
+        // sends the current generation instead of the old one, which InferOps refuses with 409.
+        if (!current()) return;
+        const now = await call({ kind: "load", selection: { entryId: submitted.id } }).catch(() => null);
+        if (!current()) return;
+        if (
+          !now?.entry ||
+          !sameSpace(now) ||
+          now.entry.id !== submitted.id ||
+          now.entry.revision !== submitted.revision ||
+          now.entry.generation <= submitted.generation
+        )
+          throw cause;
+        value = now;
       }
+      if (!current() || !sameSpace(value)) return;
+      setReply(value);
+      setPolls(0);
     });
   };
   const refresh = () => {

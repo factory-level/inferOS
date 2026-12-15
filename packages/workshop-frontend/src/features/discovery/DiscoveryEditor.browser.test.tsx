@@ -860,3 +860,55 @@ it("lists an entry whose app is gone as source missing, removes it from search, 
   expect(removals.map((c) => c[2])).toEqual([{ kind: "remove", entryId: "gone", generation: 3 }]);
   expect(client.discoveryEditor.mock.calls.some((c) => c[2].kind === "withdraw")).toBe(false);
 });
+
+it("adopts the submitted state when delivery lands during Save & index, so a second click is never a 409", async () => {
+  // A server model: Save & index only submits (lane X), and here the queued delivery applies at
+  // once, between the bridge's consistent reads, so its read after the submit fails although the
+  // submit took effect (lane Z's live run).
+  const base = reply("race");
+  let server: DiscoveryEditorReply = base;
+  let refused = 0;
+  const ready = (generation: number): DiscoveryEditorReply => ({
+    ...base,
+    entry: { ...base.entry!, generation, status: "keyword_ready", requestedRevision: 1, indexedRevision: 1 },
+    readiness: { status: "keyword_ready", keyword: "ready", semantic: "keyword_only",
+      mode: "keyword_only" as const, model: null, failureReason: null, attempts: 1 },
+  });
+  const client = api("race", async (action) => {
+    if (action.kind === "index") {
+      if (action.generation !== server.entry!.generation) {
+        refused++;
+        throw new Error("DISCOVERY_CONFLICT: Saved state changed. Load current state to merge or reload.");
+      }
+      server = ready(server.entry!.generation + 1);
+      throw new Error("DISCOVERY_CONFLICT: Saved state changed while reading readiness.");
+    }
+    return server;
+  });
+  show(client);
+  await expect.element(title()).toHaveValue("race private draft");
+  await userEvent.click(saveIndex());
+  await expect
+    .poll(() => document.querySelector('[role="status"]')?.textContent, { timeout: 8000 })
+    .toBe("keyword_ready · Draft revision 1 · Requested 1 · Indexed 1");
+  await expect.element(page.getByText(/Saved state changed/)).not.toBeInTheDocument();
+  // Nothing changed since, so the second click is a clean no-op.
+  await userEvent.click(page.getByRole("button", { name: "Update index", exact: true }));
+  await settle();
+  await expect.element(page.getByText(/Saved state changed/)).not.toBeInTheDocument();
+  expect(refused).toBe(0);
+  expect(client.discoveryEditor.mock.calls.filter((c) => c[2].kind === "index")).toHaveLength(1);
+  // An edit after that saves a new revision and submits it by the generation the editor adopted.
+  await userEvent.fill(title(), "race edited title");
+  server = {
+    ...server,
+    entry: { ...server.entry!, title: "race edited title", revision: 2, status: "draft" },
+  };
+  await userEvent.click(page.getByRole("button", { name: "Update index", exact: true }));
+  await expect.poll(() => client.discoveryEditor.mock.calls.filter((c) => c[2].kind === "index").length).toBe(2);
+  expect(client.discoveryEditor.mock.calls.filter((c) => c[2].kind === "index")[1]![2]).toMatchObject({
+    revision: 2,
+    generation: 1,
+  });
+  expect(refused).toBe(0);
+});
