@@ -129,6 +129,42 @@ describe("pure native read visibility and deliberate open", () => {
     }
   });
 
+  it("hides a private (unshared) app and keeps an excluded collaborator out, while a shared sibling stays visible", async () => {
+    const f = await fixture();
+    // A second, never-shared app in the same workspace.
+    await runInDurableObject(f.workspace, (_, state) => makeOverseerStorage(state.storage).gadgets.put({type: "gadget",
+      id: 2, title: "Private app", created: new Date(), bindingName: "PRIVATE", commitId: "b".repeat(40), bindings: {}}));
+    const keys = [f.object, `${f.workspace.id}.2`];
+    const targets = (await result(await f.call(f.request({...f.inventory, gadget_keys: keys})))).targets.map(identityOf);
+    expect(targets.map(t => t.object_key)).toEqual(keys);
+    const reader = async (addedBy: object[]) => {
+      const viewer = {issuer: config.viewerIssuer, subject: crypto.randomUUID()}; const id = subjectAccountName(viewer);
+      await runInDurableObject(f.ctx.exports.UserDurableObject.getByName(id), (_, state) => {
+        const s = makeUserStorage(state.storage); s.created.put(true); s.profile.put(profile(id));
+      });
+      await runInDurableObject(f.workspace, (_, state) =>
+        makeOverseerStorage(state.storage).collaborators.put({profile: profile(id), addedBy: addedBy as never}));
+      return viewer;
+    };
+    // Use grant on the shared sibling only: the private app is invisible to that collaborator.
+    const sibling = await reader([{type: "user", sharer: f.id, role: "use", gadgetId: 1, created: new Date()}]);
+    // Excluded collaborator: still listed on the workspace, but every share to them has been removed.
+    const excluded = await reader([]);
+    const before = await runInDurableObject(f.workspace, (_, state) => [...state.storage.kv.list()]);
+    const body = {v: 1, source_instance: config.sourceInstance, identities: targets};
+    for (const action of ["visibility", "open"]) {
+      const visible = async (viewer?: typeof sibling) =>
+        (await result(await f.call(f.request({...body, action}, viewer ? {viewer} : {})))).targets.map(t => t.object_key);
+      expect(await visible()).toEqual(keys);
+      expect(await visible(sibling)).toEqual([f.object]);
+      expect(await visible(excluded)).toEqual([]);
+    }
+    // Neither reader can enumerate, and nothing in native storage changed.
+    for (const viewer of [sibling, excluded])
+      expect((await result(await f.call(f.request({...f.inventory, gadget_keys: keys}, {viewer})))).targets).toEqual([]);
+    expect(await runInDurableObject(f.workspace, (_, state) => [...state.storage.kv.list()])).toEqual(before);
+  });
+
   it("rechecks native revocation, binding and exact identity between query and open", async () => {
     const f = await fixture(); const target = identityOf((await result(await f.call(f.request()))).targets[0]);
     const body = {v: 1, source_instance: config.sourceInstance, action: "open", identities: [target]};
