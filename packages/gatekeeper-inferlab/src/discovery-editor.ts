@@ -22,6 +22,7 @@ import {
   managementView,
   previewView,
   proceduresView,
+  auditView,
 } from "./discovery-editor-view";
 
 /** Only the configured owner, current native Space and exact original session reach these paths. */
@@ -97,6 +98,7 @@ export const discoveryEditorRequest = async (
     nextCursor: null,
     choices: [],
     results: [],
+    history: [],
   });
   const pagePath = (path: string, query: string, cursor: string | null, limit = 20) =>
     `${path}?q=${encodeURIComponent(query)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
@@ -126,6 +128,23 @@ export const discoveryEditorRequest = async (
       };
     });
     return { ...blank(), results };
+  }
+  if (action.kind === "history") {
+    const id = action.selection.entryId;
+    const entries = `/knowledge/discovery-entries/${encodeURIComponent(id)}`;
+    // Management authority first, so the audit trail is only ever shown to a current editor.
+    const managed = exact(await request(`${entries}/management`), ["management"]);
+    if (managementView(managed.management, spaceId, sourceInstance).entry.id !== id)
+      throw malformed();
+    const response = exact(
+      await request(`${entries}/history?limit=20&offset=${action.cursor ?? "0"}`),
+      ["scope", "events", "next_offset"],
+    );
+    return {
+      ...blank(),
+      history: items(response.events, 20).map((event) => auditView(event, id)),
+      nextCursor: response.next_offset === null ? null : String(integer(response.next_offset, 1)),
+    };
   }
   if (action.kind === "procedures") {
     const response = exact(

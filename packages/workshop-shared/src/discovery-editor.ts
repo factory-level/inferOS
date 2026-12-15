@@ -89,6 +89,28 @@ export interface DiscoveryBlueprintChoice {
   /** Safe title from current native publication. */ title: string;
   /** Current independent binding version, zero if never bound. */ bindingVersion: number;
 }
+/** What happened to an entry, as InferOps' publication audit records it. */
+export type DiscoveryEditorAuditAction =
+  | "saved"
+  | "conflict"
+  | "submitted"
+  | "withdrawn"
+  | "invalidated"
+  | "indexed"
+  | "failed";
+/** One audit event; authored metadata stays out, only who, when, which revision and why it failed. */
+export interface DiscoveryEditorAuditEvent {
+  /** Event identity. */ id: string;
+  /** Recorded action. */ action: DiscoveryEditorAuditAction;
+  /** Kind of principal that acted; the owner records system work, such as indexing, as "system". */
+  actorType: "user" | "service_account" | "system";
+  /** Opaque InferLab principal ID; InferOps does not return a display name. */ actor: string;
+  /** Saved revision the event concerns, zero before the first save. */ revision: number;
+  /** Selection/withdrawal watermark at the event. */ generation: number;
+  /** Revision of the exact request the event concerns, if any. */ requestedRevision: number | null;
+  /** Sanitized failure code from the owner, never upstream text. */ failureReason: string | null;
+  /** When the owner recorded it. */ at: string;
+}
 /** Sanitized response; no source code, live data or credentials cross the bridge. */
 export interface DiscoveryEditorReply {
   /** Derived destination Space. */ spaceId: string;
@@ -105,6 +127,8 @@ export interface DiscoveryEditorReply {
   /** Opaque list cursor. */ nextCursor: string | null;
   /** Owner-local eligible template locators, never installed instances. */ choices: DiscoveryBlueprintChoice[];
   /** Keyword-only results. */ results: DiscoveryKeywordResult[];
+  /** Audit events for the selected entry, newest first; empty unless the action was "history". */
+  history: DiscoveryEditorAuditEvent[];
 }
 /** Native management commands; selection is omitted only for the current app compatibility entrypoint. */
 export type DiscoveryEditorAction =
@@ -153,6 +177,11 @@ export type DiscoveryEditorAction =
       /** Explicit independent template binding; never enrolls a search entry. */ kind: "bind";
       /** Blueprint identity. */ blueprintId: string;
       /** Observed binding version or zero for unbound. */ expectedBindingVersion: number;
+    }
+  | {
+      /** Read one saved entry's audit trail; requires current management authority. */ kind: "history";
+      /** Explicit saved entry. */ selection: { /** Durable entry. */ entryId: string };
+      /** Opaque page cursor from the previous reply's nextCursor. */ cursor: string | null;
     }
   | {
       /** Read current active keyword results, without indexing. */ kind: "search";
@@ -215,6 +244,7 @@ export const validateDiscoveryEditorAction = (
     procedures: ["kind", "query", "cursor"],
     bind: ["kind", "blueprintId", "expectedBindingVersion"],
     search: ["kind", "query"],
+    history: ["kind", "selection", "cursor"],
   };
   if (
     !Object.hasOwn(allowed, raw.kind) ||
@@ -229,7 +259,7 @@ export const validateDiscoveryEditorAction = (
     const s: unknown = raw.selection;
     if (exact(s, ["entryId"])) {
       if (!uuid(s.entryId)) throw new Error("Invalid entry.");
-    } else if (exact(s, ["target"]))
+    } else if (raw.kind !== "history" && exact(s, ["target"]))
       validateDiscoveryEditorTarget(s.target as DiscoveryEditorTarget);
     else throw new Error("Invalid selection.");
   }
@@ -271,6 +301,8 @@ export const validateDiscoveryEditorAction = (
       (raw.kind === "search" && !raw.query.trim()))
   )
     throw new Error("Invalid query.");
+  if (raw.kind === "history" && raw.cursor !== null && !/^[1-9][0-9]{0,5}$/.test(raw.cursor))
+    throw new Error("Invalid history cursor.");
   if (raw.kind === "choices" && raw.cursor !== null && !key(raw.cursor))
     throw new Error("Invalid native choices cursor.");
   if (
