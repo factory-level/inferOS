@@ -13,6 +13,7 @@ import {
   OperationsUser as RealUser, OperationsVerifier as RealVerifier, ProjectGatekeeper,
   ProjectEventHookController as RealEventController, SpaceGatekeeper,
 } from "../src/worker.js";
+import type { DiscoveryEditorAction, DiscoveryEditorReply } from "@gadgets/workshop-shared/discovery-editor";
 import type { StoredEvent } from "../src/events.js";
 import type { ProjectBusinessEvent, ProjectEvent, SpaceEvent } from "../src/types.js";
 import { SPACE_RESOURCE } from "../src/space-connection.js";
@@ -292,6 +293,18 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
 
   async revoke(label: string): Promise<void> {
     await (await this.#account(label)).revoke();
+  }
+
+  /** The discovery editor (FAC-479) as the Workshop calls it on an account: its reply, or the error. */
+  async discoveryEditor(accountId: string, subject: GatekeeperSubject, spaceId: string, objectKey: string,
+      sourceInstance: string, action: DiscoveryEditorAction): Promise<{ value?: DiscoveryEditorReply; error?: string }> {
+    try {
+      const user = this.#exports.OperationsUser({ props: { accountId } });
+      if (typeof user.discoveryEditor !== "function") throw new Error("OperationsUser has no discovery editor.");
+      return { value: await user.discoveryEditor(subject, spaceId, objectKey, sourceInstance, action) };
+    } catch (error) {
+      return { error: (error as Error).message };
+    }
   }
 
   /** Disconnects, as the Workshop does; the error it reports, or null. */

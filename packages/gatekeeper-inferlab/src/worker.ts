@@ -1,15 +1,12 @@
-import type { DiscoveryEditorAction, DiscoveryEditorReply } from "@gadgets/workshop-shared/discovery-editor";
-import { discoveryEditorRequest } from "./discovery-editor";
 // Sign in to InferOS with InferLab (FAC-214): the Workshop's "Sign in with Google" (FAC-300), backed
 // by InferLab central-auth's authorization-code + PKCE server, which sends the person on to Google.
-// Sign-in plus the bounded, original-session discovery editor bridge (local FAC-479 pilot).
+// Sign-in only.
 //
 // - The vendor declares `providesAuth` and `providesSubject`, so the Workshop keys the account on
 //   the InferLab subject (issuer = INFERLAB_AUTH_ORIGIN, subject = the principal id), never on email.
 // - It refuses any connect but `scopes: "auth"`, lists no resources, and its account exposes no
 //   tool, resource or credential: signing in grants nothing. Business access is a separate
-//   connection (FAC-235), not this package. The optional discovery bridge forwards only fixed
-//   editor/keyword operations using the exact kept person session; it returns no credentials.
+//   connection (FAC-235), not this package.
 // - One `SignInAttempt` Durable Object per attempt holds the Workshop's callback, the single-use
 //   initiation and OAuth nonces (the kit's connect-handshake), and the PKCE verifier, and deletes
 //   itself once used or by alarm.
@@ -130,7 +127,7 @@ function configOrThrow(env: Cloudflare.Env): InferLabConfig {
 @validateRpc()
 export class SignInAttempt extends DurableObject<Cloudflare.Env> {
   /** The refresh in flight, shared by every concurrent check: a refresh rotates the token. */
-  #refreshing: Promise<{accessToken?: string} | null> | undefined;
+  #refreshing: Promise<boolean> | undefined;
 
   /**
    * Records the Workshop's callback, what the attempt is for, and the initiation nonce the sign-in
@@ -260,43 +257,25 @@ export class SignInAttempt extends DurableObject<Cloudflare.Env> {
    * one refresh, so no refresh token is presented twice.
    */
   async checkSession(): Promise<boolean> {
-    if (this.ctx.storage.kv.get("discoveryClosing")) return false;
-    return !!await this.#refresh();
-  }
-
-  async #refresh(): Promise<{accessToken?: string} | null> {
     if (this.#refreshing) return this.#refreshing;
     const kept = this.ctx.storage.kv.get<Kept>(KEPT_KEY);
-    if (!kept) return null;
+    if (!kept) return false;
     const refreshing = (async () => {
-      const refreshed = await refreshSession(inferLabTarget(configOrThrow(this.env)), kept.refreshToken, true);
-      if ("ended" in refreshed) { await this.#forget(); return null; }
-      // Logout waits for this rotation, then destroys the latest token. Never restore forgotten state.
-      if (this.ctx.storage.kv.get<Kept>(KEPT_KEY)?.refreshToken !== kept.refreshToken) return null;
+      const refreshed = await refreshSession(inferLabTarget(configOrThrow(this.env)), kept.refreshToken);
+      if ("ended" in refreshed) {
+        await this.#forget();
+        return false;
+      }
       this.ctx.storage.kv.put<Kept>(KEPT_KEY, { refreshToken: refreshed.refreshToken });
       await this.ctx.storage.setAlarm(Date.now() + KEPT_SIGN_IN_LIFETIME_MS);
-      return {accessToken: refreshed.accessToken};
+      return true;
     })();
     this.#refreshing = refreshing;
-    try { return await refreshing; } finally { this.#refreshing = undefined; }
-  }
-
-  /** Internal session-bound discovery only; credentials never leave this DO. */
-  async discoveryEditor(subject: GatekeeperSubject, spaceId: string, objectKey: string, sourceInstance: string,
-      action: DiscoveryEditorAction): Promise<DiscoveryEditorReply> {
-    const live = () => !this.ctx.storage.kv.get("discoveryClosing") && !!this.ctx.storage.kv.get(KEPT_KEY);
-    if (!live()) throw new Error("The sign-in ended. Sign in again.");
-    const refreshed = await this.#refresh();
-    if (!live() || !refreshed?.accessToken) throw new Error("The sign-in cannot authorize discovery.");
-    const config = configOrThrow(this.env);
-    // Claims are only an extra correspondence check; Ops verifies signature, session and grants.
-    let claims: {sub?: unknown; tid?: unknown; sid?: unknown; act?: unknown; imp?: unknown; scn?: unknown; asm?: unknown; int?: unknown};
-    try { claims = JSON.parse(atob(refreshed.accessToken.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))); }
-    catch { throw new Error("The sign-in cannot authorize discovery."); }
-    if (subject.issuer !== config.issuer || claims.sub !== subject.subject || claims.tid !== config.tenantId ||
-        typeof claims.sid !== "string" || claims.act || claims.imp || claims.scn || claims.asm || claims.int) throw new Error("The sign-in identity changed.");
-    return discoveryEditorRequest(inferLabTarget(config), this.env.INFERLAB_DISCOVERY_OWNER,
-      refreshed.accessToken, spaceId, objectKey, sourceInstance, action, live);
+    try {
+      return await refreshing;
+    } finally {
+      this.#refreshing = undefined;
+    }
   }
 
   /**
@@ -310,12 +289,11 @@ export class SignInAttempt extends DurableObject<Cloudflare.Env> {
    * Workshop has already let go of it), and this throws, so the sign-out never reads as done.
    */
   async endEverywhere(): Promise<void> {
-    this.ctx.storage.kv.put("discoveryClosing", true);
     await this.#settled();
     if (!this.ctx.storage.kv.get<Kept>(KEPT_KEY)) return;
     const target = inferLabTarget(configOrThrow(this.env));
     try {
-      if (!await this.#refresh()) {
+      if (!await this.checkSession()) {
         throw new Error("The InferLab session had already ended, so it can't sign the person out everywhere.");
       }
       const live = this.ctx.storage.kv.get<Kept>(KEPT_KEY);
@@ -330,13 +308,11 @@ export class SignInAttempt extends DurableObject<Cloudflare.Env> {
 
   /** Ends the kept session alone (`POST /auth/logout`), for a sign-in the Workshop did not use. */
   async revoke(): Promise<void> {
-    this.ctx.storage.kv.put("discoveryClosing", true);
     await this.#settled();
     await this.#endKept();
   }
 
   async alarm(): Promise<void> {
-    this.ctx.storage.kv.put("discoveryClosing", true);
     await this.#settled();
     await this.#endKept();
   }
@@ -396,16 +372,6 @@ export class InferLabAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
   /** Ends a kept sign-in's InferLab session, for a sign-in the Workshop did not use. */
   async revoke(): Promise<void> {
     await this.#kept()?.revoke();
-  }
-
-  /** The kernel supplies only its exact session backing and native binding, never an ambient account. */
-  async discoveryEditor(subject: GatekeeperSubject, spaceId: string, objectKey: string, sourceInstance: string,
-      action: DiscoveryEditorAction): Promise<DiscoveryEditorReply> {
-    if (subject.issuer !== this.ctx.props.subject.issuer || subject.subject !== this.ctx.props.subject.subject)
-      throw new Error("The sign-in identity changed.");
-    const kept = this.#kept();
-    if (!kept) throw new Error("Use a kept InferLab sign-in for discovery.");
-    return kept.discoveryEditor(subject, spaceId, objectKey, sourceInstance, action);
   }
 
   /** Whether the kept sign-in is still live, asked of InferLab now; false for a transient one. */

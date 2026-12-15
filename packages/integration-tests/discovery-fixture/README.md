@@ -1,7 +1,7 @@
 # InferOS discovery fixture
 
 An ephemeral InferOS for the InferOps discovery suites (FAC-477 to FAC-481). It runs the real
-Workshop and the real InferLab sign-in gatekeeper on workerd, under wrangler's
+Workshop, the real InferLab sign-in gatekeeper and the real InferLab operations gatekeeper on workerd, under wrangler's
 `createTestHarness`, the same way `src/harness.ts` boots them for this package's own suites. A
 token-guarded `/__fixture/*` surface seeds and changes native state. The InferOps suites call
 the Workshop's production discovery endpoints (`/api/discovery-authority/v1`,
@@ -20,7 +20,9 @@ Everything comes from the checkout; nothing is copied in from elsewhere.
    - `packages/workshop-backend/src/generated/bundled-blueprints.ts`
      (`node scripts/build-bundled-blueprints.ts`, as `test:integration` runs it);
    - the Workshop's validated Worker (`pnpm run build:worker`);
-   - the sign-in gatekeeper's validated Worker (`capnweb-validate build`).
+   - the sign-in gatekeeper's validated Worker (`capnweb-validate build`);
+   - the operations gatekeeper's configurator UI modules (`vp run build:configurator`) and its
+     validated Worker (`capnweb-validate build`).
 
    `--prebuilt` skips those and refuses to start, listing what is missing, if any output is absent.
 3. For `--frontend` (the FAC-479 browser run) only: Playwright's Chromium for workshop-frontend,
@@ -81,8 +83,10 @@ and `secret` its `DISCOVERY_AUTHORITY_SECRET`. Each seed replaces both and creat
 - A second workspace that publishes a Blueprint (`propagateBlueprint`), as a gadget's Publish
   does.
 
-The sign-in gatekeeper is configured with `config.viewerIssuer` as `INFERLAB_AUTH_ORIGIN`,
-`config.tenantId` as `INFEROPS_COMPANY` and `config.ownerKey` as `INFERLAB_DISCOVERY_OWNER`.
+Both gatekeepers are configured with `config.viewerIssuer` as `INFERLAB_AUTH_ORIGIN` and
+`config.tenantId` as `INFEROPS_COMPANY`. The operations gatekeeper also gets `config.ownerKey` as
+`INFERLAB_DISCOVERY_OWNER` and a fixture `INFERLAB_OPERATIONS_SECRET`; the sign-in gatekeeper has
+no discovery setting, because signing in grants nothing.
 
 Returns `{gadgetKey, blueprintKey, containerKey, gadgetId, sourceBlueprintKey, sourceContainerKey}`:
 the "Site handover" locator, the uploaded Blueprint, the scratch workspace id, the gadget id, the
@@ -97,9 +101,26 @@ The session is backed by a kept InferLab sign-in holding `refreshToken`, an Infe
 token the test opened. The gatekeeper's test-only `DiscoveryFixtureSignIn.mint` puts it into a
 fresh `SignInAttempt` and returns the same `InferLabAccount` an authorization-code exchange
 would. From there it is all production code: session checks refresh and rotate the token
-against InferOps, `discoveryEditor` goes through the kept session, and sign-out ends it.
+against InferOps, and sign-out ends it. The session only says who the person is: the discovery
+editor needs their operations connection (`connect-operations`) as well.
 `withoutBacking` opens a session with no backing. `backingSubject` backs it with another
-person's subject. The Workshop refuses discovery for both.
+person's subject.
+
+### `connect-operations`
+
+Body: `{subject, refreshToken, connectionSubject?}`. Returns `{accountId}`, the Workshop's
+connected-account id. It replaces any operations connection the person had connected before.
+
+Connects the person's InferLab operations connection (FAC-235), which the discovery editor sends
+every request over (`User.discoveryEditor`, review H2 on inferOS#549). `refreshToken` is an
+InferOps refresh token the test opened as an operations connection: an InferOS child session with
+`operations_connection` (FAC-435), as the connect's code exchange with the operations secret opens
+one. The operations gatekeeper's test-only `DiscoveryFixtureOperations.mintConnection` installs it
+in a fresh `OperationsAccount` with an already expired access token, so the first use refreshes it
+against InferOps, and the Workshop keeps the `OperationsUser` it returns as a connected account of
+vendor `inferlabops`. `connectionSubject` connects another person's subject; the Workshop refuses
+discovery with it. A sign-in session's refresh token here is refused by InferOps, which accepts
+discovery only from an InferOS operations connection.
 
 ### `control`
 
@@ -150,7 +171,8 @@ Holding or failing a KV write or delete is the same isolation the unit suites us
 - Gadgets have no code and no bindings, and Gadget execution is off. `useNativeApp` opens the
   workspace and the app through the Workshop's sharing checks and reads the app's UI bundle. It
   does not run the app.
-- The sign-in skips InferOps' `/authorize` page and code exchange. Those are covered by
-  `__tests__/inferlab-sign-in.test.ts`.
-- These files are not in this package's `tsc` project. Wrangler bundles the two entries, and
+- The sign-in and the operations connect skip InferOps' `/authorize` page and code exchange.
+  Those are covered by gatekeeper-inferlab's `__tests__/inferlab-sign-in.test.ts` and
+  gatekeeper-inferlabops's `__tests__/connection.test.ts`.
+- These files are not in this package's `tsc` project. Wrangler bundles the three entries, and
   Node strips the launcher's types.

@@ -1001,8 +1001,12 @@ export interface GatekeeperUser extends WorkerEntrypoint {
    */
   checkSignIn?(): Promise<boolean>;
 
-  /** Narrow kept-sign-in discovery bridge, available only to the owning native session backing.
-   * No general URL, provider operation or credential-return capability. */
+  /**
+   * The discovery editor's narrow bridge (FAC-479), offered by a person's own operational
+   * connection (InferLab operations, FAC-235), never by a sign-in. The Workshop calls it only on
+   * the account of the person `subject` names, for one of their apps (`objectKey`) in its native
+   * Space. No general URL, provider operation or credential-return capability.
+   */
   discoveryEditor?(subject: GatekeeperSubject, spaceId: string, objectKey: string, sourceInstance: string, action: DiscoveryEditorAction): Promise<DiscoveryEditorReply>;
 
   /**

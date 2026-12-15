@@ -3,7 +3,7 @@ export type DiscoveryEditorAction =
   | { /** Read the saved definition without selecting it. */ kind: "load" }
   | { /** Explicit draft write. */ kind: "save"; /** Authored title. */ title: string;
       /** Authored purpose. */ purpose: string; /** Null means new explicit selection. */ expectedRevision: number | null }
-  | { /** Submit and apply precisely this saved revision. */ kind: "index";
+  | { /** Request indexing of precisely this saved revision; the owner's delivery job applies it. */ kind: "index";
       /** Selected saved revision. */ revision: number; /** Selected content digest. */ digest: string;
       /** Current withdrawal/request watermark. */ generation: number }
   | { /** Remove discovery without removing the native app. */ kind: "withdraw";

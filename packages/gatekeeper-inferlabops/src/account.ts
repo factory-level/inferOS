@@ -13,7 +13,9 @@ import { notifyCredentialsExpiredOnce } from "@gadgets/gatekeeper-kit/credential
 import {
   CredentialCoordinator, type CredentialsWithIdentity, type RejectionVerdict,
 } from "@gadgets/gatekeeper-kit/credentials";
+import type { DiscoveryEditorAction, DiscoveryEditorReply } from "@gadgets/workshop-shared/discovery-editor";
 import type { ConnectHandoff, GatekeeperConnectCallback } from "@gadgets/workshop-shared/gatekeeper";
+import { CONNECTION_ENDED, discoveryEditorRequest } from "./discovery-editor";
 import type { InferLabTarget } from "@gadgets/gatekeeper-kit/inferlab-edge";
 import { inferLabTarget, readConfig, readSpaceConfig } from "./config";
 import { createPkce } from "@gadgets/gatekeeper-kit/oauth-client";
@@ -181,6 +183,21 @@ export class OperationsAccount extends DurableObject<Cloudflare.Env> {
       if (isDefiniteNo(error)) return false;
       throw error;
     }
+  }
+
+  /**
+   * One discovery editor operation (FAC-479) for the app `objectKey` in `spaceId`, sent to the
+   * configured discovery owner with this connection's own short-lived token. The connection must
+   * stay installed throughout: a disconnect that starts meanwhile stops it before the next request
+   * and discards the answer. InferOps decides, per call, what the person may do in that Space.
+   */
+  async discoveryEditor(spaceId: string, objectKey: string, sourceInstance: string,
+      action: DiscoveryEditorAction): Promise<DiscoveryEditorReply> {
+    const live = () => this.#disconnecting === null && this.ctx.storage.kv.get<Identity>(IDENTITY_KEY) !== undefined;
+    if (!live()) throw new Error(CONNECTION_ENDED);
+    const { creds } = await this.getCredentials();
+    return discoveryEditorRequest(originOrThrow(this.env), this.env.INFERLAB_DISCOVERY_OWNER, creds.token,
+      spaceId, objectKey, sourceInstance, action, live);
   }
 
   /**

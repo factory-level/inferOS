@@ -1,12 +1,13 @@
 // The real gatekeeper-inferlab Worker (its validated build), plus one test-only entrypoint that
-// stands in for the OAuth leg of a kept sign-in. See README.md.
+// stands in for the OAuth leg of a kept sign-in. See README.md. The sign-in only authenticates: the
+// discovery editor's requests go over the operations connection (operations-entry.ts).
 //
 // A kept InferLab sign-in is a `SignInAttempt` holding the person's InferOps refresh token and an
 // `InferLabAccount` naming it. In production the attempt gets there by an authorization-code
 // exchange with InferOps central auth. Here `DiscoveryFixtureSignIn.mint` puts a refresh token the
 // InferOps test opened itself straight into a fresh attempt, and hands back the same account the
-// exchange would. Everything after that -- refresh and rotation, the discovery editor bridge, the
-// sign-out -- is the production code, talking to the real InferOps API the test runs.
+// exchange would. Everything after that -- refresh and rotation, the sign-out -- is the production
+// code, talking to the real InferOps API the test runs.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import {
@@ -21,7 +22,6 @@ type Settings = {
   INFERLAB_AUTH_ORIGIN: string;
   INFEROPS_COMPANY: string;
   BASE_URL: string;
-  INFERLAB_DISCOVERY_OWNER: string;
 };
 
 // One Worker isolate runs this module's entrypoints and its Durable Objects, so the settings the
@@ -49,12 +49,11 @@ export class SignInAttempt extends RealSignInAttempt {
 }
 
 export class DiscoveryFixtureSignIn extends WorkerEntrypoint<Cloudflare.Env> {
-  async configure(next: { issuer: string; tenantId: string; baseUrl: string; owner: string }): Promise<void> {
+  async configure(next: { issuer: string; tenantId: string; baseUrl: string }): Promise<void> {
     settings = {
       INFERLAB_AUTH_ORIGIN: next.issuer,
       INFEROPS_COMPANY: next.tenantId,
       BASE_URL: next.baseUrl,
-      INFERLAB_DISCOVERY_OWNER: next.owner,
     };
   }
 
