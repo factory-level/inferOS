@@ -34,6 +34,8 @@ const bindingClaimsSchema = z.object({...claimFields, destination_write: z.liter
 const configSchema = z.object({issuer: z.string(), sourceIssuer: z.string(), viewerIssuer: z.string(),
   sourceInstance: key, proofOrigin: z.string(), ownerKey: key, audience: z.string().min(1).max(255),
   bindingAudience: z.string().min(1).max(255), proofAudience: z.string().min(1).max(255),
+  /** FAC-480: audience of invalidation signals sent to InferOps. Unset: no signal is recorded. */
+  signalAudience: z.string().min(1).max(255).optional(),
   tenantId: key, environment: key, branch: key.nullable(), spaceIds: z.array(key).min(1).max(256),
   allowLocal: z.boolean().optional()}).strict();
 const targetSchema = identity.extend({binding_version: z.number().int().positive().safe(),
@@ -52,7 +54,8 @@ function configured(env: Cloudflare.Env): {config: Config; secret: string} {
           (config.allowLocal && url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))))
         throw new Error("Invalid origin");
     }
-    if (new Set([config.audience, config.bindingAudience, config.proofAudience]).size !== 3) throw new Error("Invalid audiences");
+    const audiences = [config.audience, config.bindingAudience, config.proofAudience, config.signalAudience].filter(Boolean);
+    if (new Set(audiences).size !== audiences.length) throw new Error("Invalid audiences");
     const secret = env.DISCOVERY_AUTHORITY_SECRET;
     if (!secret || !/^[A-Za-z0-9_-]{43}$/.test(secret) || Buffer.from(secret, "base64url").length !== 32 ||
         Buffer.from(secret, "base64url").toString("base64url") !== secret) throw new Error("Invalid key");
@@ -63,6 +66,46 @@ function configured(env: Cloudflare.Env): {config: Config; secret: string} {
 /** Trusted deployment instance for the browser bridge; never accepted from a browser claim. */
 export function discoveryEditorInstance(env: Cloudflare.Env): string {
   return configured(env).config.sourceInstance;
+}
+
+/** Why InferOps must stop showing a workspace's discovery entries. Ops checks and fences each. */
+export type DiscoverySignalReason = "deleted" | "unlinked" | "space_moved";
+
+/**
+ * The exact signed body for one source change, or null when this deployment sends no signals
+ * (no discovery authority, no signal audience, or a Space this deployment does not serve). Built
+ * when the change is recorded so a retry resends identical bytes under one `signal_id`.
+ */
+export function discoverySignalBody(env: Cloudflare.Env, change: {workspaceId: string; spaceId: string;
+  reason: DiscoverySignalReason; validFromBindingVersion: number | null}): string | null {
+  let config: Config;
+  try { config = configured(env).config; } catch { return null; }
+  if (!config.signalAudience || !config.spaceIds.includes(change.spaceId)) return null;
+  return JSON.stringify({v: 1, action: "invalidate", signal_id: crypto.randomUUID(), source_instance: config.sourceInstance,
+    scope: {tenant_id: config.tenantId, space_id: change.spaceId, environment: config.environment, branch: config.branch},
+    reason: change.reason, container_key: change.workspaceId, object_keys: null,
+    valid_from_binding_version: change.validFromBindingVersion});
+}
+
+/**
+ * Send one recorded signal to the owner's InferOps under a fresh 30-second assertion bound to its
+ * bytes. `done`: InferOps applied it, or does not serve that scope (404), so nothing is left to
+ * suppress there. `retry`: anything else. Read-time source checks keep suppressing meanwhile.
+ */
+export async function sendDiscoverySignal(env: Cloudflare.Env, body: string, signal: AbortSignal): Promise<"done" | "retry"> {
+  let config: Config, secret: string;
+  try { ({config, secret} = configured(env)); } catch { return "retry"; }
+  if (!config.signalAudience) return "retry";
+  const now = Math.floor(Date.now() / 1000);
+  const token = signDiscovery(secret, {iss: config.sourceIssuer, aud: config.signalAudience,
+    iat: now, exp: now + 30, jti: crypto.randomUUID(), request_digest: discoveryDigest(body)});
+  try {
+    const response = await fetch(`${config.proofOrigin}/knowledge/discovery-source-signals/${encodeURIComponent(config.ownerKey)}`,
+      {method: "POST", headers: {"content-type": "application/json", authorization: `Bearer ${token}`},
+        body, redirect: "manual", signal});
+    await response.body?.cancel();
+    return response.status === 200 || response.status === 404 ? "done" : "retry";
+  } catch { return "retry"; }
 }
 
 async function centralProof(config: Config, secret: string, claims: Claims, signal: AbortSignal): Promise<void> {

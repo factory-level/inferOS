@@ -88,6 +88,36 @@ Native uploaded archive creation uses a fresh random ID, then uploads before the
 
 Responses expose only native bounded inert title, fixed audience, identity, revision, binding version and edit/publish booleans. No descriptions, prompts, credentials, bindings, live records or hidden inventory labels escape. Content policy remains authored owner-side; this endpoint does not run it.
 
+## Invalidation signals to InferOps (FAC-480)
+
+When a workspace leaves a Space, InferOps must stop showing the discovery entries bound to it. The
+three cases are an unlink (`changeSpace(null)`), a move to another Space, and deletion
+(`beginDeletion`). The Overseer records one signal in the same synchronous write as the change:
+`#putSpace` for unlink and move, the deletion transaction for deletion. Each signal goes in its
+`discoverySignals` collection. The body is fixed when it is recorded: `{v: 1, action: "invalidate",
+signal_id, source_instance, scope, reason, container_key, object_keys: null,
+valid_from_binding_version}`. The scope is the Space the workspace left. The container is the
+workspace ID. The fence is the new `spaceVersion` for an unlink or move, and `null` for a deletion,
+because nothing stays valid. A first link (`adoptCreationSpace`) records nothing, and so does a
+deployment without `signalAudience` or a Space outside `spaceIds`.
+
+`deliverDiscoverySignals` (single-flight, called from `#putSpace` with `waitUntil` and from every
+alarm pass) sends each due signal. It POSTs to `${proofOrigin}/knowledge/discovery-source-signals/${ownerKey}`
+under a fresh 30-second HS256 assertion: `iss` is `sourceIssuer`, `aud` is the separate
+`signalAudience`, and `request_digest` covers the exact body. The redirect mode is `manual`, and the
+call times out after ten seconds. A 200 or 404 removes the signal. A 404 means InferOps serves no
+such scope, so there is nothing to suppress there. Anything else backs off: 5 seconds doubling, at
+most an hour. The signal is dropped after eight attempts, with a `discovery.signal.dropped` warning.
+`#updateAlarm` wakes for the earliest pending signal. Physical deletion (`deleteAll`) waits until
+the collection is empty, so a deletion's signal is sent or dropped before its storage goes.
+
+The signal is a prompt, not the boundary. InferOps acts on it only inside the configured owner
+Space, and it can only suppress there. Until the signal arrives, and if it is dropped, the read-time
+source checks above (`getDiscoveryGadgets` refuses a deleting workspace or a Space mismatch) keep
+the entries out of search and open. Blueprint retirement on workspace deletion
+(`retireDiscoveryWorkspace`) is suppressed only by those read-time checks. A Blueprint has its own
+binding and Space, so a User-side signal for it is a follow-up.
+
 ## Bounds and failures
 
 Assertions are at most 4096 characters, requests at most 16384 UTF-8 bytes, responses at most 65536 bytes, with at most four concurrent locator lookups and one total eight-second deadline. No redirects or retries occur. Workerd rejects the Fetch `error` redirect mode, so the OS callback uses `manual` and rejects every redirect status before parsing the response; the Node caller can use `error`. Binding checks the deadline again inside its synchronous native CAS so a timed-out request cannot later mutate.
