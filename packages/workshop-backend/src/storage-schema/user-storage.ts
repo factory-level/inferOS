@@ -10,6 +10,7 @@ import type {
   WorkspaceMetadata, WorkpieceId, UserNotification, ChatTimelineHead, AttentionItem,
 } from "@gadgets/workshop-shared/api";
 import { chatKey } from "./overseer-storage.js";
+import type { DiscoveryBlueprintState, DiscoveryPublication } from "../discovery-native";
 import type { AccountDescription, GatekeeperUser } from "@gadgets/workshop-shared/gatekeeper";
 import type { DeviceSessionHandoff } from "../auth/device-session-handoff.js";
 
@@ -318,6 +319,15 @@ export function makeUserStorage(storage: DurableObjectStorage) {
       blueprints: collection<BlueprintUserRecord>()({
         primaryKey: "id",
       }),
+      // Retained independently of the native record: deletion/republication cannot reuse authority.
+      discoveryBlueprints: collection<DiscoveryBlueprintState>()({ primaryKey: "id" }),
+      discoveryPublications: collection<DiscoveryPublication>()({primaryKey: "id",
+        nonUniqueIndexes: {byWorkspace: (record: DiscoveryPublication) => record.workspaceId}}),
+      discoveryDeletedWorkspaces: collection<{id: string}>()({primaryKey: "id"}),
+      blueprintDeletions: collection<{
+        id: string; state: "pending" | "complete"; workspaceId?: string;
+        owned: boolean; uploaded: boolean; featured: boolean;
+      }>()({primaryKey: "id"}),
       libraryBlueprints: collection<LibraryBlueprintRecord>()({
         primaryKey: "id",
       }),

@@ -85,6 +85,7 @@ export async function openFakeOverseer(
   let overseer = {
     open: OverseerDurableObject.prototype.open,
     impl: {
+      initialize: async () => {},
       ownerId,
       assertGatekeeperUsable: () => {},
       sessionWatchers: new SessionWatchers(),

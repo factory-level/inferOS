@@ -1,3 +1,4 @@
+import { DiscoveryEditor } from '../features/discovery/DiscoveryEditor'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Dialog, DropdownMenu, useKumoToastManager } from '@cloudflare/kumo'
@@ -66,6 +67,8 @@ function OutputMenu({
   onOpenWorkspace,
   onRename,
   onRemove,
+  onDiscovery,
+  onSearch,
 }: {
   onOpen: () => void
   onOpenWorkspace: () => void
@@ -73,6 +76,8 @@ function OutputMenu({
   // it. See canModify().
   onRename?: () => void
   onRemove?: () => void
+  onDiscovery?: () => void
+  onSearch?: () => void
 }) {
   return (
     <div
@@ -101,6 +106,8 @@ function OutputMenu({
           <DropdownMenu.Item onClick={onOpenWorkspace} className={MENU_ITEM}>
             <Cube size={13} /> Open workspace
           </DropdownMenu.Item>
+          {onDiscovery && <DropdownMenu.Item onClick={onDiscovery} className={MENU_ITEM}>Add to search / Manage discovery</DropdownMenu.Item>}
+          {onSearch && <DropdownMenu.Item onClick={onSearch} className={MENU_ITEM}>Search this Space</DropdownMenu.Item>}
           {onRename && (
             <DropdownMenu.Item onClick={onRename} className={MENU_ITEM}>
               <PencilSimple size={13} /> Rename
@@ -143,10 +150,12 @@ type OutputActions = {
   onOpenWorkspace: () => void
   onRename?: () => void
   onRemove?: () => void
+  onDiscovery?: () => void
+  onSearch?: () => void
 }
 
 function OutputCard({
-  output, onOpen, onOpenWorkspace, onRename, onRemove,
+  output, onOpen, onOpenWorkspace, onRename, onRemove, onDiscovery, onSearch,
 }: { output: OutputSummary } & OutputActions) {
   return (
     <div
@@ -170,14 +179,14 @@ function OutputCard({
           </p>
         </div>
         <OutputMenu onOpen={onOpen} onOpenWorkspace={onOpenWorkspace}
-                    onRename={onRename} onRemove={onRemove} />
+                    onRename={onRename} onRemove={onRemove} onDiscovery={onDiscovery} onSearch={onSearch} />
       </div>
     </div>
   )
 }
 
 function OutputRow({
-  output, onOpen, onOpenWorkspace, onRename, onRemove,
+  output, onOpen, onOpenWorkspace, onRename, onRemove, onDiscovery, onSearch,
 }: { output: OutputSummary } & OutputActions) {
   return (
     <div
@@ -205,7 +214,7 @@ function OutputRow({
         </span>
       </div>
       <OutputMenu onOpen={onOpen} onOpenWorkspace={onOpenWorkspace}
-                  onRename={onRename} onRemove={onRemove} />
+                  onRename={onRename} onRemove={onRemove} onDiscovery={onDiscovery} onSearch={onSearch} />
     </div>
   )
 }
@@ -388,6 +397,7 @@ function RenameOutputDialog({
 type TypeFilter = 'all' | string
 
 function OutputsPage() {
+  const [discovery, setDiscovery] = useState<{output: OutputSummary; searchOnly: boolean} | null>(null)
   useDocumentTitle('Outputs')
   const { authenticatedApi } = useAuthenticatedApi()
   const navigate = useNavigate()
@@ -668,6 +678,8 @@ function OutputsPage() {
               <OutputCard key={outputKey(output)} output={output}
                           onOpen={() => openOutput(output)}
                           onOpenWorkspace={() => openWorkspace(output)}
+                          onDiscovery={canModify(output) ? () => setDiscovery({output, searchOnly: false}) : undefined}
+                          onSearch={() => setDiscovery({output, searchOnly: true})}
                           onRename={canModify(output) ? () => beginRename(output) : undefined}
                           onRemove={canModify(output) ? () => setRemoveOutput(output) : undefined} />
             ))}
@@ -678,13 +690,16 @@ function OutputsPage() {
               <OutputRow key={outputKey(output)} output={output}
                          onOpen={() => openOutput(output)}
                          onOpenWorkspace={() => openWorkspace(output)}
-                         onRename={canModify(output) ? () => beginRename(output) : undefined}
+                         onDiscovery={canModify(output) ? () => setDiscovery({output, searchOnly: false}) : undefined}
+                          onSearch={() => setDiscovery({output, searchOnly: true})}
+                          onRename={canModify(output) ? () => beginRename(output) : undefined}
                          onRemove={canModify(output) ? () => setRemoveOutput(output) : undefined} />
             ))}
           </div>
         )}
       </div>
 
+      {discovery && <DiscoveryEditor key={`${outputKey(discovery.output)}:${discovery.searchOnly}`} output={discovery.output} searchOnly={discovery.searchOnly} onClose={() => setDiscovery(null)} />}
       <RenameOutputDialog
         output={renameOutput}
         value={renameValue}

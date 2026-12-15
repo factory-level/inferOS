@@ -1,4 +1,7 @@
+import { discoveryEditorInstance } from "./discovery-authority";
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
+import { DiscoveryError, discoveryTarget, discoveryBlueprintRevision,
+  type DiscoveryScope, type DiscoveryTarget } from "./discovery-native";
 import type { ChatTimelineHead } from "@gadgets/workshop-shared/api";
 import { validateRpc } from "capnweb-validate";
 import { Overseer, WorkspaceMetadata, UiBundle, WorkpieceId, WorkpieceSummary, WorkpiecesSubscriber, GadgetClient, GadgetBindingInfo, GatekeeperClient, ActionLogEntry, ActionsSubscriber, ActionHistoryFilter, ActionHistoryPage, ChatGadgetPinRecord, MainlineMergeGadget, ChatCodeBase, ChatGadgetPinState, CodeChangeSubmission, CommitInfo, FileAtCommit, MAX_READ_FILES_PER_CALL, TreeNode, MergeChangesResult, AiChatMetadata, AiChatMessage, AiChatHistoryPage, AiChatSubscriber, AiChatAuthorInfo, AiModelConfig, AiToolCall, AiChatMessageBody, AgentSpawnerConfig, AGENT_SPAWNER_CONNECTION_ID, ConsoleLogSubscriber, ConsoleLogEvent, CapsuleSpecifier, CollaboratorInfo, CollaboratorRole, CollaboratorAccess, CollaboratorGrant, AffectedCollaborator, ShareLinkInfo, GatekeeperCreationSpec, ObserverConfigCallback, ObserverBindingNeed, ObserverBindingFailure, BlueprintBindingAnnotation, BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintMerge, ApplyBlueprintResult, GadgetUpstream, MessageFormatRef, isOutputIcon, SpawnerEnvTarget, BlueprintGadgetSummary, AiChatStreamEvent, BlueprintScreenshotUpload, BLUEPRINT_SCREENSHOT_R2_PREFIX, blueprintScreenshotUrl, ChatAttachmentHandle, ChatAttachmentRef, BoundHookInfo, PreApprovableAction, PresenceParticipant, PresenceSubscriber, SlashCommandChoice, SlashCommandRequest, validateBindingName, createOpenWorkspaceError, OPEN_WORKSPACE_ERROR_CODES, createGatekeeperError, GATEKEEPER_ERROR_CODES, resolveSiteName, modelKind, GadgetConnection, GadgetConnectionKeyInfo, GadgetConnectionMetadata, CONNECTION_KEY_ERROR_CODES, CONNECTION_KEY_LIFETIME_MS, MAX_CONNECTION_KEYS_PER_GADGET, createConnectionKeyError, getOpenWorkspaceErrorCode } from '@gadgets/workshop-shared/api'
@@ -1166,9 +1169,15 @@ class OverseerImpl implements AgentHooks {
   #userUpdatesRetryAt = 0;
   #userUpdateDrain?: Promise<void>;
 
-  // The tombstone fences every new open before callbacks cross an async boundary. Content is
-  // retained only until all user listings/accepted notifications have been removed durably.
-  beginDeletion(userIds: Set<string>): void {
+  // Invalidate owner-side Blueprint authority before the source tombstone. The tombstone then
+  // fences new opens; content remains until user listings/notifications are removed durably.
+  async beginDeletion(userIds: Set<string>): Promise<void> {
+    const ownerId = this.storage.ownerId.get();
+    // Empty workspaces retain the existing synchronous deletion/drain ordering. An outstanding
+    // first publication counts too: it may have invalidated its owner before storing a source row.
+    if (ownerId && (this.#blueprintTransitions.size || [...this.storage.blueprints.list({limit: 1})].length))
+      await this.users.get(this.users.idFromString(ownerId))
+      .retireDiscoveryWorkspace(this.ctx.id.toString());
     this.ctx.storage.transactionSync(() => {
       this.storage.deleting.put(true);
       for (let pending of this.storage.pendingUserUpdates.list()) userIds.add(pending.userId);
@@ -1632,13 +1641,6 @@ class OverseerImpl implements AgentHooks {
     this.ownerId = this.storage.deleting.get() ? undefined : this.storage.ownerId.get();
     this.observerLedger = new ObserverLedger(this);
 
-    // Run any pending storage migration (see storage-schema/overseer-migrations.ts) before
-    // anything else can touch storage. This must happen in the constructor (not just open())
-    // because the DO also wakes via constructor-driven agent-turn restoration below, hook
-    // deliveries, and [restore]()-based persistent callbacks. This migration is fully
-    // synchronous, so nothing can observe pre-migration state; the git-storage migration below
-    // is the asynchronous one, shielded by blockConcurrencyWhile.
-    migrateToMultiGadget(this);
     this.defaultGadgetId = this.storage.defaultGadgetId.get();
 
     this.#autoApprovalDrainer = new AutoApprovalDrainer(
@@ -1650,17 +1652,23 @@ class OverseerImpl implements AgentHooks {
         this.#addRequestCost(
             chatId, resent.usage, resent.aiGatewayLogId, resent.aiGatewayLogRoute, false));
 
-    // Mirror every gadget-registry change into the owner's outputs index. Subscribing here makes
-    // the registry the single chokepoint, so creation, acceptance, renaming, reverting and
-    // deletion all propagate without each call site remembering to. (Workspace deletion is handled
-    // by UserDurableObject.deleteWorkspace(), which drops the whole workspace's entries.)
-    this.storage.gadgets.subscribe({
-      add: () => this.markOutputsDirty(),
-      update: () => this.markOutputsDirty(),
-      remove: () => this.markOutputsDirty(),
-    });
+  }
 
-    this.ctx.blockConcurrencyWhile(async () => {
+  #initialization?: Promise<void>;
+
+  // Ordinary entrypoints await this once per incarnation. Construction itself must not migrate
+  // storage or resume work: a discovery-only wake has no authority to execute agent/provider work.
+  initialize(): Promise<void> {
+    return this.#initialization ??= this.ctx.blockConcurrencyWhile(async () => {
+      migrateToMultiGadget(this);
+      this.defaultGadgetId = this.storage.defaultGadgetId.get();
+      // As before, attach output fanout after the multi-gadget migration and before later
+      // migrations. A storage-only wake installs no runtime subscriptions.
+      this.storage.gadgets.subscribe({
+        add: () => this.markOutputsDirty(),
+        update: () => this.markOutputsDirty(),
+        remove: () => this.markOutputsDirty(),
+      });
       if (this.storage.version.get() === 1) await migrateToGitStorage(this);
       migrateToActionIndexes(this);
       migrateToWorkpieceTypes(this);
@@ -1678,8 +1686,9 @@ class OverseerImpl implements AgentHooks {
         this.#userUpdatesRetryAt = this.#scheduledAlarm ?? Date.now() + 1_000;
         this.#updateAlarm();
       }
-    // Resume outside the critical section, before blocked events are delivered. On failure,
-    // blockConcurrencyWhile already aborted the object; consume its rejection and retry on wake.
+    // Resume outside the critical section. Every ordinary entrypoint awaits this continuation.
+    // On failure blockConcurrencyWhile aborts the object and rejects its RPCs; consume the local
+    // rejection (as constructor recovery did), since the aborted invocation cannot handle it.
     }).then(() => {
       this.#resumeInterruptedAgents();
       if (this.storage.deleting.get() || [...this.storage.pendingUserUpdates.list({limit: 1})].length) {
@@ -1689,8 +1698,8 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Resume any agent turns that were left running by a previous instance of this DO (i.e. were
-  // interrupted by a server restart). Called as soon as constructor initialization completes,
-  // before any blocked event is delivered, so at the start of the alarm handler
+  // interrupted by a server restart). Called as ordinary-entrypoint initialization completes,
+  // before that entrypoint proceeds, so at the start of the alarm handler
   // it'll recognize that agents are running and wait for them.
   #resumeInterruptedAgents(): void {
     if (this.storage.deleting.get()) return;
@@ -9761,16 +9770,51 @@ class OverseerImpl implements AgentHooks {
       pack?: Uint8Array,
       screenshot?: BlueprintScreenshotUpload | null,
   ): Promise<void> {
+    return this.#withBlueprintTransition(record.id, () => this.#propagateBlueprint(record, pack, screenshot));
+  }
+
+  #blueprintTransitions = new Map<string, Promise<void>>();
+
+  async drainBlueprintTransition(id: string): Promise<void> {
+    await this.#blueprintTransitions.get(id)?.catch(() => {});
+  }
+
+  async #withBlueprintTransition(id: string, run: () => Promise<void>): Promise<void> {
+    const previous = this.#blueprintTransitions.get(id) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(run);
+    this.#blueprintTransitions.set(id, next);
+    try { await next; }
+    finally { if (this.#blueprintTransitions.get(id) === next) this.#blueprintTransitions.delete(id); }
+  }
+
+  async #propagateBlueprint(record: BlueprintGadgetRecord, pack?: Uint8Array,
+    screenshot?: BlueprintScreenshotUpload | null): Promise<void> {
     if (!this.ownerId) throw new Error("Workspace not initialized.");
+    const current = this.storage.blueprints.get(record.id);
+    if (current?.discoveryPublication !== record.discoveryPublication) throw new Error("Publication superseded.");
+    let mustExist = !!this.storage.blueprints.get(record.id);
+    const assertNotRetiring = () => {
+      const current = this.storage.blueprints.get(record.id);
+      if (record.discoveryRetiring || current?.discoveryRetiring || (mustExist && !current))
+        throw new DiscoveryError("NOT_FOUND");
+    };
+    assertNotRetiring();
 
-    let release = record.releases?.at(-1);
-    if (!pack && record.dirty && release) {
-      pack = await this.buildBlueprintPack(release.releaseCommit);
-    }
-
-    // Mark dirty.
+    const retrying = record.dirty;
+    const owner = this.users.get(this.users.idFromString(this.ownerId));
+    const generation = await owner.beginDiscoveryPublication(record.id, this.ctx.id.toString(), false);
+    if (!this.ownerId || this.storage.deleting.get()) throw new Error("Workspace deleted.");
+    assertNotRetiring();
+    // Owner invalidation has committed. Only now may local dirty state become visible.
+    record.discoveryPublication = generation;
     record.dirty = true;
     this.storage.blueprints.put(record);
+    mustExist = true;
+
+    let release = record.releases?.at(-1);
+    if (!pack && retrying && release) {
+      pack = await this.buildBlueprintPack(release.releaseCommit);
+    }
 
     // Upload the release to R2 (only when code is being created/updated).
     if (pack) {
@@ -9792,10 +9836,11 @@ class OverseerImpl implements AgentHooks {
     }
 
     // Propagate to User DO.
-    let owner = this.users.get(this.users.idFromString(this.ownerId));
+    assertNotRetiring();
     let isFeatured = await owner.updateBlueprint(
-      record.id, record.metadata, this.ctx.id.toString()
+      record.id, record.metadata, this.ctx.id.toString(), generation
     );
+    assertNotRetiring();
 
     if (isFeatured) {
       await this.ctx.exports.AdminSettings.getByName("").syncFeaturedBlueprint({
@@ -9813,13 +9858,26 @@ class OverseerImpl implements AgentHooks {
     await this.env.BLUEPRINTS.put(record.id, JSON.stringify(kvRecord));
 
     // Clear dirty flag.
+    assertNotRetiring();
     record.dirty = false;
     this.storage.blueprints.put(record);
+    if (!await owner.finishDiscoveryPublication(record.id, this.ctx.id.toString(), generation,
+        discoveryBlueprintRevision(record.metadata))) throw new Error("Publication superseded.");
   }
 
   // Delete a blueprint's propagated data (KV, R2, User DO, local).
   async deleteBlueprintPropagation(record: BlueprintGadgetRecord): Promise<void> {
+    return this.#withBlueprintTransition(record.id, () => this.#deleteBlueprintPropagation(record));
+  }
+
+  async #deleteBlueprintPropagation(record: BlueprintGadgetRecord): Promise<void> {
     if (!this.ownerId) throw new Error("Workspace not initialized.");
+    const owner = this.users.get(this.users.idFromString(this.ownerId));
+    const generation = await owner.beginDiscoveryPublication(record.id, this.ctx.id.toString(), true);
+    record.discoveryPublication = generation;
+    record.discoveryRetiring = true;
+    record.dirty = true;
+    this.storage.blueprints.put(record);
 
     // Delete from KV first (stops public access).
     await this.env.BLUEPRINTS.delete(record.id);
@@ -9829,9 +9887,8 @@ class OverseerImpl implements AgentHooks {
     await this.env.BLUEPRINT_CONTENT.delete(`${BLUEPRINT_SCREENSHOT_R2_PREFIX}${record.id}`);
 
     // Delete from User DO.
-    let owner = this.users.get(this.users.idFromString(this.ownerId));
     await this.ctx.exports.AdminSettings.getByName("").deleteFeaturedBlueprint(record.id);
-    await owner.deleteBlueprint(record.id);
+    await owner.deleteBlueprint(record.id, generation);
 
     // Delete from local collection.
     this.storage.blueprints.delete(record.id);
@@ -11632,9 +11689,87 @@ type OverseerRestoreParams = {
 export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   private impl: OverseerImpl;
 
+  /** Internal cleanup barrier only: owner has already fenced new writers; never initializes/open. */
+  drainBlueprintTransition(id: string): Promise<void> {
+    return this.impl.drainBlueprintTransition(id);
+  }
+
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     this.impl = new OverseerImpl(ctx, env);
+  }
+
+  /** Pure native binding for the session-bound discovery editor; never opens or initializes. */
+  async getDiscoveryEditorSpace(profileId: string, gadgetId: number, editing: boolean): Promise<{spaceId: string; version: number; sourceInstance: string}> {
+    const storage = this.impl.storage;
+    const spaceId = storage.spaceId.get(), version = storage.spaceVersion.get(), ownerId = storage.ownerId.get();
+    if (storage.version.get() !== OVERSEER_STORAGE_VERSION || !ownerId || !spaceId || storage.deleting.get() ||
+      !Number.isSafeInteger(version) || version <= 0) throw new Error("Discovery binding unavailable.");
+    const owner = await this.ctx.exports.UserDurableObject.get(this.ctx.exports.UserDurableObject.idFromString(ownerId)).whoamiIfExists();
+    if (!owner || storage.ownerId.get() !== ownerId || storage.spaceId.get() !== spaceId ||
+      storage.spaceVersion.get() !== version || storage.deleting.get()) throw new Error("Discovery binding changed.");
+    const sharing = new SharingManager(storage, owner.id, () => storage.ownerInvitesOnly.get(), id => this.impl.isShareableGadget(id));
+    const access = sharing.getEffectiveAccess(profileId), gadget = storage.gadgets.get(gadgetId);
+    if (!access || !accessIncludesGadget(access, gadgetId) || (editing && access.role !== "build") ||
+      gadget?.type !== "gadget" || gadget.pending) throw new Error("Discovery is not permitted for this app.");
+    if (profileId !== owner.id && this.impl.listObserverRequirements(access.role === "build" ? "workspace" : {gadgetId}).length)
+      throw new Error("Discovery source authority unavailable.");
+    return {spaceId, version, sourceInstance: discoveryEditorInstance(this.env)};
+  }
+
+  /** Pure metadata authority: never initialize, migrate, open, enroll an observer or read a provider. */
+  async getDiscoveryGadget(profileId: string, scope: DiscoveryScope, gadgetId: number): Promise<DiscoveryTarget | null | {error: "AUTHORITY_UNAVAILABLE"}> {
+    const result = await this.getDiscoveryGadgets(profileId, scope, [gadgetId], false);
+    return Array.isArray(result) ? result[0] ?? null : result;
+  }
+
+  /** Pure batch read authority; use grants cover only their explicit eligible Gadgets. */
+  async getDiscoveryGadgets(profileId: string, scope: DiscoveryScope, gadgetIds: number[], readOnly: boolean): Promise<DiscoveryTarget[] | {error: "AUTHORITY_UNAVAILABLE"}> {
+    if (gadgetIds.length > 20) return {error: "AUTHORITY_UNAVAILABLE"};
+    const storage = this.impl.storage;
+    if (storage.version.get() !== OVERSEER_STORAGE_VERSION) return {error: "AUTHORITY_UNAVAILABLE"};
+    const ownerId = storage.ownerId.get();
+    if (!ownerId || storage.deleting.get()) return [];
+    const owner = await this.ctx.exports.UserDurableObject.get(
+      this.ctx.exports.UserDurableObject.idFromString(ownerId)).whoamiIfExists();
+    // Recheck everything after the sole cross-DO await; a concurrent ordinary call may have changed it.
+    if (storage.version.get() !== OVERSEER_STORAGE_VERSION) return {error: "AUTHORITY_UNAVAILABLE"};
+    if (!owner || storage.ownerId.get() !== ownerId || storage.deleting.get() || storage.spaceId.get() !== scope.space_id)
+      return [];
+    const sharing = new SharingManager(storage, owner.id, () => storage.ownerInvitesOnly.get(),
+      id => this.impl.isShareableGadget(id));
+    const access = sharing.getEffectiveAccess(profileId);
+    if (!access || (!readOnly && access.role !== "build")) return [];
+    const targets: DiscoveryTarget[] = [];
+    for (const gadgetId of gadgetIds) {
+      if (!accessIncludesGadget(access, gadgetId)) continue;
+      const gadget = storage.gadgets.get(gadgetId);
+      if (gadget?.type !== "gadget" || gadget.pending) continue;
+      // Build admits the whole workspace. No account/provider proof can be manufactured by a pure
+      // metadata read; even a previously enrolled observer must not stand in for current proof.
+      if (profileId !== owner.id) {
+        try {
+          if (this.impl.listObserverRequirements(access.role === "build" ? "workspace" : {gadgetId}).length)
+            return {error: "AUTHORITY_UNAVAILABLE"};
+        } catch { return {error: "AUTHORITY_UNAVAILABLE"}; }
+      }
+      const version = storage.spaceVersion.get();
+      if (!Number.isSafeInteger(version) || version <= 0) return {error: "AUTHORITY_UNAVAILABLE"};
+      targets.push({...discoveryTarget(scope, this.ctx.id.toString(), `${this.ctx.id}.${gadgetId}`, "app", version,
+        gadget.commitId || `uncommitted.${storage.codeVersion.get()}`, gadget.title),
+        source_edit: access.role === "build", source_publish: access.role === "build"});
+    }
+    return targets;
+  }
+
+  /** Pure publication evidence only; a Blueprint never inherits this workspace's Space or grants. */
+  verifyDiscoveryBlueprint(ownerId: string, id: string, revision: string): number | null | {error: "AUTHORITY_UNAVAILABLE"} {
+    const storage = this.impl.storage;
+    if (storage.version.get() !== OVERSEER_STORAGE_VERSION) return {error: "AUTHORITY_UNAVAILABLE"};
+    const record = storage.blueprints.get(id);
+    return !storage.deleting.get() && storage.ownerId.get() === ownerId && record &&
+      !record.discoveryRetiring && !record.dirty && discoveryBlueprintRevision(record.metadata) === revision
+      ? record.discoveryPublication ?? null : null;
   }
 
   /**
@@ -11644,7 +11779,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    *   callable agent not yet appended to its chat. If the DO is still running when this is called,
    *   but the client has closed their browser and so isn't holding the DO alive anymore, the alarm
    *   handler takes over and holds the DO open until the work is done. If the DO died meanwhile,
-   *   the alarm wakes it (and the constructor resumes the turns and drains the calls before
+   *   the alarm wakes it (and initialization resumes the turns and drains the calls before
    *   alarm() itself runs). If the DO dies *while* the alarm is running, the system retries the
    *   alarm, picking the work up yet again.
    * - External-message responses ready to deliver, and delivered records due to be swept.
@@ -11652,6 +11787,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * See OverseerImpl.runAlarmTasks for how the concerns are run together.
    */
   async alarm(info?: AlarmInvocationInfo) {
+    await this.impl.initialize();
     await this.impl.runAlarmTasks(info?.retryCount);
   }
 
@@ -11672,6 +11808,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * index. Null unless the caller really is the owner, so nobody else can read the snapshot.
    */
   async getOutputsForOwnerBackfill(ownerId: string): Promise<WorkspaceOutputEntry[] | null> {
+    await this.impl.initialize();
     if (this.impl.ownerId !== ownerId) return null;
     return this.impl.outputsSnapshot();
   }
@@ -11684,6 +11821,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
              notifyClosed: NativeRpcStub<() => void>,
              shareKey?: string,
              configureObservers?: RpcStub<ObserverConfigCallback>): Promise<Overseer> {
+    await this.impl.initialize();
     if (this.impl.storage.deleting.get()) {
       throw createOpenWorkspaceError(OPEN_WORKSPACE_ERROR_CODES.workspaceNotFound);
     }
@@ -11844,6 +11982,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   async connectGadget(keyHash: string, notifyClosed: NativeRpcStub<() => void>,
                       endSession: NativeRpcStub<() => void>, pingSession: NativeRpcStub<() => void>)
       : Promise<GadgetConnection> {
+    await this.impl.initialize();
     let key = this.impl.liveConnectionKey(keyHash);
     let overseer: Overseer;
     try {
@@ -11882,6 +12021,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   async receiveExternalMessage(
     input: ExternalMessageSubmitInput,
   ): Promise<SubmitExternalMessageResult> {
+    await this.impl.initialize();
     if (this.impl.storage.deleting.get()) return {accepted: false, message: "Workspace was deleted."};
     if (!input.prompt.trim()) {
       return { accepted: false, message: "Please include a prompt." };
@@ -12044,11 +12184,13 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
    * workspace in a Space, after it checked the creator's live grant and before anything is bound.
    */
   async adoptCreationSpace(spaceId: string): Promise<void> {
+    await this.impl.initialize();
     this.impl.adoptCreationSpace(spaceId);
   }
 
   async initializeFromBlueprint(
       blueprintId: string, metadata: BlueprintMetadata, output?: BlueprintOutput): Promise<void> {
+    await this.impl.initialize();
     // Set the title. The default gadget (created below) inherits it.
     let { title } = metadata;
     this.impl.storage.title.put(title);
@@ -12124,10 +12266,12 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
 
   async startGatekeeperSession(
       target: BindingLoopbackTarget, caller: GatekeeperCaller): Promise<any> {
+    await this.impl.initialize();
     return this.impl.startGatekeeperSession(target, caller);
   }
 
-  startGatekeeperHook(id: number): NativeRpcStub<RpcTarget> {
+  async startGatekeeperHook(id: number): Promise<NativeRpcStub<RpcTarget>> {
+    await this.impl.initialize();
     // TODO: There's a bug in workerd, if we return the RpcTarget directly here, because it is a
     //   Proxy, serializeJsValueWithPipeline() decides it is non-pipelineable, which is incorrect.
     //   Manually wrapping in a stub works around the problem for now.
@@ -12137,6 +12281,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   async startHook(hookId: number): Promise<{
     callback: NativeRpcStub<RpcTarget>, approvalQueue: ApprovalQueue, spaceId: string | null
   }> {
+    await this.impl.initialize();
     let record = requireLiveHook(this.impl, hookId);
 
     let vendorId = record.vendorId ??
@@ -12171,26 +12316,31 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async deliverGadgetLogs(chatId: number | null, logs: ConsoleLogEvent[]) {
+    await this.impl.initialize();
     return this.impl.deliverGadgetLogs(chatId, logs);
   }
 
   async deliverCodeModeTrace(executionId: string, trace: TraceItem) {
+    await this.impl.initialize();
     return this.impl.deliverCodeModeTrace(executionId, trace);
   }
 
-  deliverCodeModeText(executionId: string, delta: string) {
+  async deliverCodeModeText(executionId: string, delta: string) {
+    await this.impl.initialize();
     return this.impl.deliverCodeModeText(executionId, delta);
   }
 
   /** Called by AgentSelfLoopback when any method is called on the `self` object. */
-  deliverAgentCallback(
+  async deliverAgentCallback(
       chatId: number, methodName: string, args: unknown[],
       initiatorUserId: string, initiatorModelId: string | null): Promise<void> {
+    await this.impl.initialize();
     return this.impl.deliverAgentCallback(
         chatId, methodName, args, initiatorUserId, initiatorModelId);
   }
 
-  [restore](params: OverseerRestoreParams): any {
+  async [restore](params: OverseerRestoreParams): Promise<any> {
+    await this.impl.initialize();
     return this.impl.restore(params);
   }
 }
@@ -12835,7 +12985,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     if (!this.impl.ownerId) return; // Another deletion may have committed while hooks were disabled.
     let readers = new Set([this.impl.ownerId, ...sharing.listCollaborators()
       .map(reader => this.impl.users.idFromName(reader.profile.id).toString())]);
-    this.impl.beginDeletion(readers);
+    await this.impl.beginDeletion(readers);
     this.impl.recordGadgetAnalytics({
       event_name: "gadget_deleted",
       user_id: this.#clientUser.id.toString(),
@@ -13942,20 +14092,14 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     let record = this.impl.storage.blueprints.get(blueprintId);
     if (!record) throw new Error("No such blueprint.");
 
-    try {
-      await this.impl.deleteBlueprintPropagation(record);
-    } catch (err) {
-      // If deletion fails partway through, mark as dirty so the user can retry.
-      record.dirty = true;
-      this.impl.storage.blueprints.put(record);
-      throw err;
-    }
+    await this.impl.deleteBlueprintPropagation(record);
   }
 
   async retryBlueprintPublish(blueprintId: string): Promise<void> {
     let record = this.impl.storage.blueprints.get(blueprintId);
     if (!record) throw new Error("No such blueprint.");
-    if (!record.dirty) return;  // nothing to retry
+    // A lost owner begin/finish response can leave a clean local row behind an unready fence.
+    // Explicit retry starts a new generation; it must not trust local dirty alone.
 
     if (record.releases === undefined) {
       // The record was last published before releases were commits, in a form that is no longer

@@ -137,14 +137,14 @@ function errorCode(body: string): string | null {
 }
 
 /** The outcome of a refresh: the rotated refresh token, or the session's end (401). */
-export type Refreshed = { refreshToken: string } | { ended: true };
+export type Refreshed = { refreshToken: string; accessToken?: string } | { ended: true };
 
 /**
  * Refreshes a kept session (`POST /auth/refresh`, which rotates the refresh token). A 401 is the
  * session's end: signed out anywhere, revoked or expired. Anything else that isn't a rotation
  * throws, and says nothing about the session. The access token InferLab returns is not kept.
  */
-export async function refreshSession(target: InferLabOriginLike, refreshToken: string): Promise<Refreshed> {
+export async function refreshSession(target: InferLabOriginLike, refreshToken: string, retainAccess = false): Promise<Refreshed> {
   const response = await inferLabFetch(target)(`${originOf(target)}/auth/refresh`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -161,11 +161,12 @@ export async function refreshSession(target: InferLabOriginLike, refreshToken: s
   } catch {
     throw new Error("InferLab returned an unreadable refresh.");
   }
-  const rotated = (parsed ?? {}) as { refreshToken?: unknown };
+  const rotated = (parsed ?? {}) as { refreshToken?: unknown; token?: unknown };
   if (typeof rotated.refreshToken !== "string" || !rotated.refreshToken) {
     throw new Error("InferLab returned an incomplete refresh.");
   }
-  return { refreshToken: rotated.refreshToken };
+  return { refreshToken: rotated.refreshToken, ...(retainAccess && typeof rotated.token === "string" &&
+    rotated.token.length <= 16384 ? {accessToken: rotated.token} : {}) };
 }
 
 /**

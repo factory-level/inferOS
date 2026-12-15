@@ -1,3 +1,4 @@
+import type { DiscoveryEditorAction, DiscoveryEditorReply } from "./discovery-editor";
 // This file defines the API that the AI Gadgets Workshop uses to talk to Adapters. Each Adapter
 // provides connectivity to some external service which AI Gadgets can then manipulate. Each
 // installation of the Gadgets Workshop may have access to different adapters, typically based on
@@ -999,6 +1000,10 @@ export interface GatekeeperUser extends WorkerEntrypoint {
    * revoked); throws when the provider could not answer, which says nothing either way.
    */
   checkSignIn?(): Promise<boolean>;
+
+  /** Narrow kept-sign-in discovery bridge, available only to the owning native session backing.
+   * No general URL, provider operation or credential-return capability. */
+  discoveryEditor?(subject: GatekeeperSubject, spaceId: string, objectKey: string, sourceInstance: string, action: DiscoveryEditorAction): Promise<DiscoveryEditorReply>;
 
   /**
    * For a sign-in account of a vendor that declares `keepsSignIn`: ends the person's provider

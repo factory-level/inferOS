@@ -1,3 +1,4 @@
+import { validateDiscoveryEditorAction, type DiscoveryEditorAction, type DiscoveryEditorReply } from "@gadgets/workshop-shared/discovery-editor";
 import { localSubscription, localSubscriptionModel, subscriptionModelIds } from "./local-subscriptions.js";
 import { RpcStub } from "capnweb";
 import type { AttentionItem, AttentionPersonalState, ChatReadState, ChatTimelineHead, UnreadStateScope, UnreadStateSubscriber, UserUnreadState, UnreadThread, UserUnreadSummary, WorkspaceUnreadSummary } from "@gadgets/workshop-shared/api";
@@ -18,6 +19,8 @@ import { chatKey, chatKeyPrefix } from "./storage-schema/overseer-storage.js";
 import { acceptedInferWorkUrl, accountSubject, attentionAuthorityFrom, cleanAttentionLabel, inferWorkOriginsFrom, requestedAttentionItems,
   type AttentionAuthority } from "./attention.js";
 import { subjectAccountName } from "./account-subject.js";
+import { DiscoveryError, discoveryBlueprintRevision, discoveryTarget, sameDiscoveryScope,
+  type DiscoveryBlueprintOwner, type DiscoveryScope, type DiscoveryTarget } from "./discovery-native";
 
 /** The most attention items one `describeAttentionItems` call may name. */
 const MAX_ATTENTION_DESCRIBE = 100;
@@ -440,14 +443,24 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     this.adminSettings = this.ctx.exports.AdminSettings;
 
     this.vendors = buildGatekeeperVendorMap(env);
-    if (this.#notificationChats.size) {
-      this.ctx.waitUntil((async () => {
+  }
+
+  #initialization?: Promise<void>;
+
+  // Storage-only reads (notably stable-subject lookup) must not send notifications on cold wake.
+  // Ordinary calls await recovery scheduling once; delivery remains background work as before.
+  #initialize(): Promise<void> {
+    return this.#initialization ??= Promise.resolve().then(async () => {
+      if (this.#notificationChats.size) {
         if (await this.ctx.storage.getAlarm() === null) await this.#armExpirySweep();
-        await this.#deliverNotifications();
-      })().catch(error => {
-        logger.warn("unread recovery deferred", {event: "chat.unread.recovery.deferred", error});
-      }));
-    }
+        this.ctx.waitUntil(this.#deliverNotifications().catch(error => {
+          logger.warn("unread recovery deferred", {event: "chat.unread.recovery.deferred", error});
+        }));
+      }
+    }).catch(error => {
+      this.#initialization = undefined;
+      throw error;
+    });
   }
 
   // Mirrors the profile into the deployment-wide user directory. Best-effort
@@ -473,7 +486,38 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
   }
 
+  /** Uses only the exact authenticated browser session's private sign-in backing. */
+  async discoveryEditor(token: string, workspaceId: string, gadgetId: number,
+      action: DiscoveryEditorAction): Promise<DiscoveryEditorReply> {
+    validateDiscoveryEditorAction(action);
+    if (!/^[0-9a-f]{64}$/.test(workspaceId) || !Number.isSafeInteger(gadgetId) || gadgetId < 0)
+      throw new Error("Invalid discovery target.");
+    await this.authenticate(token);
+    const tokenId = await tokenIdOf(token);
+    const session = tokenId === null ? undefined : this.storage.sessions.get(tokenId);
+    if (!session?.backing) throw new Error("Sign in with InferLab to manage discovery.");
+    const backingId = session.backing.id;
+    const account = this.#backingRecord(backingId)?.account;
+    const expected = accountSubject(this.storage.profile.get().id);
+    if (!account || !expected || typeof account.getAuthenticatedSubject !== "function" || typeof account.discoveryEditor !== "function")
+      throw new Error("This sign-in does not support discovery.");
+    const live = () => !!tokenId && this.storage.sessions.get(tokenId)?.backing?.id === backingId &&
+      !!this.#backingRecord(backingId);
+    const subject = await account.getAuthenticatedSubject();
+    if (!live() || subject?.issuer !== expected.issuer || subject.subject !== expected.subject)
+      throw new Error("The sign-in identity changed.");
+    const source = this.ctx.exports.OverseerDurableObject.get(this.ctx.exports.OverseerDurableObject.idFromString(workspaceId));
+    const before = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
+    if (!live()) throw new Error("The sign-in ended.");
+    const result = await account.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
+    const after = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
+    if (!live() || after.spaceId !== before.spaceId || after.version !== before.version || after.sourceInstance !== before.sourceInstance || result.spaceId !== before.spaceId)
+      throw new Error("The sign-in or native Space changed. Reopen discovery.");
+    return result;
+  }
+
   async authenticate(token: string): Promise<void> {
+    await this.#initialize();
     // A corrupt (non-Base64) token must classify as an auth failure like any other bad token,
     // not surface as the decoder's SyntaxError.
     let tokenId = await tokenIdOf(token);
@@ -573,6 +617,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * sign-out in another app reaches an open connection though nobody authenticates again.
    */
   async watchSession(token: string, ended: NativeRpcStub<() => void>): Promise<SessionWatch> {
+    await this.#initialize();
     let tokenId = await tokenIdOf(token);
     let sessions = this.storage.sessions;
     let callback = ended.dup();  // keep the stub after return
@@ -654,6 +699,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * has ended, with the same interval, back-off and one-day limit. The re-check timer calls it.
    */
   async recheckWatchedSessions(): Promise<void> {
+    await this.#initialize();
     for (let tokenId of Array.from(this.sessionWatches.counts.keys())) {
       let session = this.storage.sessions.get(tokenId);
       if (session && !session.pendingUntil) await this.#sessionLive(session);
@@ -670,6 +716,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * as done.
    */
   async signOut(token: string): Promise<void> {
+    await this.#initialize();
     let tokenId = await tokenIdOf(token);
     let session = tokenId === null ? undefined : this.storage.sessions.get(tokenId);
     if (!session) return;
@@ -720,6 +767,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * existing users can still sign in.
    */
   async authenticateFromCfAccess(email: string, allowCreate: boolean): Promise<boolean> {
+    await this.#initialize();
     const isNew = !this.storage.created.get();
     if (isNew) {
       if (!allowCreate) {
@@ -760,6 +808,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async stageDeviceSessionHandoff(publicKey: string, state: string, accessJwt?: string)
       : Promise<DeviceSessionHandoffStart> {
+    await this.#initialize();
     if (!this.storage.created.get()) {
       throw createAuthError(AUTH_ERROR_CODES.invalidSessionToken);
     }
@@ -823,6 +872,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Consume a staged handoff once and activate its pending Workshop device session, if any. */
   async consumeDeviceSessionHandoff(state: string, ticket: string): Promise<DeviceSessionHandoff | null> {
+    await this.#initialize();
     if (!isDeviceHandoffState(state)) return null;
     const presentedHash = hashPresentedSecret(ticket);
     if (!presentedHash) return null;
@@ -855,6 +905,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async login(passwordHash: Uint8Array): Promise<string | null> {
+    await this.#initialize();
     let passwordHashHash = new Uint8Array(await crypto.subtle.digest('SHA-256', passwordHash));
 
     let actualHashHash = this.storage.passwordHashHash.get();
@@ -871,6 +922,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   async createAccount(username: string, displayName: string, passwordHash: Uint8Array)
       : Promise<string | null> {
+    await this.#initialize();
     if (this.storage.created.get()) {
       return null;
     }
@@ -910,6 +962,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async loginOrCreateViaGatekeeper(name: string, allowCreate: boolean,
                                    email: string | null = name,
                                    backing?: SignInBacking): Promise<string | null> {
+    await this.#initialize();
     if (!this.storage.created.get()) {
       if (!allowCreate) return null;
       this.storage.created.put(true);
@@ -934,11 +987,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Whether this account has a password set (false for gatekeeper sign-in accounts). */
   async hasPasswordLogin(): Promise<boolean> {
+    await this.#initialize();
     return this.storage.passwordHashHash.get() !== null;
   }
 
   /** Vouch for this authenticated user using the installation's registered signing identity. */
   async authorizeNotificationDevice(): Promise<string> {
+    await this.#initialize();
     this.#countNotificationServiceCall();
     return authorizeDevice(this.env, this.#notificationSubject);
   }
@@ -948,6 +1003,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * for that device's push subscription.
    */
   async registerNotificationDevice(registration: string | WebPushSubscription): Promise<void> {
+    await this.#initialize();
     this.#countNotificationServiceCall();
     let store = typeof registration === "string"
         ? this.storage.phoneNotificationSubscriptions
@@ -958,6 +1014,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Exchange a CFOS-authorized native registration under this User DO's central subject. */
   async registerAuthorizedNotificationDevice(deviceRegistrationId: string): Promise<void> {
+    await this.#initialize();
     this.#countNotificationServiceCall();
     await this.#registerNotificationSubscription(this.storage.phoneNotificationSubscriptions,
         () => registerAuthorizedDevice(this.env, deviceRegistrationId, this.#notificationSubject));
@@ -1006,6 +1063,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /** Subscribe an authenticated client, including background listeners, to live notifications. */
   async subscribeToNotifications(
       subscriber: RpcStub<NotificationSubscriber>): Promise<RpcStub<{}>> {
+    await this.#initialize();
     subscriber = subscriber.dup();
     let token = {};
     this.#notificationSubscribers.set(token, subscriber);
@@ -1022,6 +1080,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /** See `AuthenticatedApi.setWorkspaceNotificationMute()`. */
   async setWorkspaceNotificationMute(workspaceId: string, mute: NotificationMute | null)
       : Promise<void> {
+    await this.#initialize();
     let record = this.storage.gadgets.get(workspaceId);
     if (!record) throw new Error("No such workspace belonging to user.");
     record.notificationMute = mute ?? undefined;
@@ -1110,6 +1169,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async applyReadHorizon(workspaceId: string, chatId: number, position: ChatReadPosition,
       rewind: boolean): Promise<boolean> {
+    await this.#initialize();
     if (!this.#hasWorkspace(workspaceId)) return false;
     let key = `${workspaceId}:${chatId}`;
     let current = this.#cursor(workspaceId, chatId);
@@ -1191,6 +1251,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Read inbox rows directly from the user's local projection. */
   async getUnreadThreads(): Promise<UnreadThread[]> {
+    await this.#initialize();
     return [...this.#readCursors.values()]
       .filter(cursor => this.#hasWorkspace(cursor.workspaceId) && !cursor.deleted && cursor.unreadCount > 0)
       .map(cursor => ({...this.#readState(cursor),
@@ -1204,6 +1265,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Only tracked private state for this workspace; its ordinary thread list stays source-owned. */
   async getWorkspaceUnreadState(workspaceId: string): Promise<ChatReadState[]> {
+    await this.#initialize();
     if (!this.#hasWorkspace(workspaceId)) return [];
     return [...this.#readCursors.values()]
       .filter(cursor => cursor.workspaceId === workspaceId && !cursor.deleted)
@@ -1212,6 +1274,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Rollups are calculated from the same hydrated rows as live badge updates. */
   async getUnreadSummary(): Promise<UserUnreadSummary> {
+    await this.#initialize();
     return this.#unreadSummary();
   }
 
@@ -1232,6 +1295,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async subscribeToUnreadState(scope: UnreadStateScope, subscriber: RpcStub<UnreadStateSubscriber>): Promise<RpcStub<{}>> {
+    await this.#initialize();
     subscriber = subscriber.dup();
     let token = {};
     this.#unreadSubscribers.set(token, {scope, subscriber});
@@ -1329,6 +1393,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * background, so a slow delivery never holds up the workspace.
    */
   async messageArrived(workspaceId: string, chatId: number, progress: ChatMessageProgress | null): Promise<void> {
+    await this.#initialize();
     if (!this.#hasWorkspace(workspaceId)) return;
     let key = `${workspaceId}:${chatId}`;
     if (!progress) {
@@ -1383,11 +1448,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Mark the locally known heads in one workspace read, without waking the workspace. */
   async markWorkspaceRead(workspaceId: string): Promise<void> {
+    await this.#initialize();
     this.#markRead(workspaceId);
   }
 
   /** Mark all locally known heads read; later source updates remain unread. */
   async markAllRead(): Promise<void> {
+    await this.#initialize();
     this.#markRead();
   }
 
@@ -1429,6 +1496,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * longer lists, and refused when it isn't addressed to this user.
    */
   async attentionRaised(workspaceId: string, item: AttentionItem): Promise<void> {
+    await this.#initialize();
     if (subjectAccountName(item.recipient) !== this.storage.profile.get().id) {
       throw new Error("Attention item is not addressed to this user.");
     }
@@ -1455,6 +1523,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * identity.
    */
   async getAttentionItems(): Promise<AttentionItem[]> {
+    await this.#initialize();
     let authority = this.attentionAuthority();
     let subject = accountSubject(this.storage.profile.get().id);
     if (!authority || !subject) return [];
@@ -1481,6 +1550,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Set this user's own state for one of their attention items; an unknown key is ignored. */
   async setAttentionState(itemKey: string, personal: AttentionPersonalState): Promise<void> {
+    await this.#initialize();
     let existing = this.storage.attentionItems.get(itemKey);
     if (existing && existing.personal !== personal) this.storage.attentionItems.put({...existing, personal});
   }
@@ -1492,6 +1562,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * is never shown as "no longer available".
    */
   async describeAttentionItems(itemKeys: string[]): Promise<(string | null)[]> {
+    await this.#initialize();
     if (itemKeys.length > MAX_ATTENTION_DESCRIBE) {
       throw new Error(`At most ${MAX_ATTENTION_DESCRIBE} attention items can be described at once.`);
     }
@@ -1519,6 +1590,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * again. Throws when the item is unknown, can't be opened now, or the link isn't acceptable.
    */
   async openAttentionItem(itemKey: string): Promise<{url: string}> {
+    await this.#initialize();
     let record = this.storage.attentionItems.get(itemKey);
     if (!record) throw new Error("That attention item isn't in your list.");
     let authority = this.attentionAuthority();
@@ -1546,6 +1618,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Remove the listing and its accepted work before the source is destroyed; no callback read. */
   async workspaceRemoved(workspaceId: string): Promise<void> {
+    await this.#initialize();
     await this.deleteWorkspace(workspaceId);
     await this.#armExpirySweep();
   }
@@ -1567,6 +1640,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async publishNotification(notification: UserNotification,
       retryUntil = Date.now() + NOTIFICATION_ATTEMPT_TIMEOUT_MS, retrySubscriptions?: string[]): Promise<void> {
+    await this.#initialize();
     let mute = this.storage.gadgets.get(notification.workspaceId)?.notificationMute;
     if (notification.kind === "taskCompleted" && mute &&
         ("indefinite" in mute || mute.until.getTime() > Date.now())) {
@@ -1616,6 +1690,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async changePassword(oldHash: Uint8Array, newHash: Uint8Array): Promise<void> {
+    await this.#initialize();
     let actualHashHash = this.storage.passwordHashHash.get();
     if (!actualHashHash) {
       throw new Error("This account does not use password login.");
@@ -1631,15 +1706,123 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async whoami(): Promise<AiChatAuthorInfo> {
+    await this.#initialize();
     return this.storage.profile.get();
   }
 
-  /** Like whoami(), but returns null if the account was never initialized. */
+  /** Storage-only subject lookup: no recovery, and null if the account was never initialized. */
   async whoamiIfExists(): Promise<AiChatAuthorInfo | null> {
     if (!this.storage.created.get()) {
       return null;
     }
     return this.storage.profile.get();
+  }
+
+  /** Pure native-owner lookup; no account creation, recovery, KV or provider access. */
+  getDiscoveryBlueprintOwner(profileId: string, id: string): DiscoveryBlueprintOwner | null {
+    if (this.storage.blueprintDeletions.get(id)?.state === "pending") return null;
+    if (!this.storage.created.get() || this.storage.profile.get().id !== profileId) return null;
+    const published = this.storage.blueprints.get(id);
+    const uploaded = this.storage.libraryBlueprints.get(id);
+    const metadata = published?.metadata ?? (uploaded?.uploaded ? uploaded.metadata : undefined);
+    const state = this.storage.discoveryBlueprints.get(id);
+    if (!metadata || state?.retired) return null;
+    const publication = this.storage.discoveryPublications.get(id);
+    if (published?.gadgetId && (this.storage.discoveryDeletedWorkspaces.get(published.gadgetId) ||
+        !publication?.ready || publication.workspaceId !== published.gadgetId ||
+        publication.revision !== discoveryBlueprintRevision(metadata))) return null;
+    return {metadata, ...(published?.gadgetId ? {workspaceId: published.gadgetId, publication: publication!.generation} : {}),
+      epoch: state?.epoch ?? null, version: state?.version ?? 0};
+  }
+
+  /** Recheck the exact proof after cross-DO publication verification, without initializing recovery. */
+  getDiscoveryBlueprintTarget(profileId: string, id: string, scope: DiscoveryScope,
+    epoch: string | null, revision: string, publication?: number): DiscoveryTarget | null {
+    const owner = this.getDiscoveryBlueprintOwner(profileId, id);
+    const state = this.storage.discoveryBlueprints.get(id);
+    if (!owner || owner.publication !== publication || owner.epoch !== epoch || discoveryBlueprintRevision(owner.metadata) !== revision ||
+        !state?.scope || !sameDiscoveryScope(state.scope, scope)) return null;
+    return discoveryTarget(scope, `bp.${this.ctx.id}.${state.epoch}`, id, "blueprint",
+      state.version, revision, owner.metadata.title);
+  }
+
+  /** Explicit native-owner CAS only; caller must already hold a fresh destination authority proof. */
+  bindDiscoveryBlueprint(profileId: string, id: string, scope: DiscoveryScope, expectedVersion: number,
+    epoch: string | null, revision: string, deadline: number, publication?: number): number | {conflict: number} | {error: "NOT_FOUND" | "AUTHORITY_UNAVAILABLE"} {
+    if (Date.now() >= deadline) return {error: "AUTHORITY_UNAVAILABLE"};
+    const owner = this.getDiscoveryBlueprintOwner(profileId, id);
+    if (!owner || owner.publication !== publication || discoveryBlueprintRevision(owner.metadata) !== revision)
+      return {error: "NOT_FOUND"};
+    const state = this.storage.discoveryBlueprints.get(id);
+    const current = state?.version ?? 0;
+    if (current !== expectedVersion) return {conflict: current};
+    if (owner.epoch !== epoch) return {error: "NOT_FOUND"};
+    if (state?.scope && sameDiscoveryScope(state.scope, scope)) return current;
+    if (!Number.isSafeInteger(current + 1)) return {error: "AUTHORITY_UNAVAILABLE"};
+    this.storage.discoveryBlueprints.put({id, version: current + 1, retired: false,
+      epoch: crypto.getRandomValues(new Uint8Array(16)).toHex(), scope});
+    return current + 1;
+  }
+
+  #recordDiscoveryBlueprintPublication(id: string): void {
+    const old = this.storage.discoveryBlueprints.get(id);
+    if (!old || old.retired) this.storage.discoveryBlueprints.put({id, version: old?.version ?? 0,
+      epoch: crypto.getRandomValues(new Uint8Array(16)).toHex(), retired: false});
+  }
+
+  #retireDiscoveryBlueprint(id: string): void {
+    this.#invalidateDiscoveryPublication(id);
+    const old = this.storage.discoveryBlueprints.get(id);
+    if (old?.retired) return;
+    const version = (old?.version ?? 0) + 1;
+    if (!Number.isSafeInteger(version)) throw new DiscoveryError("AUTHORITY_UNAVAILABLE");
+    this.storage.discoveryBlueprints.put({id, version, retired: true,
+      epoch: crypto.getRandomValues(new Uint8Array(16)).toHex()});
+  }
+
+  #invalidateDiscoveryPublication(id: string): void {
+    const current = this.storage.discoveryPublications.get(id);
+    if (!current) return;
+    if (!Number.isSafeInteger(current.generation + 1)) throw new Error("Publication generation exhausted.");
+    this.storage.discoveryPublications.put({...current, generation: current.generation + 1, ready: false});
+  }
+
+  /** Source writers invalidate here BEFORE changing local source state; this is the linearization point. */
+  beginDiscoveryPublication(id: string, workspaceId: string, retiring: boolean): number {
+    this.#assertBlueprintNotDeleting(id);
+    const existing = this.storage.blueprints.get(id);
+    const publication = this.storage.discoveryPublications.get(id);
+    if (this.storage.discoveryDeletedWorkspaces.get(workspaceId) ||
+        (existing?.gadgetId && existing.gadgetId !== workspaceId) ||
+        (publication && publication.workspaceId !== workspaceId)) throw new Error("Publication source unavailable.");
+    if (retiring) this.#retireDiscoveryBlueprint(id);
+    const generation = (this.storage.discoveryPublications.get(id)?.generation ?? 0) + 1;
+    if (!Number.isSafeInteger(generation)) throw new Error("Publication generation exhausted.");
+    this.storage.discoveryPublications.put({id, workspaceId, generation, ready: false});
+    return generation;
+  }
+
+  /** Make a propagated, locally clean publication selectable only if no newer invalidation won. */
+  finishDiscoveryPublication(id: string, workspaceId: string, generation: number, revision: string): boolean {
+    if (this.storage.blueprintDeletions.get(id)?.state === "pending") return false;
+    const current = this.storage.discoveryPublications.get(id);
+    const published = this.storage.blueprints.get(id);
+    if (!current || current.workspaceId !== workspaceId || current.generation !== generation ||
+        this.storage.discoveryDeletedWorkspaces.get(workspaceId) || !published ||
+        published.gadgetId !== workspaceId || discoveryBlueprintRevision(published.metadata) !== revision ||
+        this.storage.discoveryBlueprints.get(id)?.retired) return false;
+    this.storage.discoveryPublications.put({...current, revision, ready: true});
+    return true;
+  }
+
+  /** Fence every publication before a workspace tombstone, including any writer awaiting this owner. */
+  retireDiscoveryWorkspace(workspaceId: string): void {
+    this.storage.discoveryDeletedWorkspaces.put({id: workspaceId});
+    // Snapshot before writing either collection: native storage iterators share a cursor.
+    const publications = Array.from(this.storage.discoveryPublications.byWorkspace.get(workspaceId));
+    for (const publication of publications) {
+      this.#retireDiscoveryBlueprint(publication.id);
+    }
   }
 
   /**
@@ -1654,6 +1837,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       workspaceId: string, title: string, ownerProfile: AiChatAuthorInfo, role: CollaboratorRole,
       notificationBaselines: ChatAdmissionBaseline[]
   ): Promise<void> {
+    await this.#initialize();
     let record = this.storage.gadgets.get(workspaceId);
     if (record && !record.owner) {
       throw new Error("User owns this workspace; it's not shared with them.");
@@ -1710,6 +1894,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * accurate after a collaborator is downgraded.
    */
   async updateSharedWorkspaceRole(workspaceId: string, role: CollaboratorRole): Promise<void> {
+    await this.#initialize();
     let record = this.storage.gadgets.get(workspaceId);
     if (!record?.owner) return;
     record.role = role;
@@ -1723,6 +1908,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * revoked (Overseer.refreshAffectedCollaboratorListings()); it grants and revokes nothing.
    */
   async forgetSharedWorkspace(workspaceId: string): Promise<void> {
+    await this.#initialize();
     let record = this.storage.gadgets.get(workspaceId);
     if (record && record.owner) {
       this.storage.gadgets.delete(workspaceId);
@@ -1732,6 +1918,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async setOwnDisplayName(name: string): Promise<void> {
+    await this.#initialize();
     let profile = this.storage.profile.get();
     profile.name = name;
     this.storage.profile.put(profile);
@@ -1740,6 +1927,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async setOwnCommitEmail(email: string | null): Promise<void> {
+    await this.#initialize();
     let profile = this.storage.profile.get();
     if (email === null) {
       delete profile.commitEmail;
@@ -1751,6 +1939,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async listModels(kind: ModelKind = "language"): Promise<AiChatAuthorInfo[]> {
+    await this.#initialize();
     return this.#listModels(await getGatewayModels(this.env), kind);
   }
 
@@ -1779,6 +1968,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   async addModel(profile: AiChatAuthorInfo, config: RedactedAiModelConfig,
                  copySecretsFrom?: string): Promise<void> {
+    await this.#initialize();
     let models = await getGatewayModels(this.env);
     models?.refuseUserModel();
     let source: AiModelConfig | undefined;
@@ -1793,11 +1983,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async getModelConfig(id: string): Promise<{profile: AiChatAuthorInfo, config: RedactedAiModelConfig}> {
+    await this.#initialize();
     let {profile, config} = this.#getHandAddedModel(id, await getGatewayModels(this.env));
     return {profile, config: redactModelConfig(config)};
   }
 
   async updateModel(profile: AiChatAuthorInfo, config: RedactedAiModelConfig): Promise<void> {
+    await this.#initialize();
     let models = await getGatewayModels(this.env);
     models?.refuseUserModel();
     let stored = this.#getHandAddedModel(profile.id, models).config;
@@ -1839,6 +2031,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async deleteModel(id: string): Promise<void> {
+    await this.#initialize();
     // In AI Gateway mode, don't allow deleting the gateway's own models, whatever their mode.
     let model = (await getGatewayModels(this.env))?.get(id);
     if (model) throw new Error(`Cannot delete built-in model "${model.name}".`);
@@ -1847,6 +2040,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async setQuickModel(id: string | null): Promise<void> {
+    await this.#initialize();
     if (id !== null && isCloudflareLimitsEnabled(this.env)) {
       throw new Error("Quick tasks run on the deployment's own model while it applies " +
           "Cloudflare usage limits.");
@@ -1855,6 +2049,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async getQuickModel(): Promise<null | string> {
+    await this.#initialize();
     return this.#chosenQuickModel(await getGatewayModels(this.env))?.profile.id ?? null;
   }
 
@@ -1869,10 +2064,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async getPreferredModel(): Promise<string | null> {
+    await this.#initialize();
     return this.storage.preferredModel.get();
   }
 
   async setPreferredModel(id: string | null): Promise<void> {
+    await this.#initialize();
     if (id !== null) {
       // Any model that resolves is accepted, hidden ones included (see getExternalMessageChatContext()).
       if (!this.#resolveModel(id, await getGatewayModels(this.env))) {
@@ -1883,10 +2080,12 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async isOnboardingCompleted(): Promise<boolean> {
+    await this.#initialize();
     return this.storage.onboardingCompleted.get();
   }
 
   async completeOnboarding(): Promise<void> {
+    await this.#initialize();
     this.storage.onboardingCompleted.put(true);
   }
 
@@ -1900,6 +2099,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * connected (or signed in with) Cloudflare.
    */
   async getCloudflareGatekeeperAccount(): Promise<Fetcher<CloudflareGatekeeperUser> | null> {
+    await this.#initialize();
     let nextAccountId = this.storage.nextAccountId.get();
     for (let id = 0; id < nextAccountId; id++) {
       let rec: ConnectedAccountRecord | undefined;
@@ -1913,11 +2113,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** The AI Gateway billing state (selected account + cached balance), or null if unset. */
   async getCloudflareBilling(): Promise<CloudflareBilling | null> {
+    await this.#initialize();
     return this.storage.cloudflareBilling.get();
   }
 
   /** Update the cached credit balance for the billed account. */
   async updateCloudflareCredits(creditsRemaining: number | null): Promise<void> {
+    await this.#initialize();
     let record = this.storage.cloudflareBilling.get() ?? {};
     record.creditsRemaining = creditsRemaining;
     record.creditsUpdatedAt = Date.now();
@@ -1929,6 +2131,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * old account).
    */
   async setCloudflareAccountSelection(accountId: string, accountName?: string): Promise<void> {
+    await this.#initialize();
     let record = this.storage.cloudflareBilling.get() ?? {};
     record.accountId = accountId;
     record.accountName = accountName;
@@ -1950,6 +2153,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Read the current daily quota state without counting a call. */
   async checkDailyLlmCount(limit: number): Promise<DailyQuotaResult> {
+    await this.#initialize();
     let day = utcDayKey();
     let used = this.#dailyUsed(day);
     return { withinLimits: used < limit, remaining: Math.max(0, limit - used), limit, used,
@@ -1962,6 +2166,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * so a blocked request never counts.
    */
   async consumeDailyLlmCall(limit: number): Promise<DailyQuotaResult> {
+    await this.#initialize();
     let day = utcDayKey();
     let used = this.#dailyUsed(day);
     if (used >= limit) {
@@ -1976,6 +2181,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /** DO NOT MAKE PUBLIC -- returns API keys. Pure read: call sites replay it across DO resets
    * via retryOnDoReset, so it must stay free of writes and side effects. */
   async getChatContext(modelId: string | null): Promise<UserChatContext> {
+    await this.#initialize();
     return this.#getChatContext(modelId, await getGatewayModels(this.env));
   }
 
@@ -2004,6 +2210,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async getExternalMessageChatContext(existingChatModelId: string | null): Promise<UserChatContext> {
+    await this.#initialize();
     // An existing chat keeps its model while it still resolves, even once no longer offered. A new
     // conversation takes the user's preferred model only while it is still offered, as the web
     // composer does with its stored choice, and otherwise the first available model.
@@ -2030,6 +2237,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async listWorkspaces(): Promise<WorkspaceMetadataWithTimestamps[]> {
+    await this.#initialize();
     let result: WorkspaceMetadataWithTimestamps[] = [];
     for (let workspace of this.storage.gadgets.list()) {
       if (isFullyCreated(workspace)) {
@@ -2040,6 +2248,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async updateTitle(workspaceId: string, title: string) {
+    await this.#initialize();
     let record = this.storage.gadgets.get(workspaceId);
     if (!record) {
       throw new Error("No such workspace belonging to user.");
@@ -2050,6 +2259,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   /** Records the InferLab Space the Overseer now holds for this workspace; null is none. */
   async updateSpace(workspaceId: string, spaceId: string | null) {
+    await this.#initialize();
     let record = this.storage.gadgets.get(workspaceId);
     if (!record) {
       throw new Error("No such workspace belonging to user.");
@@ -2059,6 +2269,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async updatePinned(workspaceId: string, pinned: boolean) {
+    await this.#initialize();
     let record = this.storage.gadgets.get(workspaceId);
     if (!record) {
       throw new Error("No such workspace belonging to user.");
@@ -2068,20 +2279,24 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async getWorkspace(id: string): Promise<WorkspaceMetadata | null> {
+    await this.#initialize();
     return this.storage.gadgets.get(id) || null;
   }
 
   async newWorkspace(id: string, title: string, spaceId: string | null = null): Promise<void> {
+    await this.#initialize();
     let created = new Date();
     this.storage.gadgets.put({id, title, created, spaceId});
   }
 
   async ensureWorkspaceRegistered(id: string, title: string): Promise<void> {
+    await this.#initialize();
     if (this.storage.gadgets.get(id)) return;
     await this.newWorkspace(id, title);
   }
 
   async setWorkspaceLastActive(id: string, time: Date, totalCost: number | undefined): Promise<void> {
+    await this.#initialize();
     let workspace = this.storage.gadgets.get(id);
     if (workspace) {
       workspace.lastActive = time;
@@ -2093,6 +2308,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async deleteWorkspace(id: string): Promise<void> {
+    await this.#initialize();
     this.storage.gadgets.delete(id);
     this.storage.outputs.byWorkspace.delete(id);
     this.#forgetUnreadWorkspace(id);
@@ -2106,7 +2322,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * A workspace the user no longer tracks (deleted, or a shared one they dismissed) has its
    * entries dropped.
    */
-  syncWorkspaceOutputs(workspaceId: string, entries: WorkspaceOutputEntry[]): void {
+  async syncWorkspaceOutputs(workspaceId: string, entries: WorkspaceOutputEntry[]): Promise<void> {
+    await this.#initialize();
     this.storage.outputs.byWorkspace.delete(workspaceId);
     if (!this.storage.gadgets.get(workspaceId)) return;
     for (let entry of entries) {
@@ -2115,6 +2332,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async listOutputs(): Promise<ListOutputsResult> {
+    await this.#initialize();
     let catchingUp = await this.#backfillOutputs();
     return {outputs: this.#readOutputs(), catchingUp};
   }
@@ -2149,7 +2367,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     let firstError: unknown;
     for (let [index, result] of results.entries()) {
       if (result.status === "fulfilled") {
-        if (result.value) this.syncWorkspaceOutputs(targets[index], result.value);
+        if (result.value) await this.syncWorkspaceOutputs(targets[index], result.value);
       } else {
         if (failureCount === 0) firstError = result.reason;
         ++failureCount;
@@ -2202,7 +2420,16 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   // --- Blueprint methods (called by Overseer during propagation) ---
 
-  async updateBlueprint(id: string, metadata: BlueprintMetadata, gadgetId: string): Promise<boolean> {
+  async updateBlueprint(id: string, metadata: BlueprintMetadata, gadgetId: string, publication?: number): Promise<boolean> {
+    await this.#initialize();
+    this.#assertBlueprintNotDeleting(id);
+    if (publication === undefined) this.beginDiscoveryPublication(id, gadgetId, false);
+    else {
+      const current = this.storage.discoveryPublications.get(id);
+      if (current?.workspaceId !== gadgetId || current.generation !== publication ||
+          this.storage.discoveryDeletedWorkspaces.get(gadgetId)) throw new Error("Publication superseded.");
+    }
+    this.#recordDiscoveryBlueprintPublication(id);
     let existing = this.storage.blueprints.get(id);
     // Preserve the featured bit across metadata-only/code updates.
     let featured = existing?.featured === true;
@@ -2211,6 +2438,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async importBlueprint(id: string, metadata: BlueprintMetadata): Promise<void> {
+    await this.#initialize();
+    this.#assertBlueprintNotDeleting(id);
+    this.#invalidateDiscoveryPublication(id);
+    this.#recordDiscoveryBlueprintPublication(id);
     this.storage.libraryBlueprints.put({
       id,
       metadata,
@@ -2219,17 +2450,25 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     });
   }
 
-  async deleteBlueprint(id: string): Promise<void> {
+  async deleteBlueprint(id: string, publication?: number): Promise<void> {
+    await this.#initialize();
+    this.#assertBlueprintNotDeleting(id);
+    if (publication !== undefined && this.storage.discoveryPublications.get(id)?.generation !== publication)
+      throw new Error("Publication superseded.");
+    this.#retireDiscoveryBlueprint(id);
     this.storage.blueprints.delete(id);
     this.storage.pinnedBlueprints.put(
       this.storage.pinnedBlueprints.get().filter(existing => existing !== id));
   }
 
-  isBlueprintPinned(id: string): boolean {
+  async isBlueprintPinned(id: string): Promise<boolean> {
+    await this.#initialize();
     return this.storage.pinnedBlueprints.get().includes(id);
   }
 
   async setBlueprintPinned(id: string, pinned: boolean): Promise<void> {
+    await this.#initialize();
+    if (pinned) this.#assertBlueprintNotDeleting(id);
     let pinnedBlueprints = this.storage.pinnedBlueprints.get().filter(existing => existing !== id);
 
     if (pinned) {
@@ -2243,6 +2482,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async addBlueprintToLibrary(id: string): Promise<void> {
+    await this.#initialize();
     let kvRecord = await readBlueprintKvRecord(this.env, id);
     if (!kvRecord) {
       throw new Error("Blueprint not found.");
@@ -2264,6 +2504,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async removeBlueprintFromLibrary(id: string): Promise<void> {
+    await this.#initialize();
     let record = this.storage.libraryBlueprints.get(id);
     if (!record) {
       return;
@@ -2278,22 +2519,54 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async isBlueprintInLibrary(id: string): Promise<{ uploaded: boolean } | null> {
+    await this.#initialize();
     const record = this.storage.libraryBlueprints.get(id);
     if (!record) return null;
     return { uploaded: record.uploaded };
   }
 
   async deleteOwnedBlueprint(id: string): Promise<void> {
+    await this.#initialize();
     if (isReservedBlueprintKey(id)) {
       throw new Error("Blueprint not found.");
     }
 
-    let publishedRecord = this.storage.blueprints.get(id);
+    const running = this.#blueprintDeletions.get(id);
+    if (running) return running;
+    const deletion = this.#deleteOwnedBlueprint(id).finally(() => this.#blueprintDeletions.delete(id));
+    this.#blueprintDeletions.set(id, deletion);
+    return deletion;
+  }
+
+  #blueprintDeletions = new Map<string, Promise<void>>();
+
+  #assertBlueprintNotDeleting(id: string): void {
+    if (this.storage.blueprintDeletions.get(id)?.state === "pending")
+      throw new Error("Blueprint deletion in progress. Retry deletion to finish cleanup.");
+  }
+
+  async #deleteOwnedBlueprint(id: string): Promise<void> {
+    const publishedRecord = this.storage.blueprints.get(id);
     let libraryRecord = this.storage.libraryBlueprints.get(id);
     let uploadedRecord = libraryRecord?.uploaded ? libraryRecord : undefined;
+    let deletion = this.storage.blueprintDeletions.get(id);
+    if (deletion?.state === "complete" && !publishedRecord && !uploadedRecord) return;
+    if (deletion?.state !== "pending") {
+      const publication = this.storage.discoveryPublications.get(id);
+      deletion = {id, state: "pending", workspaceId: publishedRecord?.gadgetId ?? publication?.workspaceId,
+        owned: !!(publishedRecord || uploadedRecord || publication), uploaded: !!uploadedRecord,
+        featured: publishedRecord?.featured === true};
+      this.storage.blueprintDeletions.put(deletion);
+      if (deletion.owned) this.#retireDiscoveryBlueprint(id);
+    }
+    // New source writers are refused at their owner begin gate. Drain writers that already
+    // passed it (including prefix-wide source deletion) before starting any owner cleanup.
+    if (deletion.workspaceId) await this.ctx.exports.OverseerDurableObject.get(
+      this.ctx.exports.OverseerDurableObject.idFromString(deletion.workspaceId)).drainBlueprintTransition(id);
     let kvRecord = await readBlueprintKvRecord(this.env, id);
 
-    if (!publishedRecord && !uploadedRecord && !kvRecord) {
+    if (!deletion.owned && !kvRecord) {
+      this.storage.blueprintDeletions.put({...deletion, state: "complete"});
       throw new Error("Blueprint not found.");
     }
 
@@ -2301,7 +2574,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       if (kvRecord.ownerId !== this.ctx.id.toString()) {
         throw new Error("You don't own this blueprint.");
       }
-
+      deletion = {...deletion, owned: true};
+      this.storage.blueprintDeletions.put(deletion);
+    }
+    if (deletion.owned) {
       // Delete all R2 objects with the blueprint ID prefix.
       await deleteBlueprintContent(this.env, id);
       await this.env.BLUEPRINT_CONTENT.delete(`${BLUEPRINT_SCREENSHOT_R2_PREFIX}${id}`);
@@ -2310,20 +2586,21 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       await this.env.BLUEPRINTS.delete(id);
     }
 
-    if (publishedRecord?.featured === true) {
+    if (deletion.featured) {
       await this.adminSettings.getByName("").deleteFeaturedBlueprint(id);
     }
 
-    if (publishedRecord) {
-      this.storage.blueprints.delete(id);
-    }
-    if (uploadedRecord) {
+    this.storage.blueprints.delete(id);
+    if (deletion.uploaded) {
       this.storage.libraryBlueprints.delete(id);
     }
-    await this.setBlueprintPinned(id, false);
+    this.storage.pinnedBlueprints.put(this.storage.pinnedBlueprints.get().filter(existing => existing !== id));
+    // No cleanup awaits may follow release of this fence. Failure/reset leaves it pending.
+    this.storage.blueprintDeletions.put({...deletion, state: "complete"});
   }
 
   async isBlueprintFeatured(id: string): Promise<boolean | null> {
+    await this.#initialize();
     let record = this.storage.blueprints.get(id);
     if (!record) {
       return null;
@@ -2333,6 +2610,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async setBlueprintFeatured(id: string, featured: boolean): Promise<void> {
+    await this.#initialize();
+    this.#assertBlueprintNotDeleting(id);
     let record = this.storage.blueprints.get(id);
     if (!record) {
       throw new Error("No such blueprint.");
@@ -2342,12 +2621,14 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     this.storage.blueprints.put(record);
   }
 
-  getBlueprint(id: string): BlueprintUserSummary | null {
+  async getBlueprint(id: string): Promise<BlueprintUserSummary | null> {
+    await this.#initialize();
     let record = this.storage.blueprints.get(id);
     return record ? this.blueprintSummary(record, new Set(this.storage.pinnedBlueprints.get())) : null;
   }
 
   async listBlueprints(): Promise<BlueprintUserSummary[]> {
+    await this.#initialize();
     let result: BlueprintUserSummary[] = [];
     let pinnedBlueprintIds = new Set(this.storage.pinnedBlueprints.get());
     for (let record of this.storage.blueprints.list()) {
@@ -2380,6 +2661,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async listLibraryBlueprints(): Promise<BlueprintLibrarySummary[]> {
+    await this.#initialize();
     let result: BlueprintLibrarySummary[] = [];
     let pinnedBlueprintIds = new Set(this.storage.pinnedBlueprints.get());
     for (let record of this.storage.libraryBlueprints.list()) {
@@ -2397,6 +2679,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   async listGatekeeperVendors(filter: GatekeeperVendorFilter = {})
       : Promise<GatekeeperVendorInfo[]> {
+    await this.#initialize();
     let options = {
       userId: this.storage.profile.get().id
     };
@@ -2444,6 +2727,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async connectAccount(vendorId: string, resourceUrlPatterns?: string[]): Promise<ConnectFlowStart> {
+    await this.#initialize();
     let vendor = this.vendors.get(vendorId);
     if (!vendor) {
       throw new Error("No such service: " + vendorId);
@@ -2525,6 +2809,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * offered.)
    */
   async listAddableGatekeepers(): Promise<GatekeeperVendorInfo[]> {
+    await this.#initialize();
     let config = await readAdminConfig(this.env);
     return (await this.#ambientVendors())
         .filter(({vendorId}) =>
@@ -2541,7 +2826,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * Opt into an ambient gatekeeper on demand: mint its connected account for this user (no OAuth).
    * Only when the vendor's mode isn't "disabled" and the user has no account yet. Idempotent.
    */
-  provisionAmbientAccount(vendorId: string): Promise<void> {
+  async provisionAmbientAccount(vendorId: string): Promise<void> {
+    await this.#initialize();
     vendorId = vendorId.toLowerCase();
     let inFlight = this.#provisionPromises.get(vendorId);
     if (inFlight) return inFlight;
@@ -2635,6 +2921,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * `description.providesUi` (management-UI listing).
    */
   async listProvidedAccounts(): Promise<ProvidedAccountInfo[]> {
+    await this.#initialize();
     await this.#ensureAutoProvisionedAccounts();
     let config = await readAdminConfig(this.env);
     let result: ProvidedAccountInfo[] = [];
@@ -2656,6 +2943,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async getSingletonGatekeeperClass(accountId: number)
       : Promise<DurableObjectClass<Gatekeeper<any>> | null> {
+    await this.#initialize();
     let record = this.storage.connectedAccounts.get(accountId);
     // Present only when description.singleton is set; gate on that, then call through the derived
     // SingletonAccountStub view (see its definition for why the cast is needed).
@@ -2670,6 +2958,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async startAccountAppUi(
       accountId: number, options: Pick<AppUiContext, "isAdmin">,
   ): Promise<GatekeeperUiFrame> {
+    await this.#initialize();
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record?.description.providesUi) throw new Error("No such app.");
     let userSelectionExchange = this.ctx.exports.GatekeeperUserSelectionExchangeImpl({
@@ -2704,6 +2993,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async createGatekeeperUserSelection(
       appAccountId: number, selectedUserId: string,
   ): Promise<GatekeeperUserSelection | null> {
+    await this.#initialize();
     let app = await this.#uiAccountRecord(appAccountId);
     if (!app) throw new Error("No such app.");
     let selectedId = this.ctx.exports.UserDurableObject.idFromName(selectedUserId);
@@ -2733,6 +3023,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async redeemGatekeeperUserSelection(
       appAccountId: number, ticket: string,
   ): Promise<RedeemedGatekeeperUserSelection[]> {
+    await this.#initialize();
     let ticketHash = await hashPresentedSecret(ticket);
     let record = ticketHash === undefined
         ? undefined : this.storage.pendingUserSelections.get(ticketHash);
@@ -2756,6 +3047,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async ensureAccountResources(accountId: number, resourceUrlPatterns: string[])
       : Promise<ConnectFlowStart | null> {
+    await this.#initialize();
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
     let { url } = await record.account.ensureResources(resourceUrlPatterns);
@@ -2782,6 +3074,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async subscribeConnectedAccounts(
       subscriber: RpcStub<ConnectedAccountsSubscriber>, filter?: ConnectedAccountsFilter)
       : Promise<RpcStub<{}>> {
+    await this.#initialize();
     if (filter?.includeForcedAutoProvisionedAccounts) await this.#ensureAutoProvisionedAccounts();
 
     let connectedAccounts = this.storage.connectedAccounts;
@@ -2903,6 +3196,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async disconnectAccount(accountId: number): Promise<void> {
+    await this.#initialize();
     let account = this.storage.connectedAccounts.get(accountId);
     if (account) {
       if (account.autoProvisioned) {
@@ -2944,6 +3238,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async reconnectAccount(accountId: number): Promise<ConnectFlowStart> {
+    await this.#initialize();
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
     let { url } = await record.account.reconnect();
@@ -2953,6 +3248,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async startResourceConfigurator(
       accountId: number,
       resourceUrlPattern: string): Promise<ResourceConfiguratorFrame> {
+    await this.#initialize();
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
     return record.account.startResourceConfigurator(resourceUrlPattern);
@@ -2960,6 +3256,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   async startCreationConfigurator(accountId: number, resourceUrlPattern: string)
       : Promise<GatekeeperUiFrame> {
+    await this.#initialize();
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
     return (record.account as unknown as CreationConfiguratorStub)
@@ -2977,6 +3274,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async linkConnectedAccountFromLogin(
       account: Fetcher<GatekeeperUser>, vendorId: string, expiresAt?: Date): Promise<number> {
+    await this.#initialize();
     let description = await account.describe();
     let uniqueName = description.uniqueName;
 
@@ -3046,6 +3344,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async putConnectedAccount(record: ConnectedAccountRecord) {
+    await this.#initialize();
     let uniqueName = record.description.uniqueName;
     if (uniqueName &&
         this.#findConnectedAccountByIdentity(record.vendorId, uniqueName, record.id)) {
@@ -3060,6 +3359,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async markCredentialsExpired(accountId: number) {
+    await this.#initialize();
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
 
@@ -3070,6 +3370,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   }
 
   async markCredentialsRestored(accountId: number, expiresAt?: Date) {
+    await this.#initialize();
     let record = this.storage.connectedAccounts.get(accountId);
     if (!record) throw new Error("No such account.");
 
@@ -3098,6 +3399,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * check that the ticket the flow produces came back through that popup.
    */
   async openConnectFlow(accountId: number): Promise<string> {
+    await this.#initialize();
     let { secret, hash: nonceHash } = await newSecretToken();
     let expiresAt = new Date(Date.now() + CONNECT_FLOW_LIFETIME_MS);
     this.storage.pendingConnectFlows.put({ nonceHash, accountId, expiresAt });
@@ -3122,6 +3424,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   /** A gatekeeper finished a connect flow for a reserved account id; stage it until confirmed. */
   async stagePendingConnect(accountId: number, account: Fetcher<GatekeeperUser>, vendorId: string,
                             credentialExpiresAt?: Date): Promise<ConnectHandoff> {
+    await this.#initialize();
     let description = await account.describe();
     return this.#stagePendingHandoff({
       kind: "connect", accountId, credentialExpiresAt, connect: { account, description, vendorId },
@@ -3132,8 +3435,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * A gatekeeper finished a reconnect/ensureResources flow; its credentials stay staged there under
    * `stageId`, which commitReconnect() names so the ticket activates exactly those credentials.
    */
-  stagePendingRestore(accountId: number, stageId: string, credentialExpiresAt?: Date)
+  async stagePendingRestore(accountId: number, stageId: string, credentialExpiresAt?: Date)
       : Promise<ConnectHandoff> {
+    await this.#initialize();
     return this.#stagePendingHandoff({ kind: "restore", accountId, stageId, credentialExpiresAt });
   }
 
@@ -3147,6 +3451,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * reachable in a gatekeeper with nothing to revoke it.
    */
   async completeConnectHandoff(ticket: string, nonce: string): Promise<void> {
+    await this.#initialize();
     let [ticketHash, nonceHash] =
         await Promise.all([hashPresentedSecret(ticket), hashPresentedSecret(nonce)]);
     let record: PendingHandoffRecord | undefined;
@@ -3265,6 +3570,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * device handoffs and sessions. Device handoff cleanup also deletes its unactivated session.
    */
   async alarm(): Promise<void> {
+    await this.#initialize();
     // A stalled workspace/push service must not prevent unrelated auth expiry cleanup.
     let deliveries = Promise.allSettled([this.#deliverNotifications(), this.#flushBadge()]);
     let now = Date.now();
@@ -3308,6 +3614,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
   async getGatekeeperClassFor(accountId: number, url: string)
       : Promise<{class: DurableObjectClass<Gatekeeper<any>>, vendorId: string,
                   typeUrlPattern: string}> {
+    await this.#initialize();
     let account = this.storage.connectedAccounts.get(accountId);
     if (!account) throw new Error("No such account.");
     let {class: cls, resource} = await account.account.getGatekeeperClassFor(url);
@@ -3325,6 +3632,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
                                  configuration?: string)
       : Promise<{class: DurableObjectClass<Gatekeeper<any>>, typeUrlPattern: string,
                   action: ActionDescription}> {
+    await this.#initialize();
     let vendor = this.vendors.get(vendorId);
     if (!vendor) throw new Error(`Unknown vendor "${vendorId}".`);
     let advertised = (await vendor.getSupportedResources({ userId: this.storage.profile.get().id }))
@@ -3383,6 +3691,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    */
   async getVerifier(accountId: number, expectedVendorId: string)
       : Promise<Fetcher<GatekeeperUserVerifier> | null> {
+    await this.#initialize();
     let account = this.storage.connectedAccounts.get(accountId);
     if (!account) return null;
     if (account.vendorId !== expectedVendorId) {
@@ -3420,6 +3729,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * and need not be the same accounts the user had when the ticket was minted.
    */
   async selectableGatekeeperUsers(vendorId: string): Promise<RedeemedGatekeeperUserSelection[]> {
+    await this.#initialize();
     let accounts = await this.#eligibleGatekeeperAccounts(vendorId);
     if (accounts.length === 0) return [];
     let profile = { displayName: this.storage.profile.get().name };
@@ -3433,6 +3743,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
    * if it no longer exists.
    */
   async describeConnectedAccount(accountId: number): Promise<AccountDescription | null> {
+    await this.#initialize();
     let account = this.storage.connectedAccounts.get(accountId);
     return account ? account.description : null;
   }

@@ -336,6 +336,16 @@ describe("UserDurableObject notifications", () => {
     fetcher.mockResolvedValue(new Response(null, {status: 202}));
     await runInDurableObject(stub, async (user, ctx) => {
       user["env"] = {...user["env"], ...INSTALL};
+      // Stable-subject discovery may wake this object, but must neither deliver queued alerts
+      // nor consume their recovery alarm. The following ordinary alarm still retries them.
+      const storage = makeUserStorage(ctx.storage);
+      const queued = [...storage.notificationOutbox.list()];
+      const alarm = await ctx.storage.getAlarm();
+      await user.whoamiIfExists();
+      await user.whoamiIfExists();
+      expect(fetcher).not.toHaveBeenCalled();
+      expect([...storage.notificationOutbox.list()]).toEqual(queued);
+      expect(await ctx.storage.getAlarm()).toBe(alarm);
       await user.alarm();
       expect([...makeUserStorage(ctx.storage).notificationOutbox.list()]).toEqual([]);
       expect(makeUserStorage(ctx.storage).chatReadCursors.get(`${NOTIFICATION.workspaceId}:${NOTIFICATION.chatId}`))
