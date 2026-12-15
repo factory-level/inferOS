@@ -28,6 +28,7 @@ export const DiscoveryEditorSession = ({
     searchOnly ? "search" : "edit",
   );
   const [generation, setGeneration] = useState(0);
+  const [draft, setDraft] = useState<{ entryId: string; revision: number } | null>(null);
   const requestEpoch = useRef(0);
   const [scopeChanged, setScopeChanged] = useState(false);
   useLayoutEffect(() => {
@@ -58,6 +59,7 @@ export const DiscoveryEditorSession = ({
         setScopeChanged(true);
         observedScope.current = null;
         setGeneration((g) => g + 1);
+        setDraft(null);
         setSelection({
           target: { kind: "app", objectKey: `${output.workspaceId}.${output.workpieceId}` },
         });
@@ -77,6 +79,7 @@ export const DiscoveryEditorSession = ({
   const choose = (selected: DiscoveryEditorSelection) => {
     requestEpoch.current++;
     setScopeChanged(false);
+    setDraft(null);
     setSelection(selected);
     setGeneration((g) => g + 1);
     setTab("edit");
@@ -94,7 +97,7 @@ export const DiscoveryEditorSession = ({
         </Dialog.Title>
         <Dialog.Description className="mt-2 text-kumo-subtle">
           {searchOnly
-            ? "Search explicitly indexed native targets you can use."
+            ? "Search what people with access to this Space find: explicitly indexed native targets you can use."
             : "Save private metadata, review the exact revision and explicitly request indexing. Native app edits never enroll it."}
         </Dialog.Description>
         {!searchOnly && (
@@ -102,7 +105,7 @@ export const DiscoveryEditorSession = ({
             <WorkshopButton onClick={() => setTab("edit")}>Edit selected entry</WorkshopButton>
             <WorkshopButton onClick={() => setTab("target")}>Choose target</WorkshopButton>
             <WorkshopButton onClick={() => setTab("list")}>Manage entries</WorkshopButton>
-            <WorkshopButton onClick={() => setTab("search")}>Test search</WorkshopButton>
+            <WorkshopButton onClick={() => setTab("search")}>Search this Space</WorkshopButton>
           </nav>
         )}
         {scopeChanged && (
@@ -121,6 +124,7 @@ export const DiscoveryEditorSession = ({
                     ? (output.title ?? "")
                     : ""
                 }
+                onEntryChange={setDraft}
               />
             </div>
           )}
@@ -134,7 +138,7 @@ export const DiscoveryEditorSession = ({
               onSelect={(target) => choose({ target })}
             />
           )}
-          {tab === "search" && <DiscoverySearch call={call} onClose={onClose} />}
+          {tab === "search" && <DiscoverySearch call={call} draft={draft} onClose={onClose} />}
         </div>
         <div className="mt-4 flex justify-end">
           <WorkshopButton onClick={onClose}>Close</WorkshopButton>
