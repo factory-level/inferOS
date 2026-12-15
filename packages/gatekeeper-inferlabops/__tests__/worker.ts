@@ -299,8 +299,9 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
   async discoveryEditor(accountId: string, subject: GatekeeperSubject, spaceId: string, objectKey: string,
       sourceInstance: string, action: DiscoveryEditorAction): Promise<{ value?: DiscoveryEditorReply; error?: string }> {
     try {
-      const user = this.#exports.OperationsUser({ props: { accountId } }) as unknown as Fetcher<GatekeeperUser>;
-      return { value: await user.discoveryEditor!(subject, spaceId, objectKey, sourceInstance, action) };
+      const user = this.#exports.OperationsUser({ props: { accountId } });
+      if (typeof user.discoveryEditor !== "function") throw new Error("OperationsUser has no discovery editor.");
+      return { value: await user.discoveryEditor(subject, spaceId, objectKey, sourceInstance, action) };
     } catch (error) {
       return { error: (error as Error).message };
     }
