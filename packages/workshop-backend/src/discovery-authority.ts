@@ -38,7 +38,7 @@ const configSchema = z.object({issuer: z.string(), sourceIssuer: z.string(), vie
   allowLocal: z.boolean().optional()}).strict();
 const targetSchema = identity.extend({binding_version: z.number().int().positive().safe(),
   source_revision: z.string().max(128), title: z.string().min(1).max(120), audience: z.string().max(200),
-  source_edit: z.literal(true), source_publish: z.boolean()});
+  source_edit: z.literal(true), source_publish: z.boolean(), owner_label: z.string().max(120).nullable().optional()});
 type Config = z.infer<typeof configSchema>;
 type Claims = z.infer<typeof claimsSchema>;
 

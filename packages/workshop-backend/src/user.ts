@@ -19,7 +19,7 @@ import { chatKey, chatKeyPrefix } from "./storage-schema/overseer-storage.js";
 import { acceptedInferWorkUrl, accountSubject, attentionAuthorityFrom, cleanAttentionLabel, inferWorkOriginsFrom, requestedAttentionItems,
   type AttentionAuthority } from "./attention.js";
 import { subjectAccountName } from "./account-subject.js";
-import { DiscoveryError, discoveryBlueprintRevision, discoveryTarget, sameDiscoveryScope,
+import { DiscoveryError, discoveryBlueprintRevision, discoveryTarget, discoveryTitle, sameDiscoveryScope,
   type DiscoveryBlueprintOwner, type DiscoveryScope, type DiscoveryTarget } from "./discovery-native";
 
 /** The most attention items one `describeAttentionItems` call may name. */
@@ -509,10 +509,35 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     const source = this.ctx.exports.OverseerDurableObject.get(this.ctx.exports.OverseerDurableObject.idFromString(workspaceId));
     const before = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
     if (!live()) throw new Error("The sign-in ended.");
-    const result = await account.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
+    let result = await account.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
+    let choices: Awaited<ReturnType<UserDurableObject["getDiscoveryEditorBlueprintChoices"]>> | undefined;
+    let observed: {id: string; owner: DiscoveryBlueprintOwner; revision: string}[] = [];
+    if (action.kind === "choices") {
+      choices = await this.getDiscoveryEditorBlueprintChoices(this.storage.profile.get().id, action.cursor);
+      if (!live()) throw new Error("The sign-in ended.");
+      observed = choices.choices.map(choice => {
+        const owner = this.getDiscoveryBlueprintOwner(this.storage.profile.get().id, choice.id);
+        if (!owner || owner.version !== choice.bindingVersion || discoveryTitle(owner.metadata.title) !== choice.title)
+          throw new Error("Discovery choices changed. Reload.");
+        return {id: choice.id, owner, revision: discoveryBlueprintRevision(owner.metadata)};
+      });
+      // Native metadata reads are supplemental work: re-admit the exact original session and
+      // destination/source edit authority afterwards, never relying on the earlier proof.
+      result = await account.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
+    }
     const after = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
     if (!live() || after.spaceId !== before.spaceId || after.version !== before.version || after.sourceInstance !== before.sourceInstance || result.spaceId !== before.spaceId)
       throw new Error("The sign-in or native Space changed. Reopen discovery.");
+    if (choices) {
+      for (const item of observed) {
+        const owner = this.getDiscoveryBlueprintOwner(this.storage.profile.get().id, item.id);
+        if (!owner || owner.epoch !== item.owner.epoch || owner.version !== item.owner.version ||
+          owner.workspaceId !== item.owner.workspaceId || owner.publication !== item.owner.publication || discoveryBlueprintRevision(owner.metadata) !== item.revision)
+          throw new Error("Discovery choices changed. Reload.");
+      }
+      result.entry = null; result.context = null; result.readiness = null; result.entries = []; result.procedures = [];
+      result.choices = choices.choices; result.nextCursor = choices.nextCursor;
+    }
     return result;
   }
 
@@ -1718,6 +1743,60 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     return this.storage.profile.get();
   }
 
+  /** Pure owner-local picker: eligible publication only, independently rechecked after cross-DO reads. */
+  async getDiscoveryEditorBlueprintChoices(profileId: string, cursor: string | null): Promise<{
+    choices: import("@gadgets/workshop-shared/discovery-editor").DiscoveryBlueprintChoice[]; nextCursor: string | null;
+  }> {
+    if (!this.storage.created.get() || this.storage.profile.get().id !== profileId) throw new Error("Not permitted.");
+    if (cursor !== null && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(cursor)) throw new Error("Invalid cursor.");
+    const deadline = Date.now() + 10_000;
+    const selected: {id: string; owner: DiscoveryBlueprintOwner; revision: string}[] = [];
+    let scanned = cursor;
+    // Materialize bounded batches before any await; never keep a storage cursor open across
+    // another storage lookup or remote call. Merge only the globally first batch of IDs.
+    while (selected.length < 21) {
+      if (Date.now() >= deadline) throw new Error("Discovery choices unavailable.");
+      const options = {limit: 32, ...(scanned === null ? {} : {startAfter: scanned})};
+      const ids = [...new Set([
+        ...Array.from(this.storage.blueprints.list(options), row => row.id),
+        ...Array.from(this.storage.libraryBlueprints.list(options), row => row.id),
+      ])].toSorted().slice(0, 32);
+      if (!ids.length) break;
+      for (const id of ids) {
+        scanned = id;
+        if (Date.now() >= deadline) throw new Error("Discovery choices unavailable.");
+        const owner = this.getDiscoveryBlueprintOwner(profileId, id);
+        if (!owner) continue;
+        const revision = discoveryBlueprintRevision(owner.metadata);
+        if (owner.workspaceId) {
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          const current = await Promise.race([
+            this.ctx.exports.OverseerDurableObject.get(this.ctx.exports.OverseerDurableObject.idFromString(owner.workspaceId))
+              .verifyDiscoveryBlueprint(this.ctx.id.toString(), id, revision),
+            new Promise<never>((_, reject) => {
+              timeout = setTimeout(() => reject(new Error("Discovery choices unavailable.")), Math.max(1, deadline - Date.now()));
+            }),
+          ]).finally(() => clearTimeout(timeout));
+          if (current && typeof current === "object") throw new Error("Discovery choices unavailable.");
+          if (current === null || current !== owner.publication) continue;
+        }
+        selected.push({id, owner, revision});
+        if (selected.length === 21) break;
+      }
+    }
+    if (Date.now() >= deadline) throw new Error("Discovery choices unavailable.");
+    // No await from this coherent local recheck through the returned page. A lifecycle fence
+    // changes the epoch/publication/version before its remote source mutation can proceed.
+    for (const item of selected) {
+      const current = this.getDiscoveryBlueprintOwner(profileId,item.id);
+      if (!current || current.epoch !== item.owner.epoch || current.version !== item.owner.version ||
+        current.workspaceId !== item.owner.workspaceId || current.publication !== item.owner.publication || discoveryBlueprintRevision(current.metadata) !== item.revision)
+        throw new Error("Discovery choices changed. Reload.");
+    }
+    const choices = selected.slice(0,20).map(({id,owner})=>({id,title:discoveryTitle(owner.metadata.title),bindingVersion:owner.version}));
+    return {choices,nextCursor:selected.length > 20 ? choices.at(-1)!.id : null};
+  }
+
   /** Pure native-owner lookup; no account creation, recovery, KV or provider access. */
   getDiscoveryBlueprintOwner(profileId: string, id: string): DiscoveryBlueprintOwner | null {
     if (this.storage.blueprintDeletions.get(id)?.state === "pending") return null;
@@ -1742,8 +1821,8 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     const state = this.storage.discoveryBlueprints.get(id);
     if (!owner || owner.publication !== publication || owner.epoch !== epoch || discoveryBlueprintRevision(owner.metadata) !== revision ||
         !state?.scope || !sameDiscoveryScope(state.scope, scope)) return null;
-    return discoveryTarget(scope, `bp.${this.ctx.id}.${state.epoch}`, id, "blueprint",
-      state.version, revision, owner.metadata.title);
+    return {...discoveryTarget(scope, `bp.${this.ctx.id}.${state.epoch}`, id, "blueprint",
+      state.version, revision, owner.metadata.title), owner_label: discoveryTitle(this.storage.profile.get().name)};
   }
 
   /** Explicit native-owner CAS only; caller must already hold a fresh destination authority proof. */

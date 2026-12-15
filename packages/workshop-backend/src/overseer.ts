@@ -1,6 +1,6 @@
 import { discoveryEditorInstance } from "./discovery-authority";
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
-import { DiscoveryError, discoveryTarget, discoveryBlueprintRevision,
+import { DiscoveryError, discoveryTarget, discoveryTitle, discoveryBlueprintRevision,
   type DiscoveryScope, type DiscoveryTarget } from "./discovery-native";
 import type { ChatTimelineHead } from "@gadgets/workshop-shared/api";
 import { validateRpc } from "capnweb-validate";
@@ -11757,7 +11757,7 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
       if (!Number.isSafeInteger(version) || version <= 0) return {error: "AUTHORITY_UNAVAILABLE"};
       targets.push({...discoveryTarget(scope, this.ctx.id.toString(), `${this.ctx.id}.${gadgetId}`, "app", version,
         gadget.commitId || `uncommitted.${storage.codeVersion.get()}`, gadget.title),
-        source_edit: access.role === "build", source_publish: access.role === "build"});
+        source_edit: access.role === "build", source_publish: access.role === "build", owner_label: discoveryTitle(owner.name)});
     }
     return targets;
   }

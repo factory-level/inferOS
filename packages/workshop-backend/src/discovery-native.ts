@@ -12,7 +12,7 @@ export type DiscoveryIdentity = {
 /** Metadata-only current source grant. It conveys no capability to execute or open a source. */
 export type DiscoveryTarget = DiscoveryIdentity & {
   binding_version: number; source_revision: string; title: string; audience: string;
-  source_edit: boolean; source_publish: boolean;
+  source_edit: boolean; source_publish: boolean; owner_label?: string | null;
 };
 /** Retained native-owner lifecycle state: deletion and scope cycles never reuse a prior epoch. */
 export type DiscoveryBlueprintState = {
