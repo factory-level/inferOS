@@ -137,7 +137,7 @@ One or more of these keys per body, applied in this order:
 | `sourceTransition` | Drives the published Blueprint in its workspace (below) |
 | `ownerDeletion` | Drives the owner's deletion of the published Blueprint (below) |
 | `origin: "template" \| "imported" \| "agent-created" \| "agent-pending"` | Creates a new app in the scratch workspace through `createGadget`, then leaves that origin's trace on its record (a template's upstream, an import's upstream, none, or an unaccepted agent app). Returns `{ok, gadgetKey}`. Needs the person to own the workspace |
-| `removeApp: "<gadgetKey>"` | Deletes an app made with `origin` through the real Workshop API (the seeded "Site handover" is refused). Lane C sends no signal for one app, so only read-time source checks hide its entries |
+| `removeApp: "<gadgetKey>"` | Deletes an app made with `origin` through the real Workshop API (the seeded "Site handover" is refused). InferOS records a `deleted` signal in its outbox, which the fixture does not relay: a test that needs it posts the owner's signed signal to InferOps itself |
 | `missingWorkspace: true` | Returns `{ok, containerKey}`: a well-formed workspace ID that was never created, the same native state as a workspace wiped after deletion. An entry rebound to `<containerKey>.1` has no source |
 
 `sourceTransition`:

@@ -103,9 +103,9 @@ export interface DiscoveryEditorListEntry {
   /** Trusted branch. */ branch: string | null;
 }
 /**
- * An entry no source vouches for now: its app or workspace is gone, or you lost access to it, and
- * InferOps does not say which. Listed only to someone who may remove entries from search in this
- * Space, with only what removing it needs.
+ * An entry whose app or workspace InferOS told InferOps is gone (deleted, unlinked or moved, by its
+ * signed signal) and that no source vouches for now. No target alone never makes one. Listed only
+ * to someone who may remove entries from search in this Space, with only what removing it needs.
  */
 export interface DiscoverySourceMissingEntry {
   /** Durable entry ID. */ id: string;
@@ -163,7 +163,7 @@ export interface DiscoveryEditorReply {
     /** Authorized title. */ title: string;
   }[];
   /** Current authorized editor list. */ entries: DiscoveryEditorListEntry[];
-  /** List rows no source vouches for; empty unless the action was "list". */
+  /** List rows whose source InferOS signalled as gone; empty unless the action was "list". */
   missingEntries: DiscoverySourceMissingEntry[];
   /** Opaque list cursor. */ nextCursor: string | null;
   /** Owner-local eligible template locators, never installed instances. */ choices: DiscoveryBlueprintChoice[];

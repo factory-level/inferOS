@@ -471,8 +471,9 @@ async function control(body: any, ctx: ExecutionContext) {
   }
   if (typeof body.ownerDeletion === "string") await owner.fixtureOwnerDeletion(s.sourceBlueprintKey, body.ownerDeletion);
   if (typeof body.removeApp === "string") {
-    // Deletes one app of the scratch workspace through the real API. Lane C sends no signal for a
-    // single app, so only read-time source checks keep its entries out of discovery.
+    // Deletes one app of the scratch workspace through the real API. InferOS records a `deleted`
+    // signal in its outbox (FAC-480), which this fixture does not relay to InferOps: a test that
+    // needs the signal posts the owner's signed signal itself.
     const [container, gadgetId] = body.removeApp.split(".");
     if (container !== s.workspaceId || Number(gadgetId) === s.gadgetId) throw new Error("Remove only a created app.");
     await openAndClose(ctx, s.workspaceId, s.ownerUserId, s.ownerName, async opened => {

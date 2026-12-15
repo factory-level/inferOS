@@ -100,8 +100,8 @@ export const DiscoveryEntryList = ({
           <h3 className="font-medium">{gone.title}</h3>
           <p className="text-sm font-medium">Source missing</p>
           <p className="text-sm text-kumo-subtle">
-            Its app or workspace is gone, or you can no longer open it. You can only remove it from
-            search.
+            Its app or workspace was deleted, unlinked or moved to another Space. You can only remove
+            it from search.
           </p>
           <p className="text-sm">
             <span>{`${gone.status} · Draft ${gone.revision} · Requested ${gone.requestedRevision ?? "none"} · Indexed ${gone.indexedRevision ?? "none"}`}</span>
