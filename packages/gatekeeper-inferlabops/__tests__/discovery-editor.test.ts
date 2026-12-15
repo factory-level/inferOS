@@ -707,12 +707,34 @@ it("reads an owner that did not answer, named, beside the owner that did (FAC-48
   const reply = await request({ kind: "search", query: "anything" });
   // The entries that answered still answered; the missing owner makes the answer partial.
   expect(reply.search).toMatchObject({ partial: true, entries: "keyword_only" });
-  for (const row of [
+});
+it("reads availability it does not know as a generic partial, never as a broken answer", async () => {
+  // A newer InferOps may name owners, sources or fields this build has never seen. The hits that
+  // came back still show; whatever it can't read only makes the answer partial.
+  const rows = [
+    { source: "discovery.entry", status: "keyword_only", reason: "not_configured", detail: "x" },
     { source: "discovery.entry", status: "unavailable", reason: "timeout", origin: "elsewhere" },
     { source: "discovery.entry", status: "keyword_only", origin: "inferos" },
-  ]) {
+    { source: "discovery.entry", status: "degraded", origin: { owner: "future" } },
+    { source: "discovery.future", status: "semantic" },
+    ...Array.from({ length: 8 }, () => ({ source: "discovery.entry", status: "unavailable", origin: "next" })),
+  ];
+  for (const availability of [rows, [rows[1]], [rows[3]]]) {
     vi.restoreAllMocks();
-    sharedSetup(searchResponse({ partial: true, availability: [row] }));
+    sharedSetup(searchResponse({ partial: false, availability }));
+    const reply = await request({ kind: "search", query: "anything" });
+    expect(reply.search?.partial).toBe(true);
+  }
+  vi.restoreAllMocks();
+  sharedSetup(searchResponse({ partial: false, availability: [rows[0]] }));
+  expect((await request({ kind: "search", query: "anything" })).search).toMatchObject({
+    partial: false,
+    entries: "keyword_only",
+  });
+  // Still a broken answer: availability that isn't a list of records.
+  for (const availability of [{}, ["row"], [null]]) {
+    vi.restoreAllMocks();
+    sharedSetup(searchResponse({ partial: true, availability }));
     await expect(request({ kind: "search", query: "anything" })).rejects.toThrow("invalid response");
   }
 });
