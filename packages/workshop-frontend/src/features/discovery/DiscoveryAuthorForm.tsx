@@ -5,6 +5,7 @@ import type {
   DiscoveryEditorSelection,
 } from "@gadgets/workshop-shared/discovery-editor";
 import { WorkshopButton } from "../../components/WorkshopControls";
+import { DiscoveryEntryActivity } from "./DiscoveryEntryActivity";
 import { DiscoveryFields } from "./DiscoveryFields";
 import { DiscoveryRevisionDiff } from "./DiscoveryRevisionDiff";
 import { draftFromFields, fieldsFromDraft } from "./discoveryDraft";
@@ -300,6 +301,7 @@ export const DiscoveryAuthorForm = ({
         Saving does not enroll or index. Removing from search keeps the native app intact. Index
         requests are durable and may finish later.
       </p>
+      {e && <DiscoveryEntryActivity key={e.id} call={call} entryId={e.id} />}
       {server && (
         <section
           aria-label="Conflict and current server state"
