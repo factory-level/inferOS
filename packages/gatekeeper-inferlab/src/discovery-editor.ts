@@ -102,10 +102,12 @@ export const discoveryEditorRequest = async (
     return item.source === "inferos" && item.object_key === objectKey && destination.kind === "app" && destination.key === "root";
   })) throw new Error("Discovery editing is not permitted for this app.");
   let existing: Record<string, unknown> | null = null;
-  // Bounded editor inventory; no automatic enrollment, rename sync or implicit write.
+  // Only this app's entries (the owner's `targetObject` filter), so the Space's other entries never
+  // count; the object check below still holds against an owner that ignores the filter, and the
+  // request deadline bounds the pages. No automatic enrollment, rename sync or implicit write.
   for (let offset = 0; ; offset += 100) {
-    if (offset >= 1000) throw new Error("Too many definitions for this local editor.");
-    const response = await request(`/knowledge/discovery-entries?source=inferos&limit=100&offset=${offset}`);
+    const response = await request(`/knowledge/discovery-entries?source=inferos&targetObject=${
+      encodeURIComponent(objectKey)}&limit=100&offset=${offset}`);
     for (const value of items(response.entries, 100)) {
       const row = record(value), definition = record(row.definition), destination = record(definition.target);
       if (definition.source === "inferos" && definition.object_key === objectKey && destination.kind === "app" && destination.key === "root") {
