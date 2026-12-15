@@ -6,6 +6,8 @@ const messageFor = (cause: unknown): string => {
   const text = cause instanceof Error ? cause.message : "";
   if (text.includes("DISCOVERY_CONFLICT"))
     return "Saved state changed. Your edits are kept. Load current state to merge or reload.";
+  if (text.includes("no longer available"))
+    return "This result is no longer available to you. Search again.";
   if (text.includes("DISCOVERY_INVALID"))
     return "InferOps rejected these fields. Your edits are kept. Use plain authored text without links, code, markup or credentials.";
   return "Could not complete this action. Your edits are kept. Refresh current state and permissions before retrying.";

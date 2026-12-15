@@ -32,12 +32,14 @@ import { createPkce } from "@gadgets/gatekeeper-kit/oauth-client";
 import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
 import { GLOBAL_SUBRESOURCE_ID, formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { createLogger } from "@gadgets/observability/logger";
+import type { DiscoveryEditorAction, DiscoveryEditorReply } from "@gadgets/workshop-shared/discovery-editor";
 import type {
   AccountDescription, ActionKind, ApprovalQueue, ConnectHandoff, Gatekeeper, GatekeeperConnectCallback,
   GatekeeperConnectOptions, GatekeeperSubject, GatekeeperUser, GatekeeperUserVerifier,
   GatekeeperVendor as GatekeeperVendorIface, ObservationDescription, ResourceConfiguratorFrame,
   ResourceDescription, SupportedResource, VendorDescription,
 } from "@gadgets/workshop-shared/gatekeeper";
+import { CONNECTION_ENDED } from "./discovery-editor";
 import { type CallCredentials, OperationsAccount, SubjectIndex, VENDOR_ID, isDefiniteNo, subjectIndexName } from "./account";
 import {
   DESTINATION_KEY, EVENTS_PATH, GATEKEEPER_PATH, type OperationsConfig, SPACE_CONNECTION_PATH, inferLabTarget, readConfig,
@@ -427,6 +429,27 @@ export class OperationsUser extends WorkerEntrypoint<Cloudflare.Env, UserProps> 
 
   async getAuthenticatedEmail(): Promise<string | null> {
     return null;
+  }
+
+  /**
+   * The Workshop's discovery editor (FAC-479) for one of `subject`'s apps, written with this, their
+   * own operations connection, and never with their sign-in (inferops agent-integration rule 6).
+   * Only a connection InferOps opened as an operations connection (FAC-435, the deployment's
+   * INFERLAB_OPERATIONS_SECRET) is used: InferOps refuses discovery to any other InferOS session.
+   * It acts for the person who connected it, so it refuses another person's subject.
+   */
+  async discoveryEditor(subject: GatekeeperSubject, spaceId: string, objectKey: string, sourceInstance: string,
+      action: DiscoveryEditorAction): Promise<DiscoveryEditorReply> {
+    if (!configOrThrow(this.env).operationsSecret) {
+      throw new Error("Discovery needs an InferLab operations connection; this deployment has no INFERLAB_OPERATIONS_SECRET.");
+    }
+    const account = accountStub(this.ctx, this.ctx.props.accountId);
+    const identity = await account.identity();
+    if (!identity) throw new Error(CONNECTION_ENDED);
+    if (identity.issuer !== subject.issuer || identity.subject !== subject.subject) {
+      throw new Error("This InferLab operations connection belongs to another person.");
+    }
+    return account.discoveryEditor(spaceId, objectKey, sourceInstance, action);
   }
 
   async getAuthenticatedSubject(): Promise<GatekeeperSubject | null> {

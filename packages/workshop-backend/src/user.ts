@@ -1,9 +1,10 @@
 import { validateDiscoveryEditorAction, type DiscoveryEditorAction, type DiscoveryEditorReply } from "@gadgets/workshop-shared/discovery-editor";
+import { nameDiscoveryActors } from "./discovery-actors.js";
 import { localSubscription, localSubscriptionModel, subscriptionModelIds } from "./local-subscriptions.js";
 import { RpcStub } from "capnweb";
 import type { AttentionItem, AttentionPersonalState, ChatReadState, ChatTimelineHead, UnreadStateScope, UnreadStateSubscriber, UserUnreadState, UnreadThread, UserUnreadSummary, WorkspaceUnreadSummary } from "@gadgets/workshop-shared/api";
 import { WorkspaceMetadataWithTimestamps, AiChatAuthorInfo, AiModelConfig, RedactedAiModelConfig, ModelKind, modelKind, CollaboratorRole, ConnectedAccountsSubscriber, ConnectedAccountsFilter, GatekeeperVendorFilter, WorkspaceMetadata, BlueprintMetadata, BlueprintLibrarySummary, BlueprintSource, BlueprintUserSummary, BLUEPRINT_SCREENSHOT_R2_PREFIX, GatekeeperVendorInfo, OutputSummary, ListOutputsResult, AUTH_ERROR_CODES, createAuthError, SIGN_OUT_ERROR_CODES, createSignOutError, ConnectFlowStart, validateCommitEmail, NotificationSubscriber, NotificationMute, UserNotification, type DeviceSessionHandoffStart, type WebPushSubscription } from '@gadgets/workshop-shared/api';
-import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection } from "@gadgets/workshop-shared/gatekeeper";
+import { ActionDescription, Gatekeeper, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, GatekeeperUserSelection, GatekeeperUserSelectionExchange, RedeemedGatekeeperUserSelection, GatekeeperSubject } from "@gadgets/workshop-shared/gatekeeper";
 import { shouldAutoProvisionAccount, ambientGatekeeperMode } from "./provisioning-policy.js";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import { DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub, RpcTarget as NativeRpcTarget } from "cloudflare:workers";
@@ -264,6 +265,9 @@ function areCredentialsValid(record: ConnectedAccountRecord): boolean {
  * Gateway billing flow is Cloudflare-specific, so several places key off this literal.
  */
 export const CLOUDFLARE_VENDOR_ID = "cloudflare";
+/** The vendor whose account carries the discovery editor's writes: InferLab operations (FAC-235). */
+const DISCOVERY_VENDOR_ID = "inferlabops";
+const DISCOVERY_NEEDS_CONNECTION = "Connect InferLab operations in the Workshop to manage discovery.";
 
 const withholdSecret = (secret: string) => secret === "" ? "" : null;
 
@@ -486,7 +490,13 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
         });
   }
 
-  /** Uses only the exact authenticated browser session's private sign-in backing. */
+  /**
+   * The discovery editor (FAC-479) for one of the person's apps, written with their own InferLab
+   * operations connection (FAC-235), never with their sign-in: signing in grants nothing (inferops
+   * agent-integration rule 6). The browser session only authenticates the person, and must be their
+   * own live InferLab sign-in; the connection they connected themselves carries the request, and
+   * InferOps checks their grant in the Space.
+   */
   async discoveryEditor(token: string, workspaceId: string, gadgetId: number,
       action: DiscoveryEditorAction): Promise<DiscoveryEditorReply> {
     validateDiscoveryEditorAction(action);
@@ -494,40 +504,49 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       throw new Error("Invalid discovery target.");
     await this.authenticate(token);
     const tokenId = await tokenIdOf(token);
-    const session = tokenId === null ? undefined : this.storage.sessions.get(tokenId);
-    if (!session?.backing) throw new Error("Sign in with InferLab to manage discovery.");
-    const backingId = session.backing.id;
-    const account = this.#backingRecord(backingId)?.account;
+    const backingId = (tokenId === null ? undefined : this.storage.sessions.get(tokenId))?.backing?.id;
+    const signIn = backingId === undefined ? undefined : this.#backingRecord(backingId)?.account;
     const expected = accountSubject(this.storage.profile.get().id);
-    if (!account || !expected || typeof account.getAuthenticatedSubject !== "function" || typeof account.discoveryEditor !== "function")
-      throw new Error("This sign-in does not support discovery.");
-    const live = () => !!tokenId && this.storage.sessions.get(tokenId)?.backing?.id === backingId &&
-      !!this.#backingRecord(backingId);
-    const subject = await account.getAuthenticatedSubject();
-    if (!live() || subject?.issuer !== expected.issuer || subject.subject !== expected.subject)
+    if (!signIn || !expected || typeof signIn.getAuthenticatedSubject !== "function")
+      throw new Error("Sign in with InferLab to manage discovery.");
+    const signedIn = await signIn.getAuthenticatedSubject();
+    if (signedIn?.issuer !== expected.issuer || signedIn.subject !== expected.subject)
       throw new Error("The sign-in identity changed.");
+    const record = await this.#discoveryConnection(expected);
+    const connection = record.account;
+    if (typeof connection.discoveryEditor !== "function") throw new Error(DISCOVERY_NEEDS_CONNECTION);
+    const live = () => !!tokenId && this.storage.sessions.get(tokenId)?.backing?.id === backingId &&
+      !!this.#backingRecord(backingId!) && this.storage.connectedAccounts.get(record.id)?.account !== undefined;
     const source = this.ctx.exports.OverseerDurableObject.get(this.ctx.exports.OverseerDurableObject.idFromString(workspaceId));
-    const before = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
-    if (!live()) throw new Error("The sign-in ended.");
-    let result = await account.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
+    // Searching and opening a hit only read what shared search already shows a reader.
+    const editing = action.kind !== "search" && action.kind !== "open";
+    const before = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, editing);
+    if (!live()) throw new Error("The sign-in or connection ended. Reopen discovery.");
+    let result = await connection.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
+    if (action.kind === "history") {
+      const directory = (await readAdminConfig(this.env)).userSearchEnabled
+        ? this.ctx.exports.UserDirectoryDurableObject.getByName("") : null;
+      result.history = await nameDiscoveryActors(expected.issuer, result.history,
+        directory && (accounts => directory.namesOf(accounts)));
+    }
     let choices: Awaited<ReturnType<UserDurableObject["getDiscoveryEditorBlueprintChoices"]>> | undefined;
     let observed: {id: string; owner: DiscoveryBlueprintOwner; revision: string}[] = [];
     if (action.kind === "choices") {
       choices = await this.getDiscoveryEditorBlueprintChoices(this.storage.profile.get().id, action.cursor);
-      if (!live()) throw new Error("The sign-in ended.");
+      if (!live()) throw new Error("The sign-in or connection ended. Reopen discovery.");
       observed = choices.choices.map(choice => {
         const owner = this.getDiscoveryBlueprintOwner(this.storage.profile.get().id, choice.id);
         if (!owner || owner.version !== choice.bindingVersion || discoveryTitle(owner.metadata.title) !== choice.title)
           throw new Error("Discovery choices changed. Reload.");
         return {id: choice.id, owner, revision: discoveryBlueprintRevision(owner.metadata)};
       });
-      // Native metadata reads are supplemental work: re-admit the exact original session and
+      // Native metadata reads are supplemental work: re-admit the sign-in, connection and
       // destination/source edit authority afterwards, never relying on the earlier proof.
-      result = await account.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
+      result = await connection.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
     }
-    const after = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
+    const after = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, editing);
     if (!live() || after.spaceId !== before.spaceId || after.version !== before.version || after.sourceInstance !== before.sourceInstance || result.spaceId !== before.spaceId)
-      throw new Error("The sign-in or native Space changed. Reopen discovery.");
+      throw new Error("The connection or native Space changed. Reopen discovery.");
     if (choices) {
       for (const item of observed) {
         const owner = this.getDiscoveryBlueprintOwner(this.storage.profile.get().id, item.id);
@@ -535,10 +554,26 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
           owner.workspaceId !== item.owner.workspaceId || owner.publication !== item.owner.publication || discoveryBlueprintRevision(owner.metadata) !== item.revision)
           throw new Error("Discovery choices changed. Reload.");
       }
-      result.entry = null; result.context = null; result.readiness = null; result.entries = []; result.procedures = [];
+      result.entry = null; result.context = null; result.readiness = null; result.entries = []; result.missingEntries = []; result.procedures = [];
       result.choices = choices.choices; result.nextCursor = choices.nextCursor;
     }
     return result;
+  }
+
+  // The person's own InferLab operations connection: the one account of that vendor, with live
+  // credentials, whose subject is theirs. Never another person's, and never a sign-in.
+  async #discoveryConnection(expected: GatekeeperSubject): Promise<ConnectedAccountRecord> {
+    const candidates = [...this.#connectedAccountRecords()].filter(record =>
+      record.vendorId === DISCOVERY_VENDOR_ID && areCredentialsValid(record));
+    const subjects = await Promise.all(candidates.map(record => {
+      const account = record.account;
+      return typeof account.getAuthenticatedSubject === "function" ? account.getAuthenticatedSubject().catch(() => null) : null;
+    }));
+    const own = candidates.filter((_, i) =>
+      subjects[i]?.issuer === expected.issuer && subjects[i]?.subject === expected.subject);
+    if (own.length === 0) throw new Error(DISCOVERY_NEEDS_CONNECTION);
+    if (own.length > 1) throw new Error("More than one InferLab operations connection is yours. Disconnect the extra one.");
+    return own[0]!;
   }
 
   async authenticate(token: string): Promise<void> {

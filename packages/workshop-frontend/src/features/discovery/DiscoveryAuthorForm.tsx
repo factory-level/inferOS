@@ -13,17 +13,65 @@ import { draftFromFields, fieldsFromDraft } from "./discoveryDraft";
 import { useDiscoveryOperation } from "./useDiscoveryOperation";
 
 const empty = { title: "", purpose: "", aliases: [], examples: [], procedures: [] };
+/** Delay before each status check while indexing is pending; it then stops and says so. */
+const POLL_DELAYS_MS = [1000, 2000, 2000, 3000, 5000, 5000, 10000, 10000, 15000, 15000, 30000];
+
+/**
+ * The publication status of `next` applied to `current`, when both describe the same saved draft
+ * (entry, revision and watermark) in the same Space; null when anything else changed, which only
+ * an explicit reload may adopt. Authored fields are never replaced.
+ */
+const withStatus = (
+  current: DiscoveryEditorReply,
+  next: DiscoveryEditorReply,
+): DiscoveryEditorReply | null => {
+  const a = current.entry,
+    b = next.entry;
+  if (
+    !a ||
+    !b ||
+    a.id !== b.id ||
+    a.revision !== b.revision ||
+    a.generation !== b.generation ||
+    current.spaceId !== next.spaceId ||
+    current.environment !== next.environment ||
+    current.branch !== next.branch
+  )
+    return null;
+  return {
+    ...current,
+    readiness: next.readiness,
+    entry: {
+      ...a,
+      status: b.status,
+      requestedRevision: b.requestedRevision,
+      indexedRevision: b.indexedRevision,
+      requested: b.requested,
+      requestedFields: b.requestedFields,
+      indexedFields: b.indexedFields,
+      updatedAt: b.updatedAt,
+    },
+  };
+};
 /** A keyed editor preserves local conflict work but never carries it into another entry or principal. */
 export const DiscoveryAuthorForm = ({
   call,
   selection,
   initialTitle,
+  onEntryChange,
 }: {
   call: (action: DiscoveryEditorAction) => Promise<DiscoveryEditorReply>;
   selection: DiscoveryEditorSelection;
   initialTitle: string;
+  /** The saved entry and draft revision now open, or null when none is. */
+  onEntryChange: (entry: { entryId: string; revision: number } | null) => void;
 }) => {
-  const [reply, setReply] = useState<DiscoveryEditorReply | null>(null);
+  const [reply, setReplyState] = useState<DiscoveryEditorReply | null>(null);
+  const setReply = (value: DiscoveryEditorReply | null) => {
+    setReplyState(value);
+    onEntryChange(value?.entry ? { entryId: value.entry.id, revision: value.entry.revision } : null);
+  };
+  const [polls, setPolls] = useState(0);
   const [draft, setDraft] = useState(() => draftFromFields(empty));
   const [server, setServer] = useState<DiscoveryEditorReply | null>(null);
   const [sourceLost, setSourceLost] = useState(false);
@@ -88,23 +136,53 @@ export const DiscoveryAuthorForm = ({
         setReply(saved);
         setServer(null);
       }
-      if (index && saved.entry && current()) {
-        const value = await call({
+      const submitted = saved.entry;
+      if (!index || !submitted || !current()) return;
+      // Nothing to submit: this exact revision is already indexed, so a second click is a no-op.
+      if (saved === reply && submitted.indexedRevision === submitted.revision && submitted.status.endsWith("_ready"))
+        return;
+      let value: DiscoveryEditorReply;
+      try {
+        value = await call({
           kind: "index",
-          selection: { entryId: saved.entry.id },
-          revision: saved.entry.revision,
-          digest: saved.entry.digest,
-          generation: saved.entry.generation,
+          selection: { entryId: submitted.id },
+          revision: submitted.revision,
+          digest: submitted.digest,
+          generation: submitted.generation,
         });
-        if (!current() || !sameSpace(value)) return;
-        setReply(value);
+      } catch (cause) {
+        // Save & index only submits, and a queued delivery can apply while the entry is read back,
+        // so that read can fail although the submit took effect. Adopt the saved state when it
+        // shows exactly that (same entry and revision, a later generation); the next click then
+        // sends the current generation instead of the old one, which InferOps refuses with 409.
+        if (!current()) return;
+        const now = await call({ kind: "load", selection: { entryId: submitted.id } }).catch(() => null);
+        if (!current()) return;
+        if (
+          !now?.entry ||
+          !sameSpace(now) ||
+          now.entry.id !== submitted.id ||
+          now.entry.revision !== submitted.revision ||
+          now.entry.generation <= submitted.generation
+        )
+          throw cause;
+        value = now;
       }
+      if (!current() || !sameSpace(value)) return;
+      setReply(value);
+      setPolls(0);
     });
   };
   const refresh = () => {
     void run(async (current) => {
       const value = await call({ kind: "load", selection: selected() });
-      if (current() && sameSpace(value)) setServer(value);
+      if (!current() || !sameSpace(value)) return;
+      // Only a changed draft or watermark needs review; new status is shown in place.
+      const merged = reply && withStatus(reply, value);
+      if (merged) {
+        setReply(merged);
+        setPolls(0);
+      } else setServer(value);
     });
   };
   const adopt = (keepLocal: boolean) => {
@@ -132,7 +210,10 @@ export const DiscoveryAuthorForm = ({
         selection: { entryId: reply.entry.id },
         request: reply.entry.requested,
       });
-      if (current() && sameSpace(value)) setReply(value);
+      if (current() && sameSpace(value)) {
+        setReply(value);
+        setPolls(0);
+      }
     });
   };
   const procedures = (more: boolean) => {
@@ -149,7 +230,7 @@ export const DiscoveryAuthorForm = ({
         setSourceLost(true);
         return;
       }
-      setReply((old) =>
+      setReplyState((old) =>
         old
           ? {
               ...old,
@@ -165,6 +246,41 @@ export const DiscoveryAuthorForm = ({
       setProcedureCursor(value.nextCursor);
     });
   };
+  const indexing =
+    !!reply?.entry &&
+    (reply.entry.status === "indexing" || reply.readiness?.status === "pending") &&
+    !sourceLost &&
+    !server;
+  const waiting = indexing && !busy && polls < POLL_DELAYS_MS.length;
+  useEffect(() => {
+    // Index requests finish later in InferOps' queue: check status until it settles or we give up.
+    // Any action of the author's restarts this, so a late check never lands on newer state.
+    if (!waiting || !reply?.entry) return;
+    let stopped = false;
+    const shown = reply;
+    const timer = setTimeout(() => {
+      call({ kind: "load", selection: { entryId: shown.entry!.id } }).then(
+        (value) => {
+          if (stopped) return;
+          const merged = withStatus(shown, value);
+          if (merged) {
+            setReply(merged);
+            setPolls((n) => n + 1);
+          } else setServer(value);
+        },
+        // A failed check is one attempt: keep backing off, and give up only with the others.
+        () => {
+          if (!stopped) setPolls((n) => n + 1);
+        },
+      );
+    }, POLL_DELAYS_MS[polls]);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+    // setReply only forwards to state setters and the parent's stable callback.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, polls, reply, call]);
   const c = reply?.context,
     e = reply?.entry;
   const displayFields = {
@@ -244,6 +360,13 @@ export const DiscoveryAuthorForm = ({
             ? `${e.status} · Draft revision ${e.revision} · Requested ${e.requestedRevision ?? "none"} · Indexed ${e.indexedRevision ?? "none"}`
             : "Not selected"}
       </p>
+      {indexing && (
+        <p className="text-sm text-kumo-subtle">
+          {waiting
+            ? "Indexing in progress. Status updates here automatically."
+            : "Still indexing. It continues in the background; choose Load current state to check again."}
+        </p>
+      )}
       {reply?.readiness && (
         <p className="text-sm">
           Keyword: {reply.readiness.keyword} · Semantic: {reply.readiness.semantic} ·{" "}

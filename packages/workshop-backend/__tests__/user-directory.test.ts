@@ -51,6 +51,19 @@ describe("UserDirectoryDurableObject", () => {
     ]);
   });
 
+  it("names exactly the requested ids, at most twenty, and omits unknown ones", async () => {
+    const stub = directory("names");
+    await stub.syncUser(user("subject~a~1", "Ada Lovelace"), 0);
+    await stub.syncUser(user("subject~a~2", "Grace Hopper"), 0);
+    await expect(stub.namesOf(["subject~a~2", "subject~a~1", "subject~a~9", "subject~a~1"]))
+      .resolves.toEqual([user("subject~a~1", "Ada Lovelace"), user("subject~a~2", "Grace Hopper")]);
+    // Exact only: a prefix or a name names no one.
+    await expect(stub.namesOf(["subject~a", "Ada Lovelace"])).resolves.toEqual([]);
+    await expect(stub.namesOf([])).resolves.toEqual([]);
+    await expectRejection(
+      stub.namesOf(Array.from({ length: 21 }, (_, i) => `subject~a~${i}`)), "At most 20");
+  });
+
   it("keeps the highest revision when syncs arrive out of order", async () => {
     const stub = directory("revision");
     await stub.syncUser(user("ada@example.com", "Newest"), 2);

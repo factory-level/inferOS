@@ -154,6 +154,88 @@ it("forwards all draft fields and queues only an explicit exact revision without
     false,
   );
 });
+it("reads again when a delivery lands between its consistent reads after Save & index (FAC-482)", async () => {
+  const fetch = setup();
+  const answer = fetch.getMockImplementation()!;
+  // Save & index only submits. The queued delivery applies after the bridge's first management
+  // read and before its confirming one, so the two disagree: the submit took effect, and reading
+  // again (a read, safe to repeat) returns the delivered state instead of failing the action.
+  let submitted = false,
+    delivered = false;
+  fetch.mockImplementation(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/submissions")) submitted = true;
+    if (!submitted || init?.method !== "GET" || !path.endsWith("/management")) return answer(url, init);
+    const response = await answer(url, init);
+    if (!delivered) {
+      delivered = true;
+      return response;
+    }
+    const body = (await response.json()) as { management: { entry: Record<string, unknown> } };
+    body.management.entry = { ...body.management.entry, status: "keyword_ready", updated_at: "2026-12-15T00:00:01.000Z" };
+    return Response.json(body);
+  });
+  const reply = await request({
+    kind: "index",
+    selection: { entryId: id },
+    revision: 2,
+    digest: entry.digest,
+    generation: 3,
+  });
+  expect(delivered).toBe(true);
+  expect(reply.entry).toMatchObject({ id, status: "keyword_ready" });
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes("/submissions"))).toHaveLength(1);
+});
+
+it("rereads after a read meets a concurrent delivery, but never retries a write's conflict", async () => {
+  const fetch = setup();
+  const answer = fetch.getMockImplementation()!;
+  // Delivery applies while the reply after Save & index is read: the owner's consistency check
+  // answers that read 409 once. The bridge reads again; the index itself succeeded.
+  let raced = false;
+  fetch.mockImplementation(async (url, init) => {
+    if (!raced && init?.method === "GET" && new URL(String(url)).pathname.endsWith("/management")) {
+      raced = true;
+      return new Response(null, { status: 409 });
+    }
+    return answer(url, init);
+  });
+  const reply = await request({
+    kind: "index",
+    selection: { entryId: id },
+    revision: 2,
+    digest: entry.digest,
+    generation: 3,
+  });
+  expect(raced).toBe(true);
+  expect(reply.entry?.id).toBe(id);
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes("/submissions"))).toHaveLength(1);
+  // A read that keeps conflicting still fails, after a bounded number of tries.
+  fetch.mockImplementation(async (url, init) =>
+    init?.method === "GET" && new URL(String(url)).pathname.endsWith("/management")
+      ? new Response(null, { status: 409 })
+      : answer(url, init),
+  );
+  fetch.mockClear();
+  await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
+    "DISCOVERY_CONFLICT",
+  );
+  expect(fetch.mock.calls.length).toBeLessThanOrEqual(6);
+  // A write's 409 is its compare-and-swap refusal: it is reported, never sent again.
+  fetch.mockImplementation(async (url, init) =>
+    (init?.method ?? "GET") !== "GET" ? new Response(null, { status: 409 }) : answer(url, init),
+  );
+  fetch.mockClear();
+  await expect(
+    request({
+      kind: "save",
+      selection: { entryId: id },
+      fields: { title: "T", purpose: "P", aliases: [], examples: [], procedures: [] },
+      expectedRevision: 2,
+    }),
+  ).rejects.toThrow("DISCOVERY_CONFLICT");
+  expect(fetch.mock.calls.filter(([, init]) => (init?.method ?? "GET") !== "GET")).toHaveLength(1);
+});
 it("preserves exact historical retry identity instead of substituting the current draft", async () => {
   const fetch = setup();
   await request({
@@ -198,7 +280,7 @@ it("withholds a late response after the original session ended and never chains 
       },
       () => live,
     ),
-  ).rejects.toThrow("sign-in ended");
+  ).rejects.toThrow("operations connection has ended");
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 it("rejects response scope/source substitution and redirects without leaking their text or following Location", async () => {
@@ -266,9 +348,11 @@ it("refuses mixed management/readiness snapshots and a final entry change", asyn
   await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
     "DISCOVERY_CONFLICT",
   );
+  // The entry moves between the first and the confirming management read on every attempt:
+  // refused after a bounded number of consistent-read attempts, never answered with a mix.
   let managementReads = 0;
   fetch.mockImplementation(async (url, init) => {
-    if (new URL(String(url)).pathname.endsWith("/management") && ++managementReads === 2)
+    if (new URL(String(url)).pathname.endsWith("/management") && ++managementReads % 2 === 0)
       return Response.json({
         management: { ...management, entry: { ...entry, generation: 4, status: "withdrawn" } },
       });
@@ -277,6 +361,19 @@ it("refuses mixed management/readiness snapshots and a final entry change", asyn
   await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
     "DISCOVERY_CONFLICT",
   );
+  expect(managementReads).toBe(6);
+  // Moved once only: the read is repeated (FAC-482) and answers one consistent snapshot.
+  managementReads = 0;
+  fetch.mockImplementation(async (url, init) => {
+    if (new URL(String(url)).pathname.endsWith("/management") && ++managementReads === 2)
+      return Response.json({
+        management: { ...management, entry: { ...entry, generation: 4, status: "withdrawn" } },
+      });
+    return original(url, init);
+  });
+  const settled = await request({ kind: "load", selection: { entryId: id } });
+  expect(settled.entry).toMatchObject({ generation: entry.generation, status: entry.status });
+  expect(managementReads).toBe(4);
 });
 
 it("drops a procedure label revoked during readiness while retaining its saved reference", async () => {
@@ -417,6 +514,7 @@ it("reads the audit trail only after current management authority, without autho
       action: "failed",
       actorType: "user",
       actor: "00000000-0000-4000-8000-0000000000b1",
+      actorName: null,
       revision: 2,
       generation: 3,
       requestedRevision: 2,
@@ -474,4 +572,253 @@ it("reports an owner validation rejection as such without relaying its text", as
   });
   await expect(failure).rejects.toThrow("DISCOVERY_INVALID");
   await expect(failure).rejects.not.toThrow("secret");
+});
+
+const searchHit = (over: Record<string, unknown> = {}) => ({
+  key: `discovery.entry:${id}`,
+  kind: "app",
+  source: "discovery.entry",
+  origin: "inferos",
+  title: "Saved",
+  excerpt: "Purpose",
+  reasons: ["title", "lexical"],
+  rank: 2,
+  target: { type: "discovery_entry", id, revision: 4 },
+  related: [],
+  ...over,
+});
+const searchResponse = (over: Record<string, unknown> = {}) => ({
+  mode: "keyword_fallback",
+  reason: "not_configured",
+  partial: false,
+  availability: [{ source: "discovery.entry", status: "keyword_only", reason: "not_configured" }],
+  hits: [searchHit()],
+  k: 10,
+  preview: false,
+  ...over,
+});
+const sharedSetup = (body: unknown, status = 200) =>
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    expect(new Headers(init?.headers).get("x-space-id")).toBe(space);
+    expect(init?.redirect).toBe("manual");
+    return status === 200 ? Response.json(body) : new Response("hidden text", { status });
+  });
+
+it("runs shared discovery.search, never preview, and keeps rank, indexed revision and match reasons", async () => {
+  const fetch = sharedSetup(
+    searchResponse({
+      hits: [
+        searchHit({ rank: 1, key: "knowledge.document:x", kind: "app", origin: "inferwork",
+          target: { type: "discovery_entry", id: "00000000-0000-4000-8000-0000000000c1", revision: 1 } }),
+        searchHit(),
+      ],
+    }),
+  );
+  const reply = await request({ kind: "search", query: "saved purpose" });
+  const url = new URL(String(fetch.mock.calls[0]![0]));
+  expect(url.pathname).toBe("/knowledge/discovery-search");
+  expect([...url.searchParams.keys()].toSorted()).toEqual(["host", "k", "kinds", "query"]);
+  expect(url.searchParams.get("query")).toBe("saved purpose");
+  expect(url.searchParams.get("kinds")).toBe("app,blueprint");
+  expect(url.searchParams.get("host")).toBe("inferos");
+  expect(url.searchParams.has("preview")).toBe(false);
+  expect(url.searchParams.has("owner")).toBe(false);
+  // Another product's entry keeps its place in the ranking but is not an InferOS result.
+  expect(reply.results).toEqual([
+    {
+      rank: 2,
+      entryId: id,
+      kind: "app",
+      title: "Saved",
+      excerpt: "Purpose",
+      reasons: ["title", "lexical"],
+      indexedRevision: 4,
+    },
+  ]);
+  expect(reply.search).toEqual({
+    mode: "keyword_fallback",
+    reason: "not_configured",
+    partial: false,
+    entries: "keyword_only",
+  });
+  expect(reply.opened).toBeNull();
+});
+it("never asks for a preview audience from any editor action", async () => {
+  const fetch = setup();
+  const actions: DiscoveryEditorAction[] = [
+    { kind: "load" },
+    { kind: "list", query: "", cursor: null },
+    { kind: "procedures", query: "", cursor: null },
+    { kind: "choices", cursor: null },
+  ];
+  for (const action of actions) await request(action).catch(() => undefined);
+  const urls = fetch.mock.calls.map(([u]) => new URL(String(u)));
+  fetch.mockRestore();
+  const shared = sharedSetup(searchResponse());
+  await request({ kind: "search", query: "saved" });
+  urls.push(...shared.mock.calls.map(([u]) => new URL(String(u))));
+  expect(urls.length).toBeGreaterThan(4);
+  expect(urls.every((u) => !u.searchParams.has("preview"))).toBe(true);
+});
+it("reports a keyword fallback with its reason and an unavailable entry source as partial", async () => {
+  sharedSetup(
+    searchResponse({
+      partial: true,
+      reason: "no_provider",
+      availability: [{ source: "discovery.entry", status: "unavailable", reason: "unavailable" }],
+      hits: [],
+    }),
+  );
+  const reply = await request({ kind: "search", query: "anything" });
+  expect(reply.results).toEqual([]);
+  expect(reply.search).toEqual({
+    mode: "keyword_fallback",
+    reason: "no_provider",
+    partial: true,
+    entries: "unavailable",
+  });
+});
+it("refuses preview answers, unknown hit kinds and malformed hits from shared search", async () => {
+  for (const body of [
+    searchResponse({ preview: true }),
+    searchResponse({ hits: [searchHit({ kind: "form" })] }),
+    searchResponse({ hits: [searchHit({ reasons: [] })] }),
+    searchResponse({ hits: [searchHit({ target: { type: "discovery_entry", id: "nope", revision: 1 } })] }),
+    searchResponse({ hits: [searchHit({ href: "https://evil.example" })] }),
+    searchResponse({ mode: "semantic", reason: undefined, hits: [searchHit({ reasons: ["sorcery"] })] }),
+  ]) {
+    sharedSetup(body);
+    await expect(request({ kind: "search", query: "saved" })).rejects.toThrow("invalid response");
+    vi.restoreAllMocks();
+  }
+});
+it("opens a hit by resolving it again, mapping only native gadget and blueprint addresses", async () => {
+  const fetch = sharedSetup({
+    kind: "address",
+    address: `inferops://acme.electrical/inferos/gadget/${object}`,
+    destination: "gadget",
+    revision: 5,
+  });
+  const reply = await request({ kind: "open", entryId: id });
+  const url = new URL(String(fetch.mock.calls[0]![0]));
+  expect(url.pathname).toBe("/knowledge/discovery-open");
+  expect(Object.fromEntries(url.searchParams)).toEqual({ type: "discovery_entry", id });
+  expect(reply.opened).toEqual({ target: { kind: "app", objectKey: object }, revision: 5 });
+  vi.restoreAllMocks();
+  sharedSetup({
+    kind: "address",
+    address: "inferops://acme.electrical/inferos/blueprint/workspace-docs",
+    destination: "blueprint",
+    revision: 1,
+  });
+  expect((await request({ kind: "open", entryId: id })).opened).toEqual({
+    target: { kind: "blueprint", objectKey: "workspace-docs" },
+    revision: 1,
+  });
+  for (const body of [
+    { kind: "widget", widget: "work/visits" },
+    { kind: "address", address: "inferops://acme.electrical/inferwork/form/x", destination: "page", revision: 1 },
+    { kind: "address", address: "inferops://acme.electrical/inferos/gadget/../x", destination: "gadget", revision: 1 },
+    { kind: "address", address: `inferops://acme.electrical/inferos/blueprint/${object}`, destination: "gadget", revision: 1 },
+  ]) {
+    vi.restoreAllMocks();
+    sharedSetup(body);
+    await expect(request({ kind: "open", entryId: id })).rejects.toThrow("invalid response");
+  }
+  expect(() =>
+    validateDiscoveryEditorAction({ kind: "open", entryId: "nope" } as DiscoveryEditorAction),
+  ).toThrow();
+});
+it("answers a missing, revoked or withdrawn hit with one indistinguishable message", async () => {
+  sharedSetup(null, 404);
+  const failure = request({ kind: "open", entryId: id });
+  await expect(failure).rejects.toThrow("no longer available");
+  await expect(failure).rejects.not.toThrow("hidden text");
+});
+const missing = {
+  source_missing: true,
+  entry: {
+    id,
+    title: "Gone app",
+    status: "keyword_ready",
+    revision: 2,
+    generation: 3,
+    requested_revision: 2,
+    indexed_revision: 2,
+    updated_at: "2026-12-13T00:00:00.000Z",
+  },
+};
+it("lists an entry no source vouches for apart from the managed rows, with only what removing it needs", async () => {
+  const fetch = setup();
+  const answer = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) =>
+    new URL(String(url)).pathname === "/knowledge/discovery-management"
+      ? Response.json({ entries: [management, missing], next_cursor: null })
+      : answer(url, init),
+  );
+  const reply = await request({ kind: "list", query: "", cursor: null });
+  expect(reply.entries.map((row) => row.entry.id)).toEqual([id]);
+  expect(reply.missingEntries).toEqual([
+    {
+      id,
+      title: "Gone app",
+      status: "keyword_ready",
+      revision: 2,
+      generation: 3,
+      requestedRevision: 2,
+      indexedRevision: 2,
+      updatedAt: "2026-12-13T00:00:00.000Z",
+    },
+  ]);
+  // Anything beyond title, status and revisions, or a row claiming less, is refused.
+  for (const row of [
+    { ...missing, entry: { ...missing.entry, purpose: "Private draft" } },
+    { ...missing, current_binding: binding },
+    { ...missing, source_missing: false },
+    { ...missing, entry: { ...missing.entry, id: "nope" } },
+  ]) {
+    fetch.mockImplementation(async (url, init) =>
+      new URL(String(url)).pathname === "/knowledge/discovery-management"
+        ? Response.json({ entries: [row], next_cursor: null })
+        : answer(url, init),
+    );
+    await expect(request({ kind: "list", query: "", cursor: null })).rejects.toThrow();
+  }
+});
+it("removes a source-missing entry by its observed generation, writing nothing else", async () => {
+  const fetch = setup();
+  const answer = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) =>
+    new URL(String(url)).pathname.endsWith("/withdrawals")
+      ? Response.json({ entry: { ...entry, status: "withdrawn", generation: 4 } })
+      : answer(url, init),
+  );
+  const reply = await request({ kind: "remove", entryId: id, generation: 3 });
+  expect(fetch.mock.calls).toHaveLength(1);
+  const [url, init] = fetch.mock.calls[0]!;
+  expect(new URL(String(url)).pathname).toBe(`/knowledge/discovery-entries/${id}/withdrawals`);
+  expect(init?.method).toBe("POST");
+  expect(JSON.parse(String(init?.body))).toEqual({ expectedGeneration: 3 });
+  expect(reply.entry).toBeNull();
+  // The owner must answer for exactly this entry, now withdrawn.
+  for (const answered of [{ ...entry, generation: 4 }, { ...entry, id: space, status: "withdrawn" }]) {
+    fetch.mockImplementation(async () => Response.json({ entry: answered }));
+    await expect(request({ kind: "remove", entryId: id, generation: 3 })).rejects.toThrow();
+  }
+  for (const bad of [
+    { kind: "remove", entryId: "nope", generation: 3 },
+    { kind: "remove", entryId: id, generation: -1 },
+    { kind: "remove", entryId: id, generation: 3, selection: { entryId: id } },
+  ])
+    expect(() => validateDiscoveryEditorAction(bad as DiscoveryEditorAction)).toThrow();
+});
+it("sends nothing once the operations connection is no longer installed", async () => {
+  // FAC-479 (lane X): the editor speaks with the person's operations connection, never the sign-in.
+  const fetch = setup();
+  await expect(request({ kind: "load" }, () => false)).rejects.toThrow(
+    /operations connection has ended/,
+  );
+  expect(fetch).not.toHaveBeenCalled();
+  fetch.mockImplementation(async () => new Response(null, { status: 401 }));
+  await expect(request({ kind: "load" })).rejects.toThrow(/operations connection has ended/);
 });

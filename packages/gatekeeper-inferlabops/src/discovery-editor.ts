@@ -18,14 +18,29 @@ import {
   items,
   uuid,
   malformed,
-  targetView,
   managementView,
   previewView,
   proceduresView,
   auditView,
+  searchView,
+  openedView,
+  isSourceMissing,
+  sourceMissingView,
 } from "./discovery-editor-view";
 
-/** Only the configured owner, current native Space and exact original session reach these paths. */
+/** The operations connection was disconnected, or InferOps ended it (401). */
+/** The end of a conflict from an entry that moved between one read's parts; worth reading again. */
+const MOVED = "while reading readiness.";
+export const CONNECTION_ENDED =
+  "Your InferLab operations connection has ended. Reconnect it in the Workshop.";
+
+/**
+ * The Workshop's discovery editor, spoken to the configured discovery owner with the person's own
+ * operations connection (FAC-235, opened as an InferOS operations connection under FAC-435): never
+ * the sign-in's session, which grants nothing. InferOps re-checks the person's current grant in the
+ * Space on every call, so the connection never widens what they may do. `stillLive` reports whether
+ * the connection is still installed; a request is not sent, or its answer used, once it is not.
+ */
 export const discoveryEditorRequest = async (
   origin: InferLabOriginLike,
   owner: string | undefined,
@@ -42,30 +57,44 @@ export const discoveryEditorRequest = async (
     !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(owner) ||
     ["constructor", "prototype", "__proto__"].includes(owner)
   )
-    throw new Error("Discovery is not configured for this sign-in.");
+    throw new Error("Discovery is not configured for this connection.");
   uuid(spaceId);
   const anchor = validateDiscoveryEditorTarget({ kind: "app", objectKey });
   const signal = AbortSignal.timeout(15_000);
   const check = () => {
-    if (!stillLive() || signal.aborted)
-      throw new Error("Discovery request expired or the sign-in ended.");
+    if (!stillLive()) throw new Error(CONNECTION_ENDED);
+    if (signal.aborted) throw new Error("Discovery request expired. Reload to check saved status.");
   };
-  const request = async (path: string, method = "GET", body?: unknown) => {
+  // Shared reads (`discovery.search`, `discovery.open`) take no owner: the server derives every
+  // source from the session, and their strict query schemas refuse unknown parameters.
+  const request = async (path: string, method = "GET", body?: unknown, shared = false) => {
     check();
     const url = new URL(path, originOf(origin));
-    url.searchParams.set("owner", owner);
-    const response = await inferLabFetch(origin)(url.href, {
-      method,
-      redirect: "manual",
-      signal,
-      headers: {
-        authorization: `Bearer ${token}`,
-        "x-space-id": spaceId,
-        "content-type": "application/json",
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    if (!shared) url.searchParams.set("owner", owner);
+    const send = () =>
+      inferLabFetch(origin)(url.href, {
+        method,
+        redirect: "manual",
+        signal,
+        headers: {
+          authorization: `Bearer ${token}`,
+          "x-space-id": spaceId,
+          "content-type": "application/json",
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    let response = await send();
     check();
+    // A read is answered 409 when the entry changed while it was read, as when a queued delivery
+    // applies just after Save & index. Reading again is safe; a write's 409 is its
+    // compare-and-swap refusal, so it is reported and never sent again.
+    const read = method === "GET";
+    for (let reread = 0; reread < 2 && response.status === 409; reread++) {
+      if (!read) break;
+      await response.body?.cancel();
+      response = await send();
+      check();
+    }
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error(
@@ -74,7 +103,9 @@ export const discoveryEditorRequest = async (
           : response.status === 400 || response.status === 422
             ? "DISCOVERY_INVALID: The owner rejected these fields."
             : response.status === 401
-            ? "The sign-in ended. Sign in again."
+            ? CONNECTION_ENDED
+            : shared && response.status === 404
+              ? "This result is no longer available to you."
             : response.status === 403 || response.status === 404
               ? "Discovery is not permitted for this target and Space."
               : "Discovery is unavailable. Reload to check saved status.",
@@ -97,39 +128,38 @@ export const discoveryEditorRequest = async (
     readiness: null,
     procedures: [],
     entries: [],
+    missingEntries: [],
     nextCursor: null,
     choices: [],
     results: [],
+    search: null,
+    opened: null,
     history: [],
   });
   const pagePath = (path: string, query: string, cursor: string | null, limit = 20) =>
     `${path}?q=${encodeURIComponent(query)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
   if (action.kind === "search") {
-    const response = exact(
-      await request(`/knowledge/discovery-keyword?query=${encodeURIComponent(action.query)}`),
-      ["mode", "count", "entries"],
-    );
-    if (response.mode !== "keyword_only") throw malformed();
-    integer(response.count);
-    const results = items(response.entries, 20).map((value) => {
-      const row = record(value),
-        definition = record(row.definition),
-        binding = record(row.binding),
-        target = targetView(definition);
-      if (binding.source_instance !== sourceInstance || binding.object_key !== target.objectKey)
-        throw malformed();
-      const [workspaceId, gadgetId] = target.objectKey.split(".");
-      return {
-        id: uuid(row.entry_id),
-        title: text(definition.title, 120),
-        purpose: text(definition.purpose, 2000),
-        revision: integer(row.revision, 1),
-        target,
-        workspaceId: target.kind === "app" ? workspaceId! : null,
-        workpieceId: target.kind === "app" ? integer(Number(gadgetId)) : null,
-      };
+    // Shared search, never preview: InferOS has no branch owner, and the Test search shows exactly
+    // what people with access to this Space find (docs/discovery-editor.md, "Test search").
+    const query = new URLSearchParams({
+      query: action.query,
+      k: "10",
+      kinds: "app,blueprint",
+      host: "inferos",
     });
-    return { ...blank(), results };
+    return {
+      ...blank(),
+      ...searchView(await request(`/knowledge/discovery-search?${query}`, "GET", undefined, true)),
+    };
+  }
+  if (action.kind === "open") {
+    const query = new URLSearchParams({ type: "discovery_entry", id: action.entryId });
+    return {
+      ...blank(),
+      opened: openedView(
+        await request(`/knowledge/discovery-open?${query}`, "GET", undefined, true),
+      ),
+    };
   }
   if (action.kind === "history") {
     const id = action.selection.entryId;
@@ -164,11 +194,36 @@ export const discoveryEditorRequest = async (
       await request(pagePath("/knowledge/discovery-management", action.query, action.cursor, 2)),
       ["entries", "next_cursor"],
     );
+    // A row no source vouches for (FAC-482) is listed apart, with only what removing it needs.
+    const rows = items(response.entries, 2);
     return {
       ...blank(),
-      entries: items(response.entries, 2).map((v) => managementView(v, spaceId, sourceInstance)),
+      entries: rows
+        .filter((v) => !isSourceMissing(v))
+        .map((v) => managementView(v, spaceId, sourceInstance)),
+      missingEntries: rows.filter(isSourceMissing).map(sourceMissingView),
       nextCursor: response.next_cursor === null ? null : text(response.next_cursor, 2048),
     };
+  }
+  if (action.kind === "remove") {
+    // Withdrawal only: InferOps admits it for a source-missing entry to a Space withdrawer.
+    const removed = record(
+      exact(
+        await request(
+          `/knowledge/discovery-entries/${encodeURIComponent(action.entryId)}/withdrawals`,
+          "POST",
+          { expectedGeneration: action.generation },
+        ),
+        ["entry"],
+      ).entry,
+    );
+    if (
+      removed.id !== action.entryId ||
+      removed.status !== "withdrawn" ||
+      removed.generation !== action.generation + 1
+    )
+      throw malformed();
+    return blank();
   }
   if (action.kind === "bind") {
     const b = exact(
@@ -203,7 +258,19 @@ export const discoveryEditorRequest = async (
   }
   const selection = action.selection ?? { target: anchor };
   const base = "/knowledge/discovery-entries";
+  // One consistent read of an entry: its management view, readiness, and a confirming management
+  // read that must match. A queued delivery that applies in between moves the entry, as right
+  // after Save & index; reading again is safe, so it is retried a bounded number of times.
   const loadEntry = async (id: string) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await readEntry(id);
+      } catch (error) {
+        if (attempt >= 2 || !(error instanceof Error && error.message.endsWith(MOVED))) throw error;
+      }
+    }
+  };
+  const readEntry = async (id: string) => {
     const response = exact(await request(`${base}/${encodeURIComponent(id)}/management`), [
       "management",
     ]);
@@ -225,11 +292,11 @@ export const discoveryEditorRequest = async (
     if (state.mode !== "keyword_only" && state.mode !== "semantic") throw malformed();
     const requestRef = record(response.management).entry;
     if (!sameJson(record(requestRef).requested, state.request))
-      throw new Error("DISCOVERY_CONFLICT: Selection changed while reading readiness.");
+      throw new Error(`DISCOVERY_CONFLICT: Selection changed ${MOVED}`);
     const confirmed = exact(await request(`${base}/${id}/management`), ["management"]);
     const confirmedView = managementView(confirmed.management, spaceId, sourceInstance);
     if (!sameJson(record(confirmed.management).entry, requestRef))
-      throw new Error("DISCOVERY_CONFLICT: Saved state changed while reading readiness.");
+      throw new Error(`DISCOVERY_CONFLICT: Saved state changed ${MOVED}`);
 
     return {
       raw: record(confirmed.management),

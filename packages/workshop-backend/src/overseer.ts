@@ -1,4 +1,5 @@
-import { discoveryEditorInstance } from "./discovery-authority";
+import { discoveryEditorInstance, discoverySignalBody, sendDiscoverySignal,
+  type DiscoverySignalReason } from "./discovery-authority";
 import { RpcCompatible, RpcStub, RpcTarget } from "capnweb";
 import { DiscoveryError, discoveryTarget, discoveryTitle, discoveryBlueprintRevision,
   type DiscoveryScope, type DiscoveryTarget } from "./discovery-native";
@@ -119,6 +120,8 @@ import {
 } from "./gadget-export";
 
 const logger = createWorkshopLogger("workshop.overseer");
+/** Sends per InferOps discovery signal before it is dropped: about twenty minutes of backoff. */
+const DISCOVERY_SIGNAL_ATTEMPTS = 8;
 
 function isCountableChatMessage(message: StoredChatMessage): boolean {
   return message.type === "message" && message.generatedBySlashCommandSequence === undefined &&
@@ -1067,13 +1070,16 @@ class OverseerImpl implements AgentHooks {
   #updateAlarm(notBefore = 0): void {
     if (this.#inAlarmHandler) return;
 
+    let nextSignal = this.#nextDiscoverySignalAt();
     if (this.storage.deleting.get()) {
       // Even an empty removal queue must wake to finish an interrupted physical deletion.
-      this.#setAlarm(Math.max(notBefore, this.#userUpdatesRetryAt || Date.now() + 1_000));
+      let wake = this.#userUpdatesRetryAt || Date.now() + 1_000;
+      this.#setAlarm(Math.max(notBefore, nextSignal === null ? wake : Math.min(wake, nextSignal)));
       return;
     }
 
     let times: number[] = [];
+    if (nextSignal !== null) times.push(nextSignal);
     if ([...this.storage.pendingUserUpdates.list({limit: 1})].length) {
       times.push(this.#userUpdatesRetryAt || Date.now() + 1_000);
     }
@@ -1133,6 +1139,7 @@ class OverseerImpl implements AgentHooks {
     let failed = false;
     try {
       if (this.storage.deleting.get()) {
+        await this.deliverDiscoverySignals();
         await this.deliverUserUpdates();
         return;
       }
@@ -1144,6 +1151,7 @@ class OverseerImpl implements AgentHooks {
           this.deliverReadyExternalMessageResponses(),
           this.deliverDirtyChats(),
           this.deliverUserUpdates(),
+          this.deliverDiscoverySignals(),
         ]);
         for (let result of results) {
           if (result.status === "rejected") throw result.reason;
@@ -1178,8 +1186,10 @@ class OverseerImpl implements AgentHooks {
     if (ownerId && (this.#blueprintTransitions.size || [...this.storage.blueprints.list({limit: 1})].length))
       await this.users.get(this.users.idFromString(ownerId))
       .retireDiscoveryWorkspace(this.ctx.id.toString());
+    let spaceId = this.storage.spaceId.get();
     this.ctx.storage.transactionSync(() => {
       this.storage.deleting.put(true);
+      if (spaceId !== null) this.#recordDiscoverySignal(spaceId, "deleted", null);
       for (let pending of this.storage.pendingUserUpdates.list()) userIds.add(pending.userId);
       for (let userId of userIds) this.storage.pendingUserUpdates.put({userId, role: null});
     });
@@ -1227,7 +1237,8 @@ class OverseerImpl implements AgentHooks {
           });
         }
       }));
-      if (this.storage.deleting.get() && ![...this.storage.pendingUserUpdates.list({limit: 1})].length) {
+      if (this.storage.deleting.get() && ![...this.storage.pendingUserUpdates.list({limit: 1})].length &&
+          ![...this.storage.discoverySignals.list({limit: 1})].length) {
         await this.ctx.storage.deleteAll();
         this.#scheduledAlarm = undefined;
       }
@@ -2239,6 +2250,14 @@ class OverseerImpl implements AgentHooks {
       this.#deleteConnectionKey(key);
     }
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
+    // FAC-480: a removed app's discovery entry goes with it. Recorded with the delete (no await
+    // between them). Workpiece IDs are never reused, so no fence is needed; a pending draft was
+    // never discoverable, and an unlinked workspace's entries were already invalidated.
+    let spaceId = this.storage.spaceId.get();
+    if (record.type === "gadget" && !record.pending && spaceId !== null) {
+      this.#recordDiscoverySignal(spaceId, "deleted", null, [`${this.ctx.id}.${id}`]);
+      this.ctx.waitUntil(this.deliverDiscoverySignals());
+    }
     this.#runningChatIds.delete(id);
     this.ctx.facets.delete(facetName);
     // An agent spawner may bind the gadget (see GatekeeperRecord.bindings).
@@ -6086,8 +6105,60 @@ class OverseerImpl implements AgentHooks {
 
   /** Stores the link and bumps its version, so work admitted under the old link can tell it moved. */
   #putSpace(spaceId: string | null): void {
-    this.storage.spaceVersion.put(this.storage.spaceVersion.get() + 1);
+    let previous = this.storage.spaceId.get();
+    let version = this.storage.spaceVersion.get() + 1;
+    this.storage.spaceVersion.put(version);
     this.storage.spaceId.put(spaceId);
+    // Discovery entries bound under the old link are fenced at the new version (FAC-480).
+    if (previous !== null && previous !== spaceId) {
+      this.#recordDiscoverySignal(previous, spaceId === null ? "unlinked" : "space_moved", version);
+      this.ctx.waitUntil(this.deliverDiscoverySignals());
+    }
+  }
+
+  // FAC-480: record an invalidation for InferOps in the caller's synchronous write, so it commits
+  // with the change it describes. A deployment that sends no signals records nothing.
+  #recordDiscoverySignal(spaceId: string, reason: DiscoverySignalReason, validFromBindingVersion: number | null,
+                         objectKeys?: string[]): void {
+    let body = discoverySignalBody(this.env, {workspaceId: this.ctx.id.toString(), spaceId, reason,
+      validFromBindingVersion, objectKeys});
+    if (body) this.storage.discoverySignals.put({id: crypto.randomUUID(), body, attempts: 0, nextAt: Date.now()});
+  }
+
+  #nextDiscoverySignalAt(): number | null {
+    let next: number | null = null;
+    for (let row of this.storage.discoverySignals.list()) next = next === null ? row.nextAt : Math.min(next, row.nextAt);
+    return next;
+  }
+
+  #discoverySignalDrain?: Promise<void>;
+  /** Send due signals; back off a failure, and drop one after its last attempt. Never throws. */
+  deliverDiscoverySignals(): Promise<void> {
+    if (this.#discoverySignalDrain) return this.#discoverySignalDrain;
+    return this.#discoverySignalDrain = (async () => {
+      let due = [...this.storage.discoverySignals.list()].filter(row => row.nextAt <= Date.now());
+      for (let row of due) {
+        let outcome = await sendDiscoverySignal(this.env, row.body, AbortSignal.timeout(10_000));
+        if (outcome === "done" || row.attempts + 1 >= DISCOVERY_SIGNAL_ATTEMPTS) {
+          if (outcome !== "done") {
+            this.logger.warn("discovery invalidation signal dropped", {
+              event: "discovery.signal.dropped", gadgetId: this.ctx.id.toString(),
+            });
+          }
+          this.storage.discoverySignals.delete(row.id);
+        } else {
+          this.storage.discoverySignals.put({...row, attempts: row.attempts + 1,
+            nextAt: Date.now() + Math.min(5_000 * 2 ** row.attempts, 3_600_000)});
+        }
+      }
+    })().catch(error => {
+      this.logger.warn("discovery invalidation signal deferred", {
+        event: "discovery.signal.deferred", gadgetId: this.ctx.id.toString(), error,
+      });
+    }).finally(() => {
+      this.#discoverySignalDrain = undefined;
+      this.#updateAlarm();
+    });
   }
 
   // Who env.ATTENTION may consider: the owner, then build collaborators, by profile id (which is
@@ -11727,9 +11798,12 @@ export class OverseerDurableObject extends DurableObject<Cloudflare.Env> {
   async getDiscoveryGadgets(profileId: string, scope: DiscoveryScope, gadgetIds: number[], readOnly: boolean): Promise<DiscoveryTarget[] | {error: "AUTHORITY_UNAVAILABLE"}> {
     if (gadgetIds.length > 20) return {error: "AUTHORITY_UNAVAILABLE"};
     const storage = this.impl.storage;
-    if (storage.version.get() !== OVERSEER_STORAGE_VERSION) return {error: "AUTHORITY_UNAVAILABLE"};
+    // No owner means no workspace: never created, or wiped after deletion. That is "no such
+    // source", not an outage, so one stale entry cannot fail a whole inventory (FAC-482).
     const ownerId = storage.ownerId.get();
-    if (!ownerId || storage.deleting.get()) return [];
+    if (!ownerId) return [];
+    if (storage.version.get() !== OVERSEER_STORAGE_VERSION) return {error: "AUTHORITY_UNAVAILABLE"};
+    if (storage.deleting.get()) return [];
     const owner = await this.ctx.exports.UserDurableObject.get(
       this.ctx.exports.UserDurableObject.idFromString(ownerId)).whoamiIfExists();
     // Recheck everything after the sole cross-DO await; a concurrent ordinary call may have changed it.

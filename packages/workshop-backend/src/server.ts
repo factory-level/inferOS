@@ -525,7 +525,7 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
     return retryOnDoReset(() => this.#user.updatePinned(workspaceId, pinned));
   }
 
-  /** No fallback to password/Access sessions or longer-lived operations connections. */
+  /** The session names the person; their own InferLab operations connection carries the request. */
   discoveryEditor(workspaceId: string, workpieceId: number, action: DiscoveryEditorAction): Promise<DiscoveryEditorReply> {
     if (!this.#sessionSecret) throw new Error("Sign in with InferLab to use discovery.");
     return this.#user.discoveryEditor(this.#sessionSecret, workspaceId, workpieceId, action);
