@@ -1,6 +1,7 @@
-// Starts the ephemeral InferOS discovery fixture: the real Workshop and the real InferLab sign-in
-// gatekeeper on workerd (wrangler's createTestHarness), plus the files the InferOps discovery
-// suites read from their fixture directory. See README.md.
+// Starts the ephemeral InferOS discovery fixture: the real Workshop, the real InferLab sign-in
+// gatekeeper and the real InferLab operations gatekeeper on workerd (wrangler's
+// createTestHarness), plus the files the InferOps discovery suites read from their fixture
+// directory. See README.md.
 //
 //   node discovery-fixture/start.ts [--dir <path>] [--prebuilt] [--keep] [--frontend]
 //
@@ -25,6 +26,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PACKAGES = resolve(HERE, "../..");
 const WORKSHOP_DIR = join(PACKAGES, "workshop-backend");
 const SIGN_IN_DIR = join(PACKAGES, "gatekeeper-inferlab");
+const OPERATIONS_DIR = join(PACKAGES, "gatekeeper-inferlabops");
 const FRONTEND_DIR = join(PACKAGES, "workshop-frontend");
 // discovery-keyword.integration.test.ts reads and writes here (FAC-479 pilot evidence).
 // A directory holding no .dev.vars, for the same reason as src/harness.ts's HARNESS_ROOT.
@@ -58,6 +60,7 @@ const PREREQUISITES = [
   join(WORKSHOP_DIR, "src/generated/bundled-blueprints.ts"),
   join(WORKSHOP_DIR, ".wrangler/validate/src/server.ts"),
   join(SIGN_IN_DIR, ".wrangler/validate/src/worker.ts"),
+  join(OPERATIONS_DIR, ".wrangler/validate/src/worker.ts"),
 ];
 
 if (!args.prebuilt) {
@@ -66,6 +69,10 @@ if (!args.prebuilt) {
   // The same validated builds the integration suites boot (`test:prebuild`).
   pnpm(WORKSHOP_DIR, "run", "build:worker");
   pnpm(SIGN_IN_DIR, "exec", "capnweb-validate", "build", "--out", ".wrangler/validate");
+  // The operations connection (FAC-235) the discovery editor writes with: its configurator UI
+  // modules first, which its Worker imports.
+  pnpm(OPERATIONS_DIR, "exec", "vp", "run", "--no-cache", "build:configurator");
+  pnpm(OPERATIONS_DIR, "exec", "capnweb-validate", "build", "--out", ".wrangler/validate");
 }
 const missing = PREREQUISITES.filter(path => !existsSync(path));
 if (missing.length) {
@@ -78,6 +85,10 @@ const signIn = readConfig(SIGN_IN_DIR);
 delete signIn.build;
 signIn.main = join(HERE, "gatekeeper-entry.ts");
 
+const operations = readConfig(OPERATIONS_DIR);
+delete operations.build;
+operations.main = join(HERE, "operations-entry.ts");
+
 const workshop = readConfig(WORKSHOP_DIR);
 delete workshop.build;
 // No Gadget execution: the suites open and read apps, they never run their code.
@@ -86,6 +97,8 @@ workshop.main = join(HERE, "workshop-entry.ts");
 workshop.services = [
   { binding: "GATEKEEPER_INFERLAB", service: signIn.name, entrypoint: "GatekeeperVendor" },
   { binding: "DISCOVERY_FIXTURE_SIGN_IN", service: signIn.name, entrypoint: "DiscoveryFixtureSignIn" },
+  { binding: "GATEKEEPER_INFERLABOPS", service: operations.name, entrypoint: "GatekeeperVendor" },
+  { binding: "DISCOVERY_FIXTURE_OPERATIONS", service: operations.name, entrypoint: "DiscoveryFixtureOperations" },
 ];
 workshop.vars = {
   ...workshop.vars,
@@ -96,7 +109,7 @@ workshop.vars = {
 };
 
 mkdirSync(HARNESS_ROOT, { recursive: true });
-const server = createTestHarness({ root: HARNESS_ROOT, workers: [{ config: workshop }, { config: signIn }] });
+const server = createTestHarness({ root: HARNESS_ROOT, workers: [{ config: workshop }, { config: signIn }, { config: operations }] });
 const { url } = await server.listen();
 const origin = new URL(url);
 // The suites accept a loopback IPv4 origin only; workerd answers on it whichever name it reported.
