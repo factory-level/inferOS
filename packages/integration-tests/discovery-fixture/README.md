@@ -1,0 +1,136 @@
+# InferOS discovery fixture
+
+An ephemeral InferOS for the InferOps discovery suites (FAC-477 to FAC-481). It runs the real
+Workshop and the real InferLab sign-in gatekeeper on workerd, under wrangler's
+`createTestHarness`, the same way `src/harness.ts` boots them for this package's own suites. A
+token-guarded `/__fixture/*` surface seeds and changes native state. The InferOps suites call
+the Workshop's production discovery endpoints (`/api/discovery-authority/v1`,
+`/api/discovery-bindings/v1`) and its Cap'n Web API.
+
+This is test code only. Nothing here is imported by a production package, and the control
+surface exists only in the Worker this directory builds.
+
+## Run it
+
+From `packages/integration-tests`:
+
+```sh
+node discovery-fixture/start.ts                 # rebuilds the validated Workers first
+node discovery-fixture/start.ts --prebuilt      # reuses .wrangler/validate builds
+node discovery-fixture/start.ts --frontend      # also serves the InferOS frontend (FAC-479 browser run)
+node discovery-fixture/start.ts --dir /some/dir --keep
+```
+
+It prints the fixture directory and `DISCOVERY_FIXTURE_READY`, then runs until SIGINT or SIGTERM.
+On exit it stops workerd (and Vite) and removes the directory unless `--keep` is given.
+
+In InferOps, `bun scripts/discovery-native-suites.mjs --inferos <this checkout>` starts this
+fixture, gives each suite its own disposable database, runs the suites, prints pass/fail counts
+and stops everything. See InferOps `docs/agent/architecture/discovery-native-fixture.md`.
+
+## The fixture directory
+
+The InferOps suites read it through `FAC477_NATIVE_FIXTURE`, `FAC480_NATIVE_FIXTURE`,
+`FAC478_NATIVE_FIXTURE` and `FAC478_COMPANION_NATIVE_FIXTURE` (all the same directory).
+
+| File | What it is |
+| --- | --- |
+| `origin` | The Workshop's origin, `http://127.0.0.1:<port>` |
+| `control-token` | The bearer for `/__fixture/*` (mode 0600, new on every start) |
+| `client.mjs` | `callNative(origin, token, method, args)` and `useNativeApp(origin, token, workspaceId, gadgetId)` over the Workshop's own Cap'n Web API |
+| `browser.mjs` | The FAC-479 real-browser pilot (Playwright, needs `--frontend`) |
+| `work-manifest.json` | Written by the companion suite itself |
+
+## Control surface
+
+Every call is `POST <origin>/__fixture/<action>` with `authorization: Bearer <control-token>` and
+a JSON body. A missing or wrong token, or another method, gets 404. A failed action returns 500
+with the error message.
+
+### `seed`
+
+Body: `{subject, spaceId, secret, config}`, where `config` is the Workshop's `DISCOVERY_AUTHORITY`
+and `secret` its `DISCOVERY_AUTHORITY_SECRET`. Each seed replaces both and creates fresh objects:
+
+- The person's Workshop account, keyed on the InferLab subject `{config.viewerIssuer, subject}`
+  as a gatekeeper sign-in keys it (`subjectAccountName`).
+- A scratch workspace in InferLab Space `spaceId`, with two permanent gadgets created through
+  `Overseer.createGadget`: "Site handover" and "Unselected scratch app". The workspace is
+  marked active, so both appear in the person's Outputs.
+- An independent uploaded Blueprint (`User.importBlueprint`), in no workspace.
+- A second workspace that publishes a Blueprint (`propagateBlueprint`), as a gadget's Publish
+  does.
+
+The sign-in gatekeeper is configured with `config.viewerIssuer` as `INFERLAB_AUTH_ORIGIN`,
+`config.tenantId` as `INFEROPS_COMPANY` and `config.ownerKey` as `INFERLAB_DISCOVERY_OWNER`.
+
+Returns `{gadgetKey, blueprintKey, containerKey, gadgetId, sourceBlueprintKey, sourceContainerKey}`:
+the "Site handover" locator, the uploaded Blueprint, the scratch workspace id, the gadget id, the
+published Blueprint and the workspace that publishes it.
+
+### `sign-in`
+
+Body: `{subject, refreshToken, withoutBacking?, backingSubject?}`. Returns exactly `{token}`, a
+Workshop session token (`<account>:<secret>`).
+
+The session is backed by a kept InferLab sign-in holding `refreshToken`, an InferOps refresh
+token the test opened. The gatekeeper's test-only `DiscoveryFixtureSignIn.mint` puts it into a
+fresh `SignInAttempt` and returns the same `InferLabAccount` an authorization-code exchange
+would. From there it is all production code: session checks refresh and rotate the token
+against InferOps, `discoveryEditor` goes through the kept session, and sign-out ends it.
+`withoutBacking` opens a session with no backing. `backingSubject` backs it with another
+person's subject. The Workshop refuses discovery for both.
+
+### `control`
+
+One or more of these keys per body, applied in this order:
+
+| Key | Effect |
+| --- | --- |
+| `role: "use" \| "build" \| "none"` | Hands the scratch workspace to a steward account and gives the person that grant: use of "Site handover" only, build of the workspace, or nothing |
+| `restoreOwner: true` | Makes the person the owner again and removes their collaborator grant |
+| `reader: {subject, role}` | Creates that person's account if needed and grants them `use` (of "Site handover"), `build`, or removes the grant with `none`. The current owner is the sharer |
+| `spaceId` | Moves the scratch workspace to that Space (a new Space binding version) |
+| `revision` | Sets "Site handover"'s head commit, as a commit would |
+| `blueprintLifecycle: true` | Removes the uploaded Blueprint from the library (owner deletion) and uploads it again with the same id |
+| `sourceTransition` | Drives the published Blueprint in its workspace (below) |
+| `ownerDeletion` | Drives the owner's deletion of the published Blueprint (below) |
+
+`sourceTransition`:
+
+| Step | Effect |
+| --- | --- |
+| `dirty` | Republishes and holds the publication at its KV write |
+| `retire` | Retires the publication and holds it at its KV delete |
+| `resume` | Releases a held `dirty` or `retire` and waits for it |
+| `fail-dirty` | Republishes with the KV write failing once; the publication stays dirty |
+| `fail-retire` | Retires with the KV delete failing once; the publication stays retiring |
+| `retry` | Finishes a retiring publication, otherwise publishes the current record again |
+| `republish` | Publishes again: a new version, or the same id after deletion. Fails (500) while owner deletion holds the fence |
+
+`ownerDeletion` (`User.deleteOwnedBlueprint` of the published Blueprint):
+
+| Step | Effect |
+| --- | --- |
+| `pause` | Starts the deletion and holds it at its KV delete |
+| `resume` | Releases it and waits |
+| `fail` | Runs it with the KV delete failing once; the deletion stays pending |
+| `retry` | Runs the deletion again |
+
+Holding or failing a KV write or delete is the same isolation the unit suites use
+(`__tests__/discovery-authority.test.ts`), applied to the real local KV binding.
+
+## Limits
+
+- The seed and the control state live in the Worker isolate's memory. A workerd restart forgets
+  them: restart the fixture and seed again. Durable Object storage persists only while the
+  fixture runs.
+- One seeded person per fixture at a time. A suite's seed replaces the previous suite's state,
+  so run the suites one after another.
+- Gadgets have no code and no bindings, and Gadget execution is off. `useNativeApp` opens the
+  workspace and the app through the Workshop's sharing checks and reads the app's UI bundle. It
+  does not run the app.
+- The sign-in skips InferOps' `/authorize` page and code exchange. Those are covered by
+  `__tests__/inferlab-sign-in.test.ts`.
+- These files are not in this package's `tsc` project. Wrangler bundles the two entries, and
+  Node strips the launcher's types.
