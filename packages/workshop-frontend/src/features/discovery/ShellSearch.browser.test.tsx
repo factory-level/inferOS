@@ -95,7 +95,7 @@ const HITS = [
   }),
 ]
 
-type Call = { path: string; space: string | null; signal: AbortSignal | null | undefined }
+type Call = { path: string; query: string | null; space: string | null; signal: AbortSignal | null | undefined }
 let calls: Call[] = []
 /** The fake InferOps' answers by path; a test replaces any of them. */
 let routes: Record<string, (url: URL) => Response | Promise<Response>> = {}
@@ -129,7 +129,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (input: URL | string, init: RequestInit = {}) => {
     const url = new URL(String(input))
     if (url.origin !== INFERLAB) throw new Error(`unexpected origin ${url.origin}`)
-    calls.push({ path: url.pathname, space: new Headers(init.headers).get('x-space-id'), signal: init.signal })
+    calls.push({ path: url.pathname, query: url.searchParams.get('query'), space: new Headers(init.headers).get('x-space-id'), signal: init.signal })
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError')
     return routes[url.pathname]!(url)
   })
@@ -176,10 +176,12 @@ it('finds Space results by keyboard beside local ones, labelled, and opens a nat
 
   // Typing reached InferOps only for the probe and search, in the active Space, and no RPC beyond
   // the palette's own listing: no observer, connection or account prompt.
-  expect(calls.map((c) => [c.path, c.space])).toEqual([
-    ['/knowledge/discovery-availability', ELECTRICAL.spaceId],
-    ['/knowledge/discovery-search', ELECTRICAL.spaceId],
-  ])
+  // A slow typist can let the debounce fire on a prefix first; the last search is the full query.
+  expect(calls[0]).toMatchObject({ path: '/knowledge/discovery-availability', space: ELECTRICAL.spaceId })
+  const searched = calls.slice(1)
+  expect(searched.length).toBeGreaterThan(0)
+  expect(searched.every((c) => c.path === '/knowledge/discovery-search' && c.space === ELECTRICAL.spaceId)).toBe(true)
+  expect(searched.at(-1)!.query).toBe('handover')
   expect(new Set(rpc)).toEqual(new Set(['listWorkspaces', 'listOwnBlueprints', 'listLibraryBlueprints', 'listOutputFormats']))
 
   // Down past Actions (New workspace, Workspaces, Blueprints) and the local workspace to the first hit.
@@ -189,7 +191,7 @@ it('finds Space results by keyboard beside local ones, labelled, and opens a nat
   await userEvent.keyboard('{Enter}')
   await expect.poll(() => push.mock.calls).toEqual([[`/open/gadget?ref=${encodeURIComponent(REF)}`]])
   expect(onClose).toHaveBeenCalled()
-  expect(calls.slice(2).map((c) => c.path)).toEqual(['/knowledge/discovery-open', '/resources/resolve'])
+  expect(calls.slice(1 + searched.length).map((c) => c.path)).toEqual(['/knowledge/discovery-open', '/resources/resolve'])
   expect(handOff).not.toHaveBeenCalled()
 })
 
