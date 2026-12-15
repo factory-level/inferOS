@@ -36,10 +36,10 @@ try {
   };
   const search = async (query, expected) => {
     const dialog = await menu(SELECTED, "Search this Space");
-    await dialog.getByLabel("Keyword or title").fill(query);
+    await dialog.getByLabel("Search for").fill(query);
     await dialog.getByRole("button", { name: "Search" }).click();
     if (expected) await dialog.getByText(expected, { exact: true }).waitFor();
-    else await dialog.getByText("No authorized keyword matches.").waitFor();
+    else await dialog.getByText("No indexed InferOS entries match.").waitFor();
     step(`search "${query}" -> ${expected ?? "no matches"}`);
     await close(dialog);
   };

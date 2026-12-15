@@ -95,6 +95,7 @@ One or more of these keys per body, applied in this order:
 | `blueprintLifecycle: true` | Removes the uploaded Blueprint from the library (owner deletion) and uploads it again with the same id |
 | `sourceTransition` | Drives the published Blueprint in its workspace (below) |
 | `ownerDeletion` | Drives the owner's deletion of the published Blueprint (below) |
+| `origin: "template" \| "imported" \| "agent-created" \| "agent-pending"` | Creates a new app in the scratch workspace through `createGadget`, then leaves that origin's trace on its record (a template's upstream, an import's upstream, none, or an unaccepted agent app). Returns `{ok, gadgetKey}`. Needs the person to own the workspace |
 
 `sourceTransition`:
 
