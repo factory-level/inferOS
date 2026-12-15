@@ -173,9 +173,43 @@ describe("pure native read visibility and deliberate open", () => {
       expect((await result(await f.call(f.request({...body, identities: [{...target, ...change}]})))).targets).toEqual([]);
     await runInDurableObject(f.workspace, (_, state) => makeOverseerStorage(state.storage).spaceId.put("second-space"));
     expect((await result(await f.call(f.request(body)))).targets).toEqual([]);
-    expect((await f.call(f.request(body, {viewer: {issuer: config.viewerIssuer, subject: "unknown-subject"}}))).status).toBe(404);
     allowed = false;
     expect((await f.call(f.request(body))).status).toBe(404);
+  });
+
+  it("answers a Space member who never opened InferOS exactly as one who may see nothing (FAC-487 finding 9)", async () => {
+    const f = await fixture();
+    const target = identityOf((await result(await f.call(f.request()))).targets[0]);
+    // A known account with no share, and a centrally proven viewer InferOS has never seen.
+    const stranger = {issuer: config.viewerIssuer, subject: crypto.randomUUID()};
+    const strangerId = subjectAccountName(stranger);
+    await runInDurableObject(f.ctx.exports.UserDurableObject.getByName(strangerId), (_, state) => {
+      const s = makeUserStorage(state.storage); s.created.put(true); s.profile.put(profile(strangerId));
+    });
+    const unknown = {issuer: config.viewerIssuer, subject: crypto.randomUUID()};
+    const before = await runInDurableObject(f.workspace, (_, state) => [...state.storage.kv.list()]);
+    for (const action of ["visibility", "open"]) {
+      const body = {v: 1, source_instance: config.sourceInstance, action, identities: [target]};
+      const answers = [];
+      for (const viewer of [stranger, unknown]) {
+        const response = await f.call(f.request(body, {viewer}));
+        answers.push({status: response.status, body: await result(response)});
+      }
+      // Same status, same bytes: the answer can't tell "never opened InferOS" from "no access".
+      expect(answers[1]).toEqual(answers[0]);
+      expect(answers[1].status).toBe(200);
+      expect(answers[1].body.targets).toEqual([]);
+    }
+    // Reading as an unknown viewer creates no account and changes no native storage.
+    expect(await f.ctx.exports.UserDurableObject.getByName(subjectAccountName(unknown)).whoamiIfExists()).toBeNull();
+    expect(await runInDurableObject(f.workspace, (_, state) => [...state.storage.kv.list()])).toEqual(before);
+    // Enumeration, authoring and a central denial still refuse an unknown viewer.
+    expect((await f.call(f.request(f.inventory, {viewer: unknown}))).status).toBe(404);
+    expect((await f.call(f.request({v: 1, source_instance: config.sourceInstance, action: "edit",
+      selection: {object_key: f.object, target: target.target}, persisted_identity: null}, {viewer: unknown}))).status).toBe(404);
+    allowed = false;
+    expect((await f.call(f.request({v: 1, source_instance: config.sourceInstance, action: "visibility",
+      identities: [target]}, {viewer: unknown}))).status).toBe(404);
   });
 
   it("revokes a first-time use reader between query and open and rejects a moved-back binding", async () => {

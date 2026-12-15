@@ -137,6 +137,47 @@ describe('shell search transport', () => {
   })
 })
 
+describe('shell search with an owner that did not answer (FAC-487 finding 10)', () => {
+  it('keeps the answering owner and reads the named missing one as partial', async () => {
+    const availability = [
+      { source: 'discovery.entry', status: 'keyword_only', reason: 'not_configured' },
+      { source: 'discovery.entry', status: 'unavailable', reason: 'timeout', origin: 'inferos' },
+      { source: 'knowledge.document', status: 'keyword_only', reason: 'not_configured' },
+      { source: 'widget.registry', status: 'keyword_only', reason: 'not_configured' },
+      { source: 'widget.definition', status: 'keyword_only', reason: 'not_configured' },
+      { source: 'knowledge.mention', status: 'keyword_only' },
+    ]
+    const fake = owner({
+      '/knowledge/discovery-search': () => Response.json(answer({ partial: true, availability })),
+    })
+    const result = await createShellSearch(options(fake.fetcher)).search('handover')
+    expect(result).toMatchObject({ kind: 'answer', partial: true })
+  })
+
+  it('reads availability it does not know as a generic partial, never as a broken answer', async () => {
+    // A newer InferOps may name owners, sources or fields this build has never seen.
+    const rows = [
+      { source: 'discovery.entry', status: 'keyword_only', reason: 'not_configured', detail: 'x' },
+      { source: 'discovery.entry', status: 'unavailable', reason: 'timeout', origin: 'elsewhere' },
+      { source: 'discovery.entry', status: 'keyword_only', origin: 'inferos' },
+      { source: 'discovery.entry', status: 'degraded', origin: { owner: 'future' } },
+      { source: 'discovery.future', status: 'semantic' },
+      ...Array.from({ length: 8 }, () => ({ source: 'discovery.entry', status: 'unavailable', origin: 'next' })),
+    ]
+    const read = async (availability: unknown, partial = false) => {
+      const fake = owner({
+        '/knowledge/discovery-search': () => Response.json(answer({ partial, availability })),
+      })
+      return createShellSearch(options(fake.fetcher)).search('handover')
+    }
+    for (const availability of [rows, [rows[1]], [rows[3]], [rows[4]]])
+      expect(await read(availability)).toMatchObject({ kind: 'answer', partial: true })
+    expect(await read([rows[0]])).toMatchObject({ kind: 'answer', partial: false })
+    for (const availability of [{}, ['row'], [null]])
+      expect(await read(availability, true)).toEqual({ kind: 'error', timeout: false })
+  })
+})
+
 describe('shell search availability', () => {
   it('hides search where the probe says it would not serve, and keeps it on a failed probe', async () => {
     const answers: [() => Response, string][] = [

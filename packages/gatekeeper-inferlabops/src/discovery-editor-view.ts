@@ -304,6 +304,8 @@ const searchSources = new Set<unknown>([
   "widget.definition",
   "knowledge.mention",
 ]);
+/** A bound on availability rows, generous so a newer InferOps naming more owners still reads. */
+const availabilityRowsMax = 32;
 const reasonCode = (v: unknown): string => {
   if (typeof v !== "string" || !/^[a-z_]{1,40}$/.test(v)) throw malformed();
   return v;
@@ -318,15 +320,20 @@ export const searchView = (
   const m = record(v);
   exact(m, "reason" in m ? [...searchKeys, "reason"] : searchKeys);
   if (m.preview !== false) throw malformed();
-  const partial = bool(m.partial);
+  let partial = bool(m.partial);
   if (m.mode !== "semantic" && m.mode !== "keyword_fallback") throw malformed();
   const reason = m.reason === undefined ? null : reasonCode(m.reason);
   let entries: DiscoverySearchSummary["entries"] = null;
-  for (const value of items(m.availability, searchSources.size)) {
+  // Forward-compatible (FAC-487 lane Y): a newer InferOps may send more rows, more fields, owners
+  // or sources this build doesn't know. Unknown fields are ignored. A row naming an owner (`origin`)
+  // reports one that did not answer, and a row this build can't read may be one too: either only
+  // makes the answer partial, so the hits that came back still show.
+  for (const value of items(m.availability, availabilityRowsMax)) {
     const a = record(value);
-    exact(a, "reason" in a ? ["source", "status", "reason"] : ["source", "status"]);
-    if (!searchSources.has(a.source) || !sourceStatuses.has(a.status)) throw malformed();
-    if (a.reason !== undefined) reasonCode(a.reason);
+    if (a.origin !== undefined || !searchSources.has(a.source) || !sourceStatuses.has(a.status)) {
+      partial = true;
+      continue;
+    }
     if (a.source === "discovery.entry") entries = a.status as DiscoverySearchSummary["entries"];
   }
   const results = items(m.hits, 20).flatMap((value): DiscoverySearchHit[] => {

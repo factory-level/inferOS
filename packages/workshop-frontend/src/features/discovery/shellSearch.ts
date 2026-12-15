@@ -121,6 +121,8 @@ const TARGETS = new Set<string>(['discovery_entry', 'document', 'widget', 'widge
 const REASONS = new Set<string>(['title', 'alias', 'lexical', 'semantic'])
 const STATUSES = new Set<string>(['semantic', 'keyword_only', 'unavailable'])
 
+/** A bound on availability rows, generous so a newer InferOps naming more owners still reads. */
+const AVAILABILITY_ROWS_MAX = 32
 class Malformed extends Error {}
 const record = (v: unknown, keys: readonly string[], optional: readonly string[] = []) => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Malformed()
@@ -187,13 +189,23 @@ const answerOf = (v: unknown): ShellSearchResult => {
   if (m.mode !== 'semantic' && m.mode !== 'keyword_fallback') throw new Malformed()
   if (m.reason !== undefined) text(m.reason, 40)
   whole(m.k, 1)
-  for (const a of list(m.availability, SOURCES.size)) {
-    const row = record(a, ['source', 'status'], ['reason'])
-    member(row.source, SOURCES)
-    member(row.status, STATUSES)
+  // Forward-compatible (FAC-487 lane Y): a newer InferOps may send more rows, more fields, owners
+  // or sources this build doesn't know. Unknown fields are ignored. A row naming an owner (`origin`)
+  // reports one that did not answer, and a row this build can't read may be one too: either only
+  // makes the answer partial, so the hits that came back still show.
+  let partial = m.partial
+  for (const a of list(m.availability, AVAILABILITY_ROWS_MAX)) {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) throw new Malformed()
+    const row = a as Record<string, unknown>
+    const known =
+      typeof row.source === 'string' &&
+      SOURCES.has(row.source) &&
+      typeof row.status === 'string' &&
+      STATUSES.has(row.status)
+    if (row.origin !== undefined || !known) partial = true
   }
   const hits = list(m.hits, 20).map(hitOf).toSorted((a, b) => a.rank - b.rank)
-  return { kind: 'answer', hits, keyword: m.mode === 'keyword_fallback', partial: m.partial }
+  return { kind: 'answer', hits, keyword: m.mode === 'keyword_fallback', partial }
 }
 
 const errorCode = async (response: Response): Promise<string | null> => {
