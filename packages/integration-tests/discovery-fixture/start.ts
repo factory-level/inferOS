@@ -1,6 +1,7 @@
-// Starts the ephemeral InferOS discovery fixture: the real Workshop and the real InferLab sign-in
-// gatekeeper on workerd (wrangler's createTestHarness), plus the files the InferOps discovery
-// suites read from their fixture directory. See README.md.
+// Starts the ephemeral InferOS discovery fixture: the real Workshop, the real InferLab sign-in
+// gatekeeper and the real InferLab operations gatekeeper on workerd (wrangler's
+// createTestHarness), plus the files the InferOps discovery suites read from their fixture
+// directory. See README.md.
 //
 //   node discovery-fixture/start.ts [--dir <path>] [--prebuilt] [--keep] [--frontend]
 //
@@ -13,7 +14,7 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,9 +26,9 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PACKAGES = resolve(HERE, "../..");
 const WORKSHOP_DIR = join(PACKAGES, "workshop-backend");
 const SIGN_IN_DIR = join(PACKAGES, "gatekeeper-inferlab");
+const OPERATIONS_DIR = join(PACKAGES, "gatekeeper-inferlabops");
 const FRONTEND_DIR = join(PACKAGES, "workshop-frontend");
 // discovery-keyword.integration.test.ts reads and writes here (FAC-479 pilot evidence).
-const PILOT_DIR = "/tmp/fac479-pilot-slice";
 // A directory holding no .dev.vars, for the same reason as src/harness.ts's HARNESS_ROOT.
 const HARNESS_ROOT = resolve(HERE, "../.wrangler/discovery-fixture-root");
 
@@ -50,10 +51,32 @@ function pnpm(cwd: string, ...argv: string[]) {
   execFileSync("pnpm", argv, { cwd, stdio: "inherit" });
 }
 
+const TYPED_STORAGE_DIR = join(PACKAGES, "typed-storage");
+// What a clean checkout lacks (review M2 on inferOS#549): typed-storage ships `dist` from tsc,
+// and the Workshop imports the bundled-blueprints module its own generator writes
+// (`test:integration` runs the same generator).
+const PREREQUISITES = [
+  join(TYPED_STORAGE_DIR, "dist/index.js"),
+  join(WORKSHOP_DIR, "src/generated/bundled-blueprints.ts"),
+  join(WORKSHOP_DIR, ".wrangler/validate/src/server.ts"),
+  join(SIGN_IN_DIR, ".wrangler/validate/src/worker.ts"),
+  join(OPERATIONS_DIR, ".wrangler/validate/src/worker.ts"),
+];
+
 if (!args.prebuilt) {
+  pnpm(TYPED_STORAGE_DIR, "exec", "tsc");
+  execFileSync("node", ["scripts/build-bundled-blueprints.ts"], { cwd: WORKSHOP_DIR, stdio: "inherit" });
   // The same validated builds the integration suites boot (`test:prebuild`).
   pnpm(WORKSHOP_DIR, "run", "build:worker");
   pnpm(SIGN_IN_DIR, "exec", "capnweb-validate", "build", "--out", ".wrangler/validate");
+  // The operations connection (FAC-235) the discovery editor writes with: its configurator UI
+  // modules first, which its Worker imports.
+  pnpm(OPERATIONS_DIR, "exec", "vp", "run", "--no-cache", "build:configurator");
+  pnpm(OPERATIONS_DIR, "exec", "capnweb-validate", "build", "--out", ".wrangler/validate");
+}
+const missing = PREREQUISITES.filter(path => !existsSync(path));
+if (missing.length) {
+  throw new Error(`--prebuilt, but these builds are missing; run once without it:\n  ${missing.join("\n  ")}`);
 }
 
 const controlToken = randomBytes(32).toString("base64url");
@@ -61,6 +84,10 @@ const controlToken = randomBytes(32).toString("base64url");
 const signIn = readConfig(SIGN_IN_DIR);
 delete signIn.build;
 signIn.main = join(HERE, "gatekeeper-entry.ts");
+
+const operations = readConfig(OPERATIONS_DIR);
+delete operations.build;
+operations.main = join(HERE, "operations-entry.ts");
 
 const workshop = readConfig(WORKSHOP_DIR);
 delete workshop.build;
@@ -70,6 +97,8 @@ workshop.main = join(HERE, "workshop-entry.ts");
 workshop.services = [
   { binding: "GATEKEEPER_INFERLAB", service: signIn.name, entrypoint: "GatekeeperVendor" },
   { binding: "DISCOVERY_FIXTURE_SIGN_IN", service: signIn.name, entrypoint: "DiscoveryFixtureSignIn" },
+  { binding: "GATEKEEPER_INFERLABOPS", service: operations.name, entrypoint: "GatekeeperVendor" },
+  { binding: "DISCOVERY_FIXTURE_OPERATIONS", service: operations.name, entrypoint: "DiscoveryFixtureOperations" },
 ];
 workshop.vars = {
   ...workshop.vars,
@@ -80,7 +109,7 @@ workshop.vars = {
 };
 
 mkdirSync(HARNESS_ROOT, { recursive: true });
-const server = createTestHarness({ root: HARNESS_ROOT, workers: [{ config: workshop }, { config: signIn }] });
+const server = createTestHarness({ root: HARNESS_ROOT, workers: [{ config: workshop }, { config: signIn }, { config: operations }] });
 const { url } = await server.listen();
 const origin = new URL(url);
 // The suites accept a loopback IPv4 origin only; workerd answers on it whichever name it reported.
@@ -111,9 +140,8 @@ if (args.frontend) {
     stdio: ["ignore", "ignore", "inherit"],
   });
   await waitForHttp(frontendOrigin);
-  mkdirSync(PILOT_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(join(PILOT_DIR, "frontend-origin"), frontendOrigin);
-  console.log(`InferOS frontend on ${frontendOrigin} (${PILOT_DIR}/frontend-origin)`);
+  writeFileSync(join(dir, "frontend-origin"), frontendOrigin);
+  console.log(`InferOS frontend on ${frontendOrigin} (${dir}/frontend-origin)`);
 }
 
 console.log(`InferOS discovery fixture on ${origin.origin}`);
@@ -127,7 +155,6 @@ console.log("DISCOVERY_FIXTURE_READY");
 // finishes, so the files go in a synchronous exit hook, which runs however the process ends.
 function removeFiles() {
   frontend?.kill("SIGTERM");
-  if (frontend) rmSync(join(PILOT_DIR, "frontend-origin"), { force: true });
   if (!args.keep) rmSync(dir, { recursive: true, force: true });
 }
 process.on("exit", removeFiles);

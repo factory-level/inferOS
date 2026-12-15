@@ -247,7 +247,7 @@ it("withholds a late response after the original session ended and never chains 
       },
       () => live,
     ),
-  ).rejects.toThrow("sign-in ended");
+  ).rejects.toThrow("operations connection has ended");
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 it("rejects response scope/source substitution and redirects without leaking their text or following Location", async () => {
@@ -763,4 +763,14 @@ it("removes a source-missing entry by its observed generation, writing nothing e
     { kind: "remove", entryId: id, generation: 3, selection: { entryId: id } },
   ])
     expect(() => validateDiscoveryEditorAction(bad as DiscoveryEditorAction)).toThrow();
+});
+it("sends nothing once the operations connection is no longer installed", async () => {
+  // FAC-479 (lane X): the editor speaks with the person's operations connection, never the sign-in.
+  const fetch = setup();
+  await expect(request({ kind: "load" }, () => false)).rejects.toThrow(
+    /operations connection has ended/,
+  );
+  expect(fetch).not.toHaveBeenCalled();
+  fetch.mockImplementation(async () => new Response(null, { status: 401 }));
+  await expect(request({ kind: "load" })).rejects.toThrow(/operations connection has ended/);
 });
