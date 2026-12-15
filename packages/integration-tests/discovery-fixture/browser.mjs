@@ -64,17 +64,19 @@ try {
   await status(dialog, "Not selected");
   await dialog.getByLabel("Purpose").fill(PURPOSE);
   await dialog.getByRole("button", { name: "Save draft" }).click();
-  await status(dialog, /^Draft · Draft revision 1 · Requested none · Indexed none$/);
+  await status(dialog, /^draft · Draft revision 1 · Requested none · Indexed none$/);
   await close(dialog);
   // A saved draft is not an opt-in to search.
   await search("handover", null);
 
   dialog = await manage();
-  await status(dialog, /^Draft · Draft revision 1/);
+  await status(dialog, /^draft · Draft revision 1/);
   if (await dialog.getByLabel("Purpose").inputValue() !== PURPOSE) throw new Error("The draft did not reload.");
   step("closed and reopened: the draft reloaded");
   await dialog.getByRole("button", { name: "Save & index" }).click();
-  await status(dialog, /^Keyword ready · Draft revision 1 · Requested 1 · Indexed 1$/);
+  // Live: the status moves from indexing to keyword_ready with no reload (FAC-482).
+  await status(dialog, /^indexing · Draft revision 1 · Requested 1 · Indexed none$/);
+  await status(dialog, /^keyword_ready · Draft revision 1 · Requested 1 · Indexed 1$/);
   await close(dialog);
   // Positive: only the explicitly indexed app is found; the other scratch app never is.
   await search("handover", SELECTED);
@@ -82,7 +84,7 @@ try {
 
   dialog = await manage();
   await dialog.getByRole("button", { name: "Remove from search" }).click();
-  await status(dialog, /^Withdrawn/);
+  await status(dialog, /^withdrawn/);
   await close(dialog);
   await search("handover", null);
   step("passed");
