@@ -68,7 +68,10 @@ export function discoveryEditorInstance(env: Cloudflare.Env): string {
   return configured(env).config.sourceInstance;
 }
 
-/** Why InferOps must stop showing a workspace's discovery entries. Ops checks and fences each. */
+/**
+ * Why InferOps must stop showing a workspace's discovery entries, or (`objectKeys`, `deleted`)
+ * only the named apps' entries. Ops checks and fences each.
+ */
 export type DiscoverySignalReason = "deleted" | "unlinked" | "space_moved";
 
 /**
@@ -77,13 +80,13 @@ export type DiscoverySignalReason = "deleted" | "unlinked" | "space_moved";
  * when the change is recorded so a retry resends identical bytes under one `signal_id`.
  */
 export function discoverySignalBody(env: Cloudflare.Env, change: {workspaceId: string; spaceId: string;
-  reason: DiscoverySignalReason; validFromBindingVersion: number | null}): string | null {
+  reason: DiscoverySignalReason; validFromBindingVersion: number | null; objectKeys?: string[]}): string | null {
   let config: Config;
   try { config = configured(env).config; } catch { return null; }
   if (!config.signalAudience || !config.spaceIds.includes(change.spaceId)) return null;
   return JSON.stringify({v: 1, action: "invalidate", signal_id: crypto.randomUUID(), source_instance: config.sourceInstance,
     scope: {tenant_id: config.tenantId, space_id: change.spaceId, environment: config.environment, branch: config.branch},
-    reason: change.reason, container_key: change.workspaceId, object_keys: null,
+    reason: change.reason, container_key: change.workspaceId, object_keys: change.objectKeys ?? null,
     valid_from_binding_version: change.validFromBindingVersion});
 }
 

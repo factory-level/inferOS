@@ -104,6 +104,40 @@ describe("discovery invalidation signals", () => {
       container_key: stub.id.toString()});
   });
 
+  it("deleting one app sends a deleted signal for exactly that app's entry", async () => {
+    const {stub, sent} = await linked();
+    await runInDurableObject(stub, async (instance, ctx) => {
+      const impl = instance["impl"];
+      for (const id of [100, 101])
+        impl.storage.gadgets.put({type: "gadget", id, title: `App ${id}`, created: new Date(0), bindingName: `APP${id}`, bindings: {}});
+      await impl.removeWorkpiece(100);
+      expect([...makeOverseerStorage(ctx.storage).discoverySignals.list()]).toHaveLength(1);
+      await impl.deliverDiscoverySignals();
+      expect([...makeOverseerStorage(ctx.storage).discoverySignals.list()]).toEqual([]);
+      // The workspace and its other app stay linked.
+      expect(makeOverseerStorage(ctx.storage).spaceVersion.get()).toBe(3);
+    });
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0].body)).toMatchObject({reason: "deleted", valid_from_binding_version: null,
+      container_key: stub.id.toString(), object_keys: [`${stub.id.toString()}.100`],
+      scope: {space_id: space}});
+  });
+
+  it("a pending draft app, or an app in an unlinked workspace, sends nothing when removed", async () => {
+    const {stub, sent} = await linked();
+    await runInDurableObject(stub, async (instance, ctx) => {
+      const impl = instance["impl"];
+      impl.storage.gadgets.put({type: "gadget", id: 102, title: "Draft", created: new Date(0), bindingName: "DRAFT",
+        bindings: {}, pending: {chatId: 1}});
+      await impl.removeWorkpiece(102);
+      makeOverseerStorage(ctx.storage).spaceId.put(null);
+      impl.storage.gadgets.put({type: "gadget", id: 103, title: "App", created: new Date(0), bindingName: "APP103", bindings: {}});
+      await impl.removeWorkpiece(103);
+      expect([...makeOverseerStorage(ctx.storage).discoverySignals.list()]).toEqual([]);
+    });
+    expect(sent).toHaveLength(0);
+  });
+
   it("records nothing without a signal audience, for an unserved Space, or for a first link", () => {
     const change = {workspaceId: "w", spaceId: space, reason: "space_moved" as const, validFromBindingVersion: 2};
     expect(discoverySignalBody({...env, ...deployment}, change)).not.toBeNull();

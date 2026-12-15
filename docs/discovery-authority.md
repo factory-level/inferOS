@@ -101,6 +101,12 @@ workspace ID. The fence is the new `spaceVersion` for an unlink or move, and `nu
 because nothing stays valid. A first link (`adoptCreationSpace`) records nothing, and so does a
 deployment without `signalAudience` or a Space outside `spaceIds`.
 
+Removing one app (`removeWorkpiece` on a committed, non-pending gadget in a linked workspace)
+records a `deleted` signal in the same write, naming only that app: `object_keys` is
+`["<workspace>.<gadgetId>"]` and there is no fence, because workpiece IDs are never reused.
+InferOps invalidates that app's entry alone; the workspace's other apps keep theirs. A pending
+draft was never discoverable, so its removal records nothing.
+
 `deliverDiscoverySignals` (single-flight, called from `#putSpace` with `waitUntil` and from every
 alarm pass) sends each due signal. It POSTs to `${proofOrigin}/knowledge/discovery-source-signals/${ownerKey}`
 under a fresh 30-second HS256 assertion: `iss` is `sourceIssuer`, `aud` is the separate
@@ -116,7 +122,7 @@ Space, and it can only suppress there. Until the signal arrives, and if it is dr
 source checks above (`getDiscoveryGadgets` refuses a deleting workspace or a Space mismatch) keep
 the entries out of search and open. Blueprint retirement on workspace deletion
 (`retireDiscoveryWorkspace`) is suppressed only by those read-time checks. A Blueprint has its own
-binding and Space, so a User-side signal for it is a follow-up.
+binding and Space, owned by the User DO, which has no signal outbox; a User-side signal for it is a follow-up.
 
 ## Bounds and failures
 

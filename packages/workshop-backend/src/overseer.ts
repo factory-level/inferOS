@@ -2250,6 +2250,14 @@ class OverseerImpl implements AgentHooks {
       this.#deleteConnectionKey(key);
     }
     this.storage.gadgets.delete(id);  // notifies workpiece subscribers
+    // FAC-480: a removed app's discovery entry goes with it. Recorded with the delete (no await
+    // between them). Workpiece IDs are never reused, so no fence is needed; a pending draft was
+    // never discoverable, and an unlinked workspace's entries were already invalidated.
+    let spaceId = this.storage.spaceId.get();
+    if (record.type === "gadget" && !record.pending && spaceId !== null) {
+      this.#recordDiscoverySignal(spaceId, "deleted", null, [`${this.ctx.id}.${id}`]);
+      this.ctx.waitUntil(this.deliverDiscoverySignals());
+    }
     this.#runningChatIds.delete(id);
     this.ctx.facets.delete(facetName);
     // An agent spawner may bind the gadget (see GatekeeperRecord.bindings).
@@ -6110,9 +6118,10 @@ class OverseerImpl implements AgentHooks {
 
   // FAC-480: record an invalidation for InferOps in the caller's synchronous write, so it commits
   // with the change it describes. A deployment that sends no signals records nothing.
-  #recordDiscoverySignal(spaceId: string, reason: DiscoverySignalReason, validFromBindingVersion: number | null): void {
+  #recordDiscoverySignal(spaceId: string, reason: DiscoverySignalReason, validFromBindingVersion: number | null,
+                         objectKeys?: string[]): void {
     let body = discoverySignalBody(this.env, {workspaceId: this.ctx.id.toString(), spaceId, reason,
-      validFromBindingVersion});
+      validFromBindingVersion, objectKeys});
     if (body) this.storage.discoverySignals.put({id: crypto.randomUUID(), body, attempts: 0, nextAt: Date.now()});
   }
 
