@@ -255,12 +255,14 @@ export const DiscoveryAuthorForm = ({
         before={e?.indexedFields ?? null}
         after={displayFields}
         label="Review changes from indexed metadata"
+          procedures={reply?.procedures ?? []}
       />
       {e?.requestedFields && (
         <DiscoveryRevisionDiff
           before={e.requestedFields}
           after={displayFields}
           label="Changes from requested metadata"
+          procedures={reply?.procedures ?? []}
         />
       )}
       <div className="flex flex-wrap gap-2">
@@ -313,6 +315,7 @@ export const DiscoveryAuthorForm = ({
             before={server.entry}
             after={displayFields}
             label="Local edits versus current server"
+          procedures={reply?.procedures ?? []}
           />
           <WorkshopButton disabled={busy} onClick={() => adopt(false)}>
             Reload server fields

@@ -612,3 +612,25 @@ it("tells the author what to fix, locally and when InferOps rejects the fields, 
   expect(writes).toHaveLength(1);
   await expect.element(page.getByLabelText("Purpose")).toHaveValue("See https://example.test");
 });
+
+it("names procedures by their authorized title in the reviewed diff, and marks unreadable ones", async () => {
+  const known = "6f1c2d3e-4a5b-4c6d-8e7f-8091a2b3c4d5",
+    hidden = "00000000-0000-4000-8000-0000000000dd";
+  const base = reply("diff");
+  show(
+    api("diff", async () => ({
+      ...base,
+      procedures: [{ id: known, title: "Site visit checklist" }],
+      entry: {
+        ...base.entry!,
+        procedures: [known, hidden],
+        indexedFields: { ...base.entry!, procedures: [] },
+      },
+    })),
+  );
+  const diff = page.getByRole("region", { name: "Review changes from indexed metadata" });
+  await expect
+    .element(diff.getByText(/^After: Site visit checklist\nUnavailable reference 00000000/))
+    .toBeVisible();
+  expect(diff.element().textContent).not.toContain(`After: ${known}`);
+});
