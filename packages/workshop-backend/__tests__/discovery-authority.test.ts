@@ -209,6 +209,22 @@ describe("pure authenticated discovery authority", () => {
     expect((await result(await f.call(f.request({...f.inventory, gadget_keys: [`${f.workspace.id}.2`]})))).targets).toEqual([]);
   });
 
+  it("omits a wiped or never-created workspace instead of failing the whole inventory (FAC-482)", async () => {
+    const f = await fixture();
+    const before = await result(await f.call(f.request()));
+    expect(before.targets).toHaveLength(1);
+    // Never created: an empty Overseer has no owner and the schema default version 0.
+    const missing = f.ctx.exports.OverseerDurableObject.getByName(crypto.randomUUID());
+    const live = await f.call(f.request({...f.inventory, gadget_keys: [`${missing.id}.1`, f.object]}));
+    expect(live.status).toBe(200);
+    expect((await result(live)).targets).toEqual(before.targets);
+    // Wiped after deletion: physical deletion clears every key, including the schema version.
+    await runInDurableObject(f.workspace, (_, state) => state.storage.deleteAll());
+    const wiped = await f.call(f.request());
+    expect(wiped.status).toBe(200);
+    expect((await result(wiped)).targets).toEqual([]);
+  });
+
   it("requires existing mapped subject, live central authority and one-use proof", async () => {
     const f = await fixture(); const req = f.request(); const replay = req.clone();
     expect((await f.call(req)).status).toBe(200); expect((await f.call(replay)).status).toBe(404);
