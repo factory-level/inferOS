@@ -8,8 +8,6 @@ declare namespace Cloudflare {
      * sign-in.
      */
     INFERLAB_AUTH_ORIGIN?: string;
-    /** Explicit local discovery owner key; absent disables the editor bridge. */
-    INFERLAB_DISCOVERY_OWNER?: string;
     /** The tenant id of the one company this deployment serves. Unset or malformed: no sign-in. */
     INFEROPS_COMPANY?: string;
     /** This gatekeeper's public base URL; its `/oauth` is the redirect URI InferLab registers. */

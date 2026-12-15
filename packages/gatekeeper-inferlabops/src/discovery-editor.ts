@@ -6,6 +6,8 @@ import { validateDiscoveryEditorAction, type DiscoveryEditorAction, type Discove
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const objectKeyPattern = /^[0-9a-f]{64}\.(?:0|[1-9][0-9]*)$/;
 const malformed = () => new Error("Discovery owner returned an invalid response.");
+/** The operations connection was disconnected, or InferOps ended it (401). */
+export const CONNECTION_ENDED = "Your InferLab operations connection has ended. Reconnect it in the Workshop.";
 const record = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw malformed();
   return value as Record<string, unknown>;
@@ -49,29 +51,35 @@ const entryView = (value: unknown): DiscoveryEditorEntry => {
     requestedRevision: revision(entry.requested), indexedRevision: revision(entry.indexed)};
 };
 
-/** Only the configured owner, current native Space and exact session token can reach these paths. */
+/**
+ * The Workshop's discovery editor, spoken to the configured discovery owner with the person's own
+ * operations connection (FAC-235, opened as an InferOS operations connection under FAC-435): never
+ * the sign-in's session, which grants nothing. InferOps re-checks the person's current grant in the
+ * Space on every call, so the connection never widens what they may do. `stillLive` reports whether
+ * the connection is still installed; a request is not sent, or its answer used, once it is not.
+ */
 export const discoveryEditorRequest = async (
   target: InferLabOriginLike, owner: string | undefined, token: string, spaceId: string,
   objectKey: string, sourceInstance: string, action: DiscoveryEditorAction, stillLive: () => boolean,
 ): Promise<DiscoveryEditorReply> => {
   validateDiscoveryEditorAction(action);
   if (!owner || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(owner) ||
-    ["constructor", "prototype", "__proto__"].includes(owner)) throw new Error("Discovery is not configured for this sign-in.");
+    ["constructor", "prototype", "__proto__"].includes(owner)) throw new Error("Discovery is not configured for this connection.");
   if (!uuid.test(spaceId) || !objectKeyPattern.test(objectKey) || objectKey.length > 128 ||
     !Number.isSafeInteger(Number(objectKey.split(".")[1]))) throw new Error("Invalid native discovery target.");
   const signal = AbortSignal.timeout(15_000);
   const request = async (path: string, method = "GET", body?: unknown) => {
-    if (!stillLive() || signal.aborted) throw new Error("The sign-in ended. Sign in again.");
+    if (!stillLive() || signal.aborted) throw new Error(CONNECTION_ENDED);
     const url = new URL(path, originOf(target));
     url.searchParams.set("owner", owner);
     const response = await inferLabFetch(target)(url.href, {method, redirect: "manual", signal,
       headers: {authorization: `Bearer ${token}`, "x-space-id": spaceId, "content-type": "application/json"},
       ...(body === undefined ? {} : {body: JSON.stringify(body)})});
     const raw = await readTextCapped(response, 256 * 1024);
-    if (!stillLive()) throw new Error("The sign-in ended. Sign in again.");
+    if (!stillLive()) throw new Error(CONNECTION_ENDED);
     // Provider error text is never relayed: it could contain private metadata or credentials.
     if (!response.ok) throw new Error(response.status === 409 ? "The saved revision changed. Close and reopen before retrying." :
-      response.status === 401 ? "The sign-in ended. Sign in again." :
+      response.status === 401 ? CONNECTION_ENDED :
       response.status === 403 || response.status === 404 ? "Discovery is not permitted for this app and Space." :
       "Discovery is unavailable. Reload to check the saved status.");
     try {
@@ -133,11 +141,11 @@ export const discoveryEditorRequest = async (
     const id = entryView(existing).id;
     if (action.kind === "withdraw") existing = record((await request(`${base}/${id}/withdrawals`, "POST", {expectedGeneration: action.generation})).entry);
     else {
-      const submitted = record((await request(`${base}/${id}/submissions`, "POST", {
+      // Submit only. The owner's delivery job is the sole applier (FAC-480): the editor shows
+      // requested, then indexed, by reading the entry's status again, never by applying here.
+      existing = record((await request(`${base}/${id}/submissions`, "POST", {
         revision: action.revision, digest: action.digest, expectedGeneration: action.generation})).entry);
-      const requestId = text(record(submitted.requested).request_id, 36);
-      if (!uuid.test(requestId)) throw malformed();
-      existing = record((await request(`${base}/${id}/keyword-applications`, "POST", {request_id: requestId})).entry);
+      if (!uuid.test(text(record(existing.requested).request_id, 36))) throw malformed();
     }
   }
   if (existing && record(existing.binding).source_instance !== sourceInstance) throw malformed();

@@ -77,7 +77,19 @@ try {
   if (await dialog.getByLabel("Purpose").inputValue() !== PURPOSE) throw new Error("The draft did not reload.");
   step("closed and reopened: the draft reloaded");
   await dialog.getByRole("button", { name: "Save & index" }).click();
-  await status(dialog, /^Keyword ready · Draft revision 1 · Requested 1 · Indexed 1$/);
+  // Save & index only requests indexing (FAC-480): the owner's delivery job applies it, and the
+  // editor shows requested, then indexed, as it reads the entry's status again.
+  await status(dialog, /· Draft revision 1 · Requested 1 · Indexed (none|1)$/);
+  await close(dialog);
+  for (let tries = 0; ; tries++) {
+    dialog = await manage();
+    const text = await dialog.getByRole("status").textContent();
+    if (/^Keyword ready · Draft revision 1 · Requested 1 · Indexed 1$/.test(text ?? "")) break;
+    if (tries >= 30) throw new Error(`Indexing was not applied: ${text}`);
+    await close(dialog);
+    await page.waitForTimeout(1000);
+  }
+  step(`status: ${await dialog.getByRole("status").textContent()}`);
   await close(dialog);
   // Positive: only the explicitly indexed app is found; the other scratch app never is.
   await search("handover", SELECTED);

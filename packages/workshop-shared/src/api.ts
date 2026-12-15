@@ -868,7 +868,10 @@ export type DeviceSessionHandoffStart = {
  * workspaces and the gadgets in them.
  */
 export interface AuthenticatedApi extends RpcTarget {
-  /** Explicit discovery management/keyword lookup under this exact kept InferLab sign-in. */
+  /**
+   * Explicit discovery management and keyword lookup for one of the person's apps, written with
+   * their own InferLab operations connection; the session only says who they are.
+   */
   discoveryEditor(workspaceId: string, workpieceId: number, action: DiscoveryEditorAction): Promise<DiscoveryEditorReply>;
   /** Get profile info for the user who is logged in. */
   whoami(): Promise<AiChatAuthorInfo>;
