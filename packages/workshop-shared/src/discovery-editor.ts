@@ -65,15 +65,34 @@ export interface DiscoveryEditorReadiness {
   /** Safe failure code. */ failureReason: string | null;
   /** Bounded application attempts. */ attempts: number;
 }
-/** One current authorized keyword result; native arrival independently checks permission. */
-export interface DiscoveryKeywordResult {
-  /** Entry identity. */ id: string;
+/** Why shared search matched a hit; each is an independent ranking signal. */
+export type DiscoverySearchMatch = "title" | "alias" | "lexical" | "semantic";
+/**
+ * One ranked shared `discovery.search` hit for an InferOS entry: exactly what people with access
+ * to the Space find, never a private preview of a draft. It carries no route; opening it asks the
+ * owner again with the `open` action.
+ */
+export interface DiscoverySearchHit {
+  /** 1-based position among everything shared search returned, other sources included. */ rank: number;
+  /** Matched durable entry. */ entryId: string;
+  /** Native family of the matched root destination. */ kind: "app" | "blueprint";
   /** Indexed title. */ title: string;
-  /** Indexed purpose. */ purpose: string;
-  /** Active revision. */ revision: number;
-  /** Canonical native root target. */ target: DiscoveryEditorTarget;
-  /** Gadget workspace, null for a template. */ workspaceId: string | null;
-  /** Gadget ID, null for a template. */ workpieceId: number | null;
+  /** Indexed purpose. */ excerpt: string;
+  /** Why it matched, never empty. */ reasons: DiscoverySearchMatch[];
+  /** The indexed revision shared search matched. */ indexedRevision: number;
+}
+/** How shared search answered one test query; keyword fallback is never shown as semantic. */
+export interface DiscoverySearchSummary {
+  /** "semantic" only when at least one source ranked by meaning. */ mode: "semantic" | "keyword_fallback";
+  /** Safe code for the fallback, such as "not_configured"; null when semantic. */ reason: string | null;
+  /** A requested source did not answer, so results may be incomplete. */ partial: boolean;
+  /** How the explicitly indexed entries answered; null when the Space has no entry source. */
+  entries: "semantic" | "keyword_only" | "unavailable" | null;
+}
+/** What a selected hit opens now, resolved again under current authority. */
+export interface DiscoveryOpened {
+  /** Native root destination; arrival checks permission again. */ target: DiscoveryEditorTarget;
+  /** The active revision that opens now, which may be newer than the hit's. */ revision: number | null;
 }
 /** Authorized editor list row, never a personal Outputs catalog entry. */
 export interface DiscoveryEditorListEntry {
@@ -104,7 +123,12 @@ export interface DiscoveryEditorAuditEvent {
   /** Recorded action. */ action: DiscoveryEditorAuditAction;
   /** Kind of principal that acted; the owner records system work, such as indexing, as "system". */
   actorType: "user" | "service_account" | "system";
-  /** Opaque InferLab principal ID; InferOps does not return a display name. */ actor: string;
+  /** Opaque InferLab principal ID. */ actor: string;
+  /**
+   * The person's display name from this deployment's user directory, or null when the actor is
+   * not a person, has no profile here, or the admin turned user search off.
+   */
+  actorName: string | null;
   /** Saved revision the event concerns, zero before the first save. */ revision: number;
   /** Selection/withdrawal watermark at the event. */ generation: number;
   /** Revision of the exact request the event concerns, if any. */ requestedRevision: number | null;
@@ -126,7 +150,12 @@ export interface DiscoveryEditorReply {
   /** Current authorized editor list. */ entries: DiscoveryEditorListEntry[];
   /** Opaque list cursor. */ nextCursor: string | null;
   /** Owner-local eligible template locators, never installed instances. */ choices: DiscoveryBlueprintChoice[];
-  /** Keyword-only results. */ results: DiscoveryKeywordResult[];
+  /** Shared search hits for InferOS entries; empty unless the action was "search". */
+  results: DiscoverySearchHit[];
+  /** How shared search answered; null unless the action was "search". */
+  search: DiscoverySearchSummary | null;
+  /** What the selected hit opens now; null unless the action was "open". */
+  opened: DiscoveryOpened | null;
   /** Audit events for the selected entry, newest first; empty unless the action was "history". */
   history: DiscoveryEditorAuditEvent[];
 }
@@ -184,8 +213,13 @@ export type DiscoveryEditorAction =
       /** Opaque page cursor from the previous reply's nextCursor. */ cursor: string | null;
     }
   | {
-      /** Read current active keyword results, without indexing. */ kind: "search";
+      /** Run shared `discovery.search` (never preview) over active entries, without indexing. */
+      kind: "search";
       /** Plain query. */ query: string;
+    }
+  | {
+      /** Resolve one search hit again under current authority; never a stored route. */ kind: "open";
+      /** The hit's entry. */ entryId: string;
     };
 
 const integer = (value: unknown, min: number) =>
@@ -244,6 +278,7 @@ export const validateDiscoveryEditorAction = (
     procedures: ["kind", "query", "cursor"],
     bind: ["kind", "blueprintId", "expectedBindingVersion"],
     search: ["kind", "query"],
+    open: ["kind", "entryId"],
     history: ["kind", "selection", "cursor"],
   };
   if (
@@ -301,6 +336,7 @@ export const validateDiscoveryEditorAction = (
       (raw.kind === "search" && !raw.query.trim()))
   )
     throw new Error("Invalid query.");
+  if (raw.kind === "open" && !uuid(raw.entryId)) throw new Error("Invalid entry.");
   if (raw.kind === "history" && raw.cursor !== null && !/^[1-9][0-9]{0,5}$/.test(raw.cursor))
     throw new Error("Invalid history cursor.");
   if (raw.kind === "choices" && raw.cursor !== null && !key(raw.cursor))

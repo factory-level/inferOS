@@ -417,6 +417,7 @@ it("reads the audit trail only after current management authority, without autho
       action: "failed",
       actorType: "user",
       actor: "00000000-0000-4000-8000-0000000000b1",
+      actorName: null,
       revision: 2,
       generation: 3,
       requestedRevision: 2,
@@ -474,4 +475,166 @@ it("reports an owner validation rejection as such without relaying its text", as
   });
   await expect(failure).rejects.toThrow("DISCOVERY_INVALID");
   await expect(failure).rejects.not.toThrow("secret");
+});
+
+const searchHit = (over: Record<string, unknown> = {}) => ({
+  key: `discovery.entry:${id}`,
+  kind: "app",
+  source: "discovery.entry",
+  origin: "inferos",
+  title: "Saved",
+  excerpt: "Purpose",
+  reasons: ["title", "lexical"],
+  rank: 2,
+  target: { type: "discovery_entry", id, revision: 4 },
+  related: [],
+  ...over,
+});
+const searchResponse = (over: Record<string, unknown> = {}) => ({
+  mode: "keyword_fallback",
+  reason: "not_configured",
+  partial: false,
+  availability: [{ source: "discovery.entry", status: "keyword_only", reason: "not_configured" }],
+  hits: [searchHit()],
+  k: 10,
+  preview: false,
+  ...over,
+});
+const sharedSetup = (body: unknown, status = 200) =>
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    expect(new Headers(init?.headers).get("x-space-id")).toBe(space);
+    expect(init?.redirect).toBe("manual");
+    return status === 200 ? Response.json(body) : new Response("hidden text", { status });
+  });
+
+it("runs shared discovery.search, never preview, and keeps rank, indexed revision and match reasons", async () => {
+  const fetch = sharedSetup(
+    searchResponse({
+      hits: [
+        searchHit({ rank: 1, key: "knowledge.document:x", kind: "app", origin: "inferwork",
+          target: { type: "discovery_entry", id: "00000000-0000-4000-8000-0000000000c1", revision: 1 } }),
+        searchHit(),
+      ],
+    }),
+  );
+  const reply = await request({ kind: "search", query: "saved purpose" });
+  const url = new URL(String(fetch.mock.calls[0]![0]));
+  expect(url.pathname).toBe("/knowledge/discovery-search");
+  expect([...url.searchParams.keys()].sort()).toEqual(["host", "k", "kinds", "query"]);
+  expect(url.searchParams.get("query")).toBe("saved purpose");
+  expect(url.searchParams.get("kinds")).toBe("app,blueprint");
+  expect(url.searchParams.get("host")).toBe("inferos");
+  expect(url.searchParams.has("preview")).toBe(false);
+  expect(url.searchParams.has("owner")).toBe(false);
+  // Another product's entry keeps its place in the ranking but is not an InferOS result.
+  expect(reply.results).toEqual([
+    {
+      rank: 2,
+      entryId: id,
+      kind: "app",
+      title: "Saved",
+      excerpt: "Purpose",
+      reasons: ["title", "lexical"],
+      indexedRevision: 4,
+    },
+  ]);
+  expect(reply.search).toEqual({
+    mode: "keyword_fallback",
+    reason: "not_configured",
+    partial: false,
+    entries: "keyword_only",
+  });
+  expect(reply.opened).toBeNull();
+});
+it("never asks for a preview audience from any editor action", async () => {
+  const fetch = setup();
+  const actions: DiscoveryEditorAction[] = [
+    { kind: "load" },
+    { kind: "list", query: "", cursor: null },
+    { kind: "procedures", query: "", cursor: null },
+    { kind: "choices", cursor: null },
+  ];
+  for (const action of actions) await request(action).catch(() => undefined);
+  const urls = fetch.mock.calls.map(([u]) => new URL(String(u)));
+  fetch.mockRestore();
+  const shared = sharedSetup(searchResponse());
+  await request({ kind: "search", query: "saved" });
+  urls.push(...shared.mock.calls.map(([u]) => new URL(String(u))));
+  expect(urls.length).toBeGreaterThan(4);
+  expect(urls.every((u) => !u.searchParams.has("preview"))).toBe(true);
+});
+it("reports a keyword fallback with its reason and an unavailable entry source as partial", async () => {
+  sharedSetup(
+    searchResponse({
+      partial: true,
+      reason: "no_provider",
+      availability: [{ source: "discovery.entry", status: "unavailable", reason: "unavailable" }],
+      hits: [],
+    }),
+  );
+  const reply = await request({ kind: "search", query: "anything" });
+  expect(reply.results).toEqual([]);
+  expect(reply.search).toEqual({
+    mode: "keyword_fallback",
+    reason: "no_provider",
+    partial: true,
+    entries: "unavailable",
+  });
+});
+it("refuses preview answers, unknown hit kinds and malformed hits from shared search", async () => {
+  for (const body of [
+    searchResponse({ preview: true }),
+    searchResponse({ hits: [searchHit({ kind: "form" })] }),
+    searchResponse({ hits: [searchHit({ reasons: [] })] }),
+    searchResponse({ hits: [searchHit({ target: { type: "discovery_entry", id: "nope", revision: 1 } })] }),
+    searchResponse({ hits: [searchHit({ href: "https://evil.example" })] }),
+    searchResponse({ mode: "semantic", reason: undefined, hits: [searchHit({ reasons: ["sorcery"] })] }),
+  ]) {
+    sharedSetup(body);
+    await expect(request({ kind: "search", query: "saved" })).rejects.toThrow("invalid response");
+    vi.restoreAllMocks();
+  }
+});
+it("opens a hit by resolving it again, mapping only native gadget and blueprint addresses", async () => {
+  const fetch = sharedSetup({
+    kind: "address",
+    address: `inferops://acme.electrical/inferos/gadget/${object}`,
+    destination: "gadget",
+    revision: 5,
+  });
+  const reply = await request({ kind: "open", entryId: id });
+  const url = new URL(String(fetch.mock.calls[0]![0]));
+  expect(url.pathname).toBe("/knowledge/discovery-open");
+  expect(Object.fromEntries(url.searchParams)).toEqual({ type: "discovery_entry", id });
+  expect(reply.opened).toEqual({ target: { kind: "app", objectKey: object }, revision: 5 });
+  vi.restoreAllMocks();
+  sharedSetup({
+    kind: "address",
+    address: "inferops://acme.electrical/inferos/blueprint/workspace-docs",
+    destination: "blueprint",
+    revision: 1,
+  });
+  expect((await request({ kind: "open", entryId: id })).opened).toEqual({
+    target: { kind: "blueprint", objectKey: "workspace-docs" },
+    revision: 1,
+  });
+  for (const body of [
+    { kind: "widget", widget: "work/visits" },
+    { kind: "address", address: "inferops://acme.electrical/inferwork/form/x", destination: "page", revision: 1 },
+    { kind: "address", address: "inferops://acme.electrical/inferos/gadget/../x", destination: "gadget", revision: 1 },
+    { kind: "address", address: `inferops://acme.electrical/inferos/blueprint/${object}`, destination: "gadget", revision: 1 },
+  ]) {
+    vi.restoreAllMocks();
+    sharedSetup(body);
+    await expect(request({ kind: "open", entryId: id })).rejects.toThrow("invalid response");
+  }
+  expect(() =>
+    validateDiscoveryEditorAction({ kind: "open", entryId: "nope" } as DiscoveryEditorAction),
+  ).toThrow();
+});
+it("answers a missing, revoked or withdrawn hit with one indistinguishable message", async () => {
+  sharedSetup(null, 404);
+  const failure = request({ kind: "open", entryId: id });
+  await expect(failure).rejects.toThrow("no longer available");
+  await expect(failure).rejects.not.toThrow("hidden text");
 });

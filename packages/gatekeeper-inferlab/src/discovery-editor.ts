@@ -23,6 +23,8 @@ import {
   previewView,
   proceduresView,
   auditView,
+  searchView,
+  openedView,
 } from "./discovery-editor-view";
 
 /** Only the configured owner, current native Space and exact original session reach these paths. */
@@ -50,10 +52,12 @@ export const discoveryEditorRequest = async (
     if (!stillLive() || signal.aborted)
       throw new Error("Discovery request expired or the sign-in ended.");
   };
-  const request = async (path: string, method = "GET", body?: unknown) => {
+  // Shared reads (`discovery.search`, `discovery.open`) take no owner: the server derives every
+  // source from the session, and their strict query schemas refuse unknown parameters.
+  const request = async (path: string, method = "GET", body?: unknown, shared = false) => {
     check();
     const url = new URL(path, originOf(origin));
-    url.searchParams.set("owner", owner);
+    if (!shared) url.searchParams.set("owner", owner);
     const response = await inferLabFetch(origin)(url.href, {
       method,
       redirect: "manual",
@@ -75,6 +79,8 @@ export const discoveryEditorRequest = async (
             ? "DISCOVERY_INVALID: The owner rejected these fields."
             : response.status === 401
             ? "The sign-in ended. Sign in again."
+            : shared && response.status === 404
+              ? "This result is no longer available to you."
             : response.status === 403 || response.status === 404
               ? "Discovery is not permitted for this target and Space."
               : "Discovery is unavailable. Reload to check saved status.",
@@ -100,36 +106,34 @@ export const discoveryEditorRequest = async (
     nextCursor: null,
     choices: [],
     results: [],
+    search: null,
+    opened: null,
     history: [],
   });
   const pagePath = (path: string, query: string, cursor: string | null, limit = 20) =>
     `${path}?q=${encodeURIComponent(query)}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
   if (action.kind === "search") {
-    const response = exact(
-      await request(`/knowledge/discovery-keyword?query=${encodeURIComponent(action.query)}`),
-      ["mode", "count", "entries"],
-    );
-    if (response.mode !== "keyword_only") throw malformed();
-    integer(response.count);
-    const results = items(response.entries, 20).map((value) => {
-      const row = record(value),
-        definition = record(row.definition),
-        binding = record(row.binding),
-        target = targetView(definition);
-      if (binding.source_instance !== sourceInstance || binding.object_key !== target.objectKey)
-        throw malformed();
-      const [workspaceId, gadgetId] = target.objectKey.split(".");
-      return {
-        id: uuid(row.entry_id),
-        title: text(definition.title, 120),
-        purpose: text(definition.purpose, 2000),
-        revision: integer(row.revision, 1),
-        target,
-        workspaceId: target.kind === "app" ? workspaceId! : null,
-        workpieceId: target.kind === "app" ? integer(Number(gadgetId)) : null,
-      };
+    // Shared search, never preview: InferOS has no branch owner, and the Test search shows exactly
+    // what people with access to this Space find (docs/discovery-editor.md, "Test search").
+    const query = new URLSearchParams({
+      query: action.query,
+      k: "10",
+      kinds: "app,blueprint",
+      host: "inferos",
     });
-    return { ...blank(), results };
+    return {
+      ...blank(),
+      ...searchView(await request(`/knowledge/discovery-search?${query}`, "GET", undefined, true)),
+    };
+  }
+  if (action.kind === "open") {
+    const query = new URLSearchParams({ type: "discovery_entry", id: action.entryId });
+    return {
+      ...blank(),
+      opened: openedView(
+        await request(`/knowledge/discovery-open?${query}`, "GET", undefined, true),
+      ),
+    };
   }
   if (action.kind === "history") {
     const id = action.selection.entryId;

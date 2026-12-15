@@ -1,4 +1,5 @@
 import { validateDiscoveryEditorAction, type DiscoveryEditorAction, type DiscoveryEditorReply } from "@gadgets/workshop-shared/discovery-editor";
+import { nameDiscoveryActors } from "./discovery-actors.js";
 import { localSubscription, localSubscriptionModel, subscriptionModelIds } from "./local-subscriptions.js";
 import { RpcStub } from "capnweb";
 import type { AttentionItem, AttentionPersonalState, ChatReadState, ChatTimelineHead, UnreadStateScope, UnreadStateSubscriber, UserUnreadState, UnreadThread, UserUnreadSummary, WorkspaceUnreadSummary } from "@gadgets/workshop-shared/api";
@@ -507,9 +508,17 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
     if (!live() || subject?.issuer !== expected.issuer || subject.subject !== expected.subject)
       throw new Error("The sign-in identity changed.");
     const source = this.ctx.exports.OverseerDurableObject.get(this.ctx.exports.OverseerDurableObject.idFromString(workspaceId));
-    const before = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
+    // Searching and opening a hit only read what shared search already shows a reader.
+    const editing = action.kind !== "search" && action.kind !== "open";
+    const before = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, editing);
     if (!live()) throw new Error("The sign-in ended.");
     let result = await account.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
+    if (action.kind === "history") {
+      const directory = (await readAdminConfig(this.env)).userSearchEnabled
+        ? this.ctx.exports.UserDirectoryDurableObject.getByName("") : null;
+      result.history = await nameDiscoveryActors(expected.issuer, result.history,
+        directory && (accounts => directory.namesOf(accounts)));
+    }
     let choices: Awaited<ReturnType<UserDurableObject["getDiscoveryEditorBlueprintChoices"]>> | undefined;
     let observed: {id: string; owner: DiscoveryBlueprintOwner; revision: string}[] = [];
     if (action.kind === "choices") {
@@ -525,7 +534,7 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
       // destination/source edit authority afterwards, never relying on the earlier proof.
       result = await account.discoveryEditor(expected, before.spaceId, `${workspaceId}.${gadgetId}`, before.sourceInstance, action);
     }
-    const after = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, action.kind !== "search");
+    const after = await source.getDiscoveryEditorSpace(this.storage.profile.get().id, gadgetId, editing);
     if (!live() || after.spaceId !== before.spaceId || after.version !== before.version || after.sourceInstance !== before.sourceInstance || result.spaceId !== before.spaceId)
       throw new Error("The sign-in or native Space changed. Reopen discovery.");
     if (choices) {

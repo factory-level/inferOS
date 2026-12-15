@@ -5,6 +5,9 @@ import {
   type DiscoveryEditorListEntry,
   type DiscoveryEditorRequestRef,
   type DiscoveryEditorTarget,
+  type DiscoveryOpened,
+  type DiscoverySearchHit,
+  type DiscoverySearchSummary,
 } from "@gadgets/workshop-shared/discovery-editor";
 
 export const malformed = () => new Error("Discovery owner returned an invalid response.");
@@ -264,6 +267,100 @@ const actorTypes = new Set<unknown>([
   "system",
 ] satisfies DiscoveryEditorAuditEvent["actorType"][]);
 /** Keep who, when, which revision and why; drop the recorded definition and binding. */
+const matchReasons = new Set<unknown>(["title", "alias", "lexical", "semantic"]);
+const sourceStatuses = new Set<unknown>(["semantic", "keyword_only", "unavailable"]);
+const searchSources = new Set<unknown>([
+  "discovery.entry",
+  "knowledge.document",
+  "widget.registry",
+  "widget.definition",
+  "knowledge.mention",
+]);
+const reasonCode = (v: unknown): string => {
+  if (typeof v !== "string" || !/^[a-z_]{1,40}$/.test(v)) throw malformed();
+  return v;
+};
+/**
+ * Parse a shared `discovery.search` answer. A preview answer is refused: the InferOS editor never
+ * asks for one. Hits keep their shared rank; only InferOS entries become results.
+ */
+export const searchView = (
+  v: unknown,
+): { results: DiscoverySearchHit[]; search: DiscoverySearchSummary } => {
+  const m = record(v);
+  exact(m, "reason" in m ? [...searchKeys, "reason"] : searchKeys);
+  if (m.preview !== false) throw malformed();
+  const partial = bool(m.partial);
+  if (m.mode !== "semantic" && m.mode !== "keyword_fallback") throw malformed();
+  const reason = m.reason === undefined ? null : reasonCode(m.reason);
+  let entries: DiscoverySearchSummary["entries"] = null;
+  for (const value of items(m.availability, searchSources.size)) {
+    const a = record(value);
+    exact(a, "reason" in a ? ["source", "status", "reason"] : ["source", "status"]);
+    if (!searchSources.has(a.source) || !sourceStatuses.has(a.status)) throw malformed();
+    if (a.reason !== undefined) reasonCode(a.reason);
+    if (a.source === "discovery.entry") entries = a.status as DiscoverySearchSummary["entries"];
+  }
+  const results = items(m.hits, 20).flatMap((value): DiscoverySearchHit[] => {
+    const h = record(value);
+    exact(h, "indexed_revision" in h ? [...hitKeys, "indexed_revision"] : hitKeys);
+    const t = exact(h.target, ["type", "id", "revision"]);
+    const reasons = items(h.reasons, matchReasons.size);
+    if (
+      h.source !== "discovery.entry" ||
+      (h.kind !== "app" && h.kind !== "blueprint") ||
+      t.type !== "discovery_entry" ||
+      !reasons.length ||
+      !reasons.every((r) => matchReasons.has(r))
+    )
+      throw malformed();
+    const hit: DiscoverySearchHit = {
+      rank: integer(h.rank, 1),
+      entryId: uuid(t.id),
+      kind: h.kind,
+      title: text(h.title, 120),
+      excerpt: text(h.excerpt, 2000, true),
+      reasons: reasons as DiscoverySearchHit["reasons"],
+      indexedRevision: integer(t.revision, 1),
+    };
+    return h.origin === "inferos" ? [hit] : [];
+  });
+  return { results, search: { mode: m.mode, reason, partial, entries } };
+};
+const searchKeys = ["mode", "partial", "availability", "hits", "k", "preview"];
+const hitKeys = [
+  "key",
+  "kind",
+  "source",
+  "origin",
+  "title",
+  "excerpt",
+  "reasons",
+  "rank",
+  "target",
+  "related",
+];
+/** Map a `discovery.open` answer to a native root; only InferOS gadget and blueprint addresses. */
+export const openedView = (v: unknown): DiscoveryOpened => {
+  const m = exact(v, ["kind", "address", "destination", "revision"]);
+  const match =
+    m.kind === "address" && typeof m.address === "string"
+      ? /^inferops:\/\/[a-z0-9.-]{1,200}\/inferos\/(gadget|blueprint)\/([a-zA-Z0-9._-]{1,128})$/.exec(
+          m.address,
+        )
+      : null;
+  if (!match || match[1] !== m.destination) throw malformed();
+  let target: DiscoveryEditorTarget;
+  try {
+    target = validateDiscoveryEditorTarget({
+      kind: match[1] === "gadget" ? "app" : "blueprint",
+      objectKey: match[2]!,
+    });
+  } catch {
+    throw malformed();
+  }
+  return { target, revision: m.revision === null ? null : integer(m.revision) };
+};
 export const auditView = (v: unknown, entryId: string): DiscoveryEditorAuditEvent => {
   const required = [
     "id",
@@ -289,6 +386,7 @@ export const auditView = (v: unknown, entryId: string): DiscoveryEditorAuditEven
     action: row.action as DiscoveryEditorAuditEvent["action"],
     actorType: row.actor_type as DiscoveryEditorAuditEvent["actorType"],
     actor: uuid(row.actor),
+    actorName: null,
     revision: integer(row.revision),
     generation: integer(row.generation),
     requestedRevision: request?.revision ?? null,
