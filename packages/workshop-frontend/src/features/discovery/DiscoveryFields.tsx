@@ -1,6 +1,5 @@
 import { Checkbox, Input } from "@cloudflare/kumo";
-import { useId } from "react";
-import { WorkshopButton } from "../../components/WorkshopControls";
+import { WorkshopButton, WorkshopInputArea } from "../../components/WorkshopControls";
 import type { DiscoveryDraft } from "./discoveryDraft";
 
 /** Authored metadata only; procedure choices come from current independent read authority. */
@@ -15,7 +14,6 @@ export const DiscoveryFields = ({
   disabled: boolean;
   procedures: readonly { id: string; title: string }[];
 }) => {
-  const prefix = useId();
   return (
     <div className="space-y-4">
       <Input
@@ -32,20 +30,16 @@ export const DiscoveryFields = ({
           ["examples", "Example queries (one per line)", 3, 6020],
         ] as const
       ).map(([key, label, rows, maxLength]) => (
-        <div key={key}>
-          <label htmlFor={`${prefix}-${key}`} className="block text-sm">
-            {label}
-          </label>
-          <textarea
-            id={`${prefix}-${key}`}
-            value={value[key]}
-            rows={rows}
-            maxLength={maxLength}
-            disabled={disabled}
-            onChange={(event) => onChange({ ...value, [key]: event.target.value })}
-            className="mt-2 w-full rounded-lg border border-kumo-line bg-kumo-base p-3 text-kumo-default focus:outline-kumo-ring"
-          />
-        </div>
+        <WorkshopInputArea
+          key={key}
+          label={label}
+          value={value[key]}
+          rows={rows}
+          maxLength={maxLength}
+          disabled={disabled}
+          onChange={(event) => onChange({ ...value, [key]: event.target.value })}
+          className="w-full"
+        />
       ))}
       <fieldset disabled={disabled} className="space-y-2">
         <legend className="text-sm">Related procedures (optional)</legend>

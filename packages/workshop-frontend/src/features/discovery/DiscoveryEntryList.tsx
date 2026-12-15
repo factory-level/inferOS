@@ -6,6 +6,7 @@ import type {
   DiscoveryEditorReply,
 } from "@gadgets/workshop-shared/discovery-editor";
 import { WorkshopButton } from "../../components/WorkshopControls";
+import { formatRelativeTime } from "../../utils/formatRelativeTime";
 import { useDiscoveryOperation } from "./useDiscoveryOperation";
 
 /** Stored authorized selections only; Outputs and native workspace inventory are not a shared catalog. */
@@ -65,7 +66,10 @@ export const DiscoveryEntryList = ({
           </p>
           <p className="text-sm">
             Draft {entry.revision} · Requested {entry.requestedRevision ?? "none"} · Indexed{" "}
-            {entry.indexedRevision ?? "none"} · Updated {entry.updatedAt}
+            {entry.indexedRevision ?? "none"} · Updated{" "}
+            <time dateTime={entry.updatedAt} title={new Date(entry.updatedAt).toLocaleString()}>
+              {formatRelativeTime(new Date(entry.updatedAt))}
+            </time>
           </p>
           <WorkshopButton disabled={busy} onClick={() => onSelect(entry.id)}>
             Manage {entry.title}
