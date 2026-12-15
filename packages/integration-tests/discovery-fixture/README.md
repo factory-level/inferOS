@@ -10,6 +10,24 @@ the Workshop's production discovery endpoints (`/api/discovery-authority/v1`,
 This is test code only. Nothing here is imported by a production package, and the control
 surface exists only in the Worker this directory builds.
 
+## Prerequisites
+
+Everything comes from the checkout; nothing is copied in from elsewhere.
+
+1. `pnpm install` at the repository root (Node 24, pnpm as `packageManager` pins).
+2. Without `--prebuilt`, `start.ts` builds what a clean checkout lacks, in order:
+   - `packages/typed-storage/dist` (`tsc`), which the Workshop imports;
+   - `packages/workshop-backend/src/generated/bundled-blueprints.ts`
+     (`node scripts/build-bundled-blueprints.ts`, as `test:integration` runs it);
+   - the Workshop's validated Worker (`pnpm run build:worker`);
+   - the sign-in gatekeeper's validated Worker (`capnweb-validate build`).
+
+   `--prebuilt` skips those and refuses to start, listing what is missing, if any output is absent.
+3. For `--frontend` (the FAC-479 browser run) only: Playwright's Chromium for workshop-frontend,
+   `pnpm --filter @gadgets/workshop-frontend exec playwright install chromium`.
+
+Running `workshop-backend`'s own vitest suites also needs `packages/typed-storage/dist`.
+
 ## Run it
 
 From `packages/integration-tests`:
@@ -39,6 +57,8 @@ The InferOps suites read it through `FAC477_NATIVE_FIXTURE`, `FAC480_NATIVE_FIXT
 | `control-token` | The bearer for `/__fixture/*` (mode 0600, new on every start) |
 | `client.mjs` | `callNative(origin, token, method, args)` and `useNativeApp(origin, token, workspaceId, gadgetId)` over the Workshop's own Cap'n Web API |
 | `browser.mjs` | The FAC-479 real-browser pilot (Playwright, needs `--frontend`) |
+| `frontend-origin` | The InferOS frontend's origin, with `--frontend` |
+| `browser-input.json` | Written by the keyword suite's browser test for `browser.mjs` (mode 0600); `browser-failure.png` lands beside it on a failure (kept only with `--keep`) |
 | `work-manifest.json` | Written by the companion suite itself |
 
 ## Control surface

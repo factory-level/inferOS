@@ -1,14 +1,17 @@
 // The FAC-479 pilot in a real browser: one person, two scratch apps, the real InferOS frontend
 // against the fixture's Workshop and the InferOps API the test runs. Only "Site handover" is ever
 // described and indexed; "Unselected scratch app" never is. Run by discovery-keyword's
-// FAC479_BROWSER test, which writes the person's session token to INPUT first.
+// FAC479_BROWSER test, which writes the person's session token to INPUT (in this directory) first.
 // start.ts copies this file into the fixture directory and points the import at this checkout's
 // Playwright (workshop-frontend's).
 
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import playwright from "playwright";
 
-const PILOT = "/tmp/fac479-pilot-slice";
+// This run's fixture directory (start.ts writes this file there): per run, removed on exit.
+const PILOT = dirname(fileURLToPath(import.meta.url));
 const INPUT = `${PILOT}/browser-input.json`;
 const { token, frontend } = JSON.parse(readFileSync(INPUT, "utf8"));
 const SELECTED = "Site handover";
@@ -87,7 +90,6 @@ try {
   await search("handover", null);
   step("passed");
 } catch (error) {
-  mkdirSync(PILOT, { recursive: true });
   await page.screenshot({ path: `${PILOT}/browser-failure.png`, fullPage: true }).catch(() => {});
   console.error(`browser: failed (screenshot ${PILOT}/browser-failure.png)`, error);
   process.exitCode = 1;
