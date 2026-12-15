@@ -166,6 +166,39 @@ it("forwards all draft fields and queues only an explicit exact revision without
     false,
   );
 });
+it("reads again when a delivery lands between its consistent reads after Save & index (FAC-482)", async () => {
+  const fetch = setup();
+  const answer = fetch.getMockImplementation()!;
+  // Save & index only submits. The queued delivery applies after the bridge's first management
+  // read and before its confirming one, so the two disagree: the submit took effect, and reading
+  // again (a read, safe to repeat) returns the delivered state instead of failing the action.
+  let submitted = false,
+    delivered = false;
+  fetch.mockImplementation(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/submissions")) submitted = true;
+    if (!submitted || init?.method !== "GET" || !path.endsWith("/management")) return answer(url, init);
+    const response = await answer(url, init);
+    if (!delivered) {
+      delivered = true;
+      return response;
+    }
+    const body = (await response.json()) as { management: { entry: Record<string, unknown> } };
+    body.management.entry = { ...body.management.entry, status: "keyword_ready", updated_at: "2026-12-15T00:00:01.000Z" };
+    return Response.json(body);
+  });
+  const reply = await request({
+    kind: "index",
+    selection: { entryId: id },
+    revision: 2,
+    digest: entry.digest,
+    generation: 3,
+  });
+  expect(delivered).toBe(true);
+  expect(reply.entry).toMatchObject({ id, status: "keyword_ready" });
+  expect(fetch.mock.calls.filter(([url]) => String(url).includes("/submissions"))).toHaveLength(1);
+});
+
 it("rereads after a read meets a concurrent delivery, but never retries a write's conflict", async () => {
   const fetch = setup();
   const answer = fetch.getMockImplementation()!;
@@ -327,9 +360,11 @@ it("refuses mixed management/readiness snapshots and a final entry change", asyn
   await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
     "DISCOVERY_CONFLICT",
   );
+  // The entry moves between the first and the confirming management read on every attempt:
+  // refused after a bounded number of consistent-read attempts, never answered with a mix.
   let managementReads = 0;
   fetch.mockImplementation(async (url, init) => {
-    if (new URL(String(url)).pathname.endsWith("/management") && ++managementReads === 2)
+    if (new URL(String(url)).pathname.endsWith("/management") && ++managementReads % 2 === 0)
       return Response.json({
         management: { ...management, entry: { ...entry, generation: 4, status: "withdrawn" } },
       });
@@ -338,6 +373,19 @@ it("refuses mixed management/readiness snapshots and a final entry change", asyn
   await expect(request({ kind: "load", selection: { entryId: id } })).rejects.toThrow(
     "DISCOVERY_CONFLICT",
   );
+  expect(managementReads).toBe(6);
+  // Moved once only: the read is repeated (FAC-482) and answers one consistent snapshot.
+  managementReads = 0;
+  fetch.mockImplementation(async (url, init) => {
+    if (new URL(String(url)).pathname.endsWith("/management") && ++managementReads === 2)
+      return Response.json({
+        management: { ...management, entry: { ...entry, generation: 4, status: "withdrawn" } },
+      });
+    return original(url, init);
+  });
+  const settled = await request({ kind: "load", selection: { entryId: id } });
+  expect(settled.entry).toMatchObject({ generation: entry.generation, status: entry.status });
+  expect(managementReads).toBe(4);
 });
 
 it("drops a procedure label revoked during readiness while retaining its saved reference", async () => {
