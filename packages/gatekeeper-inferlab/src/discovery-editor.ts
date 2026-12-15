@@ -18,7 +18,6 @@ import {
   items,
   uuid,
   malformed,
-  targetView,
   managementView,
   previewView,
   proceduresView,
@@ -75,7 +74,9 @@ export const discoveryEditorRequest = async (
     // A read is answered 409 when the entry changed while it was read, as when a queued delivery
     // applies just after Save & index. Reading again is safe; a write's 409 is its
     // compare-and-swap refusal, so it is reported and never sent again.
-    for (let reread = 0; response.status === 409 && method === "GET" && reread < 2; reread++) {
+    const read = method === "GET";
+    for (let reread = 0; reread < 2 && response.status === 409; reread++) {
+      if (!read) break;
       await response.body?.cancel();
       response = await send();
       check();

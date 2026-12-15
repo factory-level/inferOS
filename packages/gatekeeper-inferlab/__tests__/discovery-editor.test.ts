@@ -569,7 +569,7 @@ it("runs shared discovery.search, never preview, and keeps rank, indexed revisio
   const reply = await request({ kind: "search", query: "saved purpose" });
   const url = new URL(String(fetch.mock.calls[0]![0]));
   expect(url.pathname).toBe("/knowledge/discovery-search");
-  expect([...url.searchParams.keys()].sort()).toEqual(["host", "k", "kinds", "query"]);
+  expect([...url.searchParams.keys()].toSorted()).toEqual(["host", "k", "kinds", "query"]);
   expect(url.searchParams.get("query")).toBe("saved purpose");
   expect(url.searchParams.get("kinds")).toBe("app,blueprint");
   expect(url.searchParams.get("host")).toBe("inferos");
