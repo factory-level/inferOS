@@ -32,6 +32,28 @@ Pending apps: an agent's app that is not accepted yet is not a native source. De
 
 Creation, import, code edits, native publication, rename, route edits, UI open, target/procedure preview and draft saves do not enroll or index anything. The only native editor submission path is the explicit action above; the former synchronous keyword-application call is removed. Actual delivery remains the owning Ops worker's responsibility.
 
+## Shell search (⌘K)
+
+The shell's command palette (⌘K or Ctrl+K, the rail's search button, or the search button in the phone top bar) searches the active Space as well as the person's own workspaces and Blueprints (FAC-487). Local lookup always runs first and is never replaced. Space results appear under **In &lt;Space&gt;**, in InferOps' rank order.
+
+- **Connection.** `features/discovery/shellSearch.ts` calls InferOps directly from the browser on the person's own InferLab connection. That is the same origin (`customerApps.pod.inferlab`), cookie session and active Space (`x-space-id`) that the Space switcher uses. It does not go through the kernel or a gatekeeper. It sends `query`, `host=inferos` and `k=10`, and never `owner` or `preview`. InferOps derives every scope from the session. All kinds are asked for: InferOS apps and Blueprints, InferWork pages, forms, reports and workflows, handbook pages, and widgets.
+- **Labels.** Each row shows the kind and where the result lives, such as "Form · InferWork", like InferWork's palette. It also shows the excerpt and any related procedure ("Procedure: …"). A keyword-only answer is labelled "Matched on words only". A partial answer says that results may be incomplete.
+- **When it runs.** It runs only while the palette is open. It needs a confirmed sign-in, a configured InferLab origin and an active Space that InferOps holds. A legacy page-only `?space=` does not count. Without these, only local lookup runs.
+  - `discovery.availability` is probed first. Nothing is searched until it answers. When it says the Space would not be served (`disabled`, `service_identity`), no Space group is shown.
+  - A failed probe still searches, so that the failure is labelled.
+  - Queries are debounced by 250 ms, and the last query wins.
+- **Failure.** A refused, timed-out or malformed answer is never shown as an empty list. The palette says "Couldn't search &lt;Space&gt;. Showing only your own workspaces and Blueprints." and keeps local results usable. It shows no result from that request.
+- **Scope changes.** A search session belongs to one person in one Space. Switching Space, signing out or closing the palette disposes the session. That aborts the request in flight and drops its results. A late answer is never shown.
+- **Open.** Choosing a result asks `discovery.open` again, then `resource.resolve`, which builds the link from trusted origins. The link is checked once more against this page's origin and the origins the deployment names (`customerApps.pod` and the Space's Work and CRM links).
+  - A native link stays in the app (`/open/gadget`, `/open/blueprint`), and that route checks access again.
+  - A trusted other origin is a same-tab hand-off, so Back returns to InferOS.
+  - Any other origin is refused with "That result opens on a site this InferOS doesn't trust, so it wasn't opened."
+  - Withdrawn, revoked and hidden results all say "That result is no longer available to you."
+  - A built-in widget has no place in InferOS, so the palette says to add it in InferLab.
+- **No side effects.** Typing calls only the probe and the search. It makes no RPC beyond the palette's own listing, sets up no observer and opens no account prompt.
+
+Tests: `features/discovery/shellSearch.test.ts` (transport, parsing, last-wins, open and origin checks) and `ShellSearch.browser.test.tsx` (keyboard, touch on a phone, Space switch, sign-out, failure, no Space, probe off).
+
 ## Contracts and lifecycle
 
 `workshop-shared/src/discovery-editor.ts` defines strict authored actions and sanitized replies. The gatekeeper bridge uses management list/detail, target preview, independently readable procedures and the existing submissions/readiness/retry/withdraw endpoints. Readiness is the raw FAC-481 DTO. Management and readiness are correlated with a final management observation so a concurrently replaced request cannot decorate a stale entry. Errors never relay arbitrary upstream response text.

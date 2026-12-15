@@ -1,7 +1,7 @@
 import { CustomerAppSwitcher } from '../../features/navigation/CustomerAppSwitcher'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouterState } from '@tanstack/react-router'
-import { List, X } from '@phosphor-icons/react'
+import { List, MagnifyingGlass, X } from '@phosphor-icons/react'
 import TopBarNotice from '../../TopBarNotice'
 import ReconnectingChip from '../ReconnectingChip'
 import { useConnectionLost } from '../../RpcContext'
@@ -161,7 +161,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               left. */}
           <div className="ml-auto flex items-center gap-2">
             {connectionLost && <ReconnectingChip />}
-            <span aria-hidden="true" className="h-11 w-11 md:hidden" />
+            {/* The rail's search button is inside the drawer on a phone; search is one tap here. */}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Search"
+              className="flex h-11 w-11 items-center justify-center rounded-md text-kumo-default transition-colors hover:bg-kumo-tint md:hidden"
+            >
+              <MagnifyingGlass size={16} />
+            </button>
           </div>
         </div>
 
