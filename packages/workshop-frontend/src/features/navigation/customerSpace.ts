@@ -39,8 +39,10 @@ const safeUrl = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined
   try {
     const url = new URL(value)
-    if (url.username || url.password || (url.protocol !== 'https:' &&
-        !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) return undefined
+    // Plain http only on loopback; a `.localhost` name is loopback too (RFC 6761), as a local
+    // Space's Work host is (`http://<space uuid>.work.localhost:<port>`, FAC-487).
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.hostname.endsWith('.localhost')
+    if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) return undefined
     return url.href
   } catch { return undefined }
 }
@@ -115,7 +117,8 @@ const withSpace = (url: string, spaceId: string): string => {
 /**
  * Where the apps are for Space `spaceId`. Each link carries one canonical `?space=` and no stale
  * `?workspace=`; Work and CRM use the instance mapped for that Space, never a generic one in its
- * place. Throws when the person can't open that Space.
+ * place. Work prefers the origin that Space's Work opens on (`workOriginBySpace`). Throws when the
+ * person can't open that Space.
  */
 export const navigationFor = (company: CompanyContext, spaceId: string): CustomerSpaceNavigation => {
   const space = company.spaces.find(candidate => candidate.spaceId === spaceId)
@@ -123,6 +126,11 @@ export const navigationFor = (company: CompanyContext, spaceId: string): Custome
   const lab = safeUrl(company.pod?.inferlab)
   if (!lab) throw new Error('The inferlab destination is unavailable.')
   const destination = (name: 'work' | 'crm') => {
+    // FAC-487: InferOps names the origin each Space's Work opens on (its Work registry instance).
+    // That is where Work links for this Space go, and the only Work origin trusted for it; a
+    // company-wide Work address would be the wrong Space's, or none.
+    const own = name === 'work' ? safeUrl(record(company.pod?.workOriginBySpace)?.[spaceId]) : undefined
+    if (own) return withSpace(own, spaceId)
     const mapping = company.pod?.[`${name}BySpace`]
     const url = safeUrl(mapping === undefined ? company.pod?.[name] : record(mapping)?.[spaceId])
     return url && withSpace(url, spaceId)
