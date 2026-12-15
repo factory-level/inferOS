@@ -141,6 +141,27 @@ let eventEdit: Record<string, unknown> | null = {};
 /** The v2 events InferOps answers at `GET /dispatch/events/:id` (FAC-408), by id; all in WS. */
 let busEvents = new Map<string, Record<string, unknown>>();
 
+/** The app the discovery editor tests edit, and the Workshop's native source instance. */
+const APP = `${"a".repeat(64)}.7`;
+const SOURCE = "00000000-0000-4000-8000-0000000000aa";
+
+/**
+ * The discovery owner (FAC-479), as InferOps answers it: only the owner, in WS, with a live grant.
+ * Everyone else gets the 404 InferOps gives for a Space they can't edit discovery in.
+ */
+function discoveryAnswer(method: string, path: string, query: URLSearchParams, who: Who,
+                         headers: Record<string, string>): Response {
+  if (who !== "owner" || headers["x-space-id"] !== WS || grantRevoked.has(who) || query.get("owner") !== "native") {
+    return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+  }
+  if (method === "GET" && path === "/knowledge/discovery-targets") {
+    return Response.json({ current_projection_epoch: null,
+      targets: [{ source: "inferos", object_key: APP, target: { kind: "app", key: "root", parameters: {} } }] });
+  }
+  if (method === "GET" && path === "/knowledge/discovery-entries") return Response.json({ entries: [], next_offset: null });
+  return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+}
+
 const jwt = (exp: number) => `h.${btoa(JSON.stringify({ exp })).replace(/=+$/, "")}.s`;
 
 function mint(who: Who): { token: string; refreshToken: string } {
@@ -192,6 +213,7 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
     return new Response(null, { status: 204 });
   }
   if (!who) return Response.json({ error: { code: "UNAUTHORIZED" } }, { status: 401 });
+  if (path.startsWith("/knowledge/discovery-")) return discoveryAnswer(method, path, query, who, headers);
   const member = who !== "nomember";
   if (path === "/auth/company") {
     if (companyDown) return Response.json({ error: { code: "UNAVAILABLE" } }, { status: 503 });
@@ -948,6 +970,66 @@ describe("revoking", () => {
     const after = await call("v2", "getProject");
     expect(after.error).toMatch(/^ConnectionExpired/);
     expect(await hooks().expiredLabels()).toContain(label);
+  });
+});
+
+// ── The discovery editor (FAC-479, H2 on inferOS#549): the operations connection, not sign-in ──
+describe("discovery editor", () => {
+  const load = { kind: "load" } as const;
+  const discovery = () => seen.filter(s => s.path.startsWith("/knowledge/"));
+
+  it("reads and writes with the person's own operations token, at the owner, in the app's Space", async () => {
+    await withoutEarlierConnections("owner");
+    const { label } = await connect("owner");
+    const subject = (await hooks().subjectOf(label))!;
+    const reply = await hooks().discoveryEditor(await hooks().accountIdOf(label), subject, WS, APP, SOURCE, load);
+    expect(reply).toEqual({ value: { spaceId: WS, environment: null, branch: null, entry: null, results: [] } });
+    const sent = discovery();
+    expect(sent.map(s => s.path)).toEqual(["/knowledge/discovery-targets", "/knowledge/discovery-entries"]);
+    for (const request of sent) {
+      // The token the connect's code exchange (with the operations secret) issued: never a sign-in's.
+      expect(tokens.get(request.headers.authorization!.replace(/^Bearer /, ""))).toBe("owner");
+      expect(request.headers["x-space-id"]).toBe(WS);
+    }
+    const exchange = seen.find(s => s.path === "/auth/token")!;
+    expect((exchange.body as { clientSecret?: string }).clientSecret).toBe("test-operations-secret-0123456789abcdef");
+  });
+
+  it("acts only for the person who connected it: another subject is refused before anything is sent", async () => {
+    await withoutEarlierConnections("owner");
+    const { label } = await connect("owner");
+    const reply = await hooks().discoveryEditor(await hooks().accountIdOf(label),
+      { issuer: ORIGIN, subject: PRINCIPAL.observer }, WS, APP, SOURCE, load);
+    expect(reply.error).toMatch(/belongs to another person/);
+    expect(discovery()).toEqual([]);
+  });
+
+  it("never widens the person's access: InferOps' refusal for their grant is the answer", async () => {
+    await withoutEarlierConnections("observer");
+    const { label } = await connect("observer");
+    const subject = (await hooks().subjectOf(label))!;
+    const reply = await hooks().discoveryEditor(await hooks().accountIdOf(label), subject, WS, APP, SOURCE, load);
+    expect(reply.error).toMatch(/not permitted for this app and Space/);
+  });
+
+  it("a Space outside the person's grant is refused by InferOps", async () => {
+    await withoutEarlierConnections("owner");
+    const { label } = await connect("owner");
+    const subject = (await hooks().subjectOf(label))!;
+    const reply = await hooks().discoveryEditor(await hooks().accountIdOf(label), subject, WS2, APP, SOURCE, load);
+    expect(reply.error).toMatch(/not permitted for this app and Space/);
+  });
+
+  it("a disconnected connection sends nothing", async () => {
+    await withoutEarlierConnections("owner");
+    const { label } = await connect("owner");
+    const subject = (await hooks().subjectOf(label))!;
+    const accountId = await hooks().accountIdOf(label);
+    await hooks().revoke(label);
+    seen = [];
+    const reply = await hooks().discoveryEditor(accountId, subject, WS, APP, SOURCE, load);
+    expect(reply.error).toMatch(/operations connection has ended/);
+    expect(discovery()).toEqual([]);
   });
 });
 
