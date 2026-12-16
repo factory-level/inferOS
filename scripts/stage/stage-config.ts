@@ -305,7 +305,10 @@ export function stageBackendSecrets({
   return { ADMINS: JSON.stringify(admins), ...aiGateway, ...adminConfigSeed };
 }
 
-/** The edge secret's shape: what InferLab's WAF rule accepts (inferops `waf:inferosEdgeSecret`). */
+/**
+ * The edge secret's shape: what InferLab's WAF rule accepts (inferops `infra/waf`, rule 940). The
+ * value itself is checked by InferLab's API against `auth.inferosEdge.acceptedDigests`.
+ */
 const EDGE_SECRET = /^[A-Za-z0-9_-]{32,}$/;
 
 /**
@@ -344,7 +347,7 @@ export function stageGatekeeperSecrets({
   if (!value) return {};
   if (!EDGE_SECRET.test(value)) {
     throw new Error(`${stageEdgeSecretName(stageName)} must be at least 32 characters of [A-Za-z0-9_-], ` +
-        "the same value as InferLab's waf:inferosEdgeSecret (its value is not shown)");
+        "a value whose digest InferLab lists in auth.inferosEdge.acceptedDigests (its value is not shown)");
   }
   return Object.fromEntries([INFERLAB_GATEKEEPER, INFERLABOPS_GATEKEEPER]
     .map((pkg) => [pkg, { INFEROPS_EDGE_SECRET: value }]));

@@ -28,6 +28,7 @@ import type { OverseerDurableObject } from "../src/overseer.js";
 import type { UserDurableObject } from "../src/user.js";
 import { parseBlueprintKvRecord } from "../src/storage-schema/blueprints-kv";
 import { BUNDLED_BLUEPRINTS } from "../src/generated/bundled-blueprints";
+import { makeUserStorage } from "../src/storage-schema/user-storage";
 
 declare module "cloudflare:workers" {
   interface ProvidedEnv {
@@ -38,8 +39,8 @@ declare module "cloudflare:workers" {
 
 // Exercises publishing a blueprint as a chain of release commits, and reading one back to
 // instantiate it, against the real Overseer in workerd over real storage, a real git object
-// store and the pool's R2 bucket. The owner's user DO is faked, and so is the KV namespace
-// (below). Each test gets fresh Durable Objects and its own blueprint ids.
+// store and the pool's R2 bucket. Model/account calls are faked; publication fences and metadata
+// use a real owner User DO. KV is isolated below. Each workspace gets fresh Durable Objects.
 
 const OWNER_USER_ID = "owner-user-do";
 const OWNER: AiChatAuthorInfo = {
@@ -93,14 +94,21 @@ async function withWorkspace(fn: (workspace: Workspace) => Promise<void>): Promi
     impl.ownerId = OWNER_USER_ID;
     impl.ensureAmbientCapsules = async () => {};
     impl.markOutputsDirty = () => {};
+    const nativeOwner = impl.ctx.exports.UserDurableObject.getByName(`blueprints-owner-${counter}`);
+    await runInDurableObject(nativeOwner, (_, context) => {
+      const storage = makeUserStorage(context.storage);
+      storage.created.put(true); storage.profile.put(OWNER);
+    });
     let owner = {
       id: OWNER_USER_ID,
       whoami: async () => OWNER,
       getChatContext: async (modelId: string | null) =>
           ({ profile: OWNER, ...(modelId ? { aiModel: AI_MODEL } : {}) }),
       listGatekeeperVendors: async () => [],  // asked at the start of every agent turn
-      updateBlueprint: async () => false,  // not featured
-      deleteBlueprint: async () => {},
+      beginDiscoveryPublication: (...args: Parameters<UserDurableObject["beginDiscoveryPublication"]>) => nativeOwner.beginDiscoveryPublication(...args),
+      finishDiscoveryPublication: (...args: Parameters<UserDurableObject["finishDiscoveryPublication"]>) => nativeOwner.finishDiscoveryPublication(...args),
+      updateBlueprint: (...args: Parameters<UserDurableObject["updateBlueprint"]>) => nativeOwner.updateBlueprint(...args),
+      deleteBlueprint: (...args: Parameters<UserDurableObject["deleteBlueprint"]>) => nativeOwner.deleteBlueprint(...args),
       setWorkspaceLastActive: async () => {},
     };
     impl.users = { idFromString: (id: string) => id, get: () => owner };

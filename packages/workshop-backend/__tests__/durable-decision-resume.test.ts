@@ -90,8 +90,11 @@ async function scenario(kind: Kind | null = "connection", active = false, initia
     instance["storage"].aiModels.put(MODEL);
   });
   await user.newWorkspace(stub.id.toString(), "Resume");
-  const visit = <T>(fn: (impl: Impl) => T | Promise<T>) =>
-    runInDurableObject(env.TEST_OVERSEER.get(stub.id), ({impl}) => fn(impl));
+  const visit = async <T>(fn: (impl: Impl) => T | Promise<T>) => {
+    // These are ordinary runtime visits, not storage-only discovery wakes.
+    await env.TEST_OVERSEER.get(stub.id).getOutputsForOwnerBackfill("");
+    return runInDurableObject(env.TEST_OVERSEER.get(stub.id), ({impl}) => fn(impl));
+  };
   await visit(impl => {
     impl.storage.version.put(OVERSEER_STORAGE_VERSION);
     impl.storage.ownerId.put(user.id.toString());

@@ -1,3 +1,4 @@
+import { DiscoveryEditor } from './features/discovery/DiscoveryEditor'
 import { CustomerAppSwitcher } from './features/navigation/CustomerAppSwitcher'
 import { useState, useEffect, useCallback, useMemo, useRef, type ComponentProps, type PointerEvent as ReactPointerEvent } from 'react'
 import { useParams, useNavigate, useSearch, Link } from '@tanstack/react-router'
@@ -572,6 +573,7 @@ export default function GadgetEditor() {
     setShareModalOpen(true)
   }
   const [blueprintModalOpen, setBlueprintModalOpen] = useState(false)
+  const [discoveryTarget, setDiscoveryTarget] = useState<{workspaceId: string; workpieceId: number; title: string} | null>(null)
   const [blueprintUpdateDialogOpen, setBlueprintUpdateDialogOpen] = useState(false)
   const [previewMode, _setPreviewMode] = useState(false)
   const [workpieceRailExpanded, setWorkpieceRailExpanded] = useState(getInitialAppRailExpanded)
@@ -811,6 +813,11 @@ export default function GadgetEditor() {
   const selectedGadgetSummary =
     selectedWorkpieceSummary?.type === 'gadget' ? selectedWorkpieceSummary : undefined
   const selectedGadgetId = selectedGadgetSummary?.id ?? null
+  // Switching app or workspace closes the editor rather than carrying private drafts across.
+  if (discoveryTarget && (discoveryTarget.workspaceId !== params.id || discoveryTarget.workpieceId !== selectedGadgetId)) setDiscoveryTarget(null)
+  const openDiscovery = (gadget: {id: number; title: string}) => {
+    if (metadata) setDiscoveryTarget({workspaceId: metadata.id, workpieceId: gadget.id, title: gadget.title})
+  }
   // A gadget still pending in a chat has no committed code for an update to be merged into.
   const canUpdateFromBlueprint = selectedGadgetSummary?.commitId !== undefined
   // An upstream that names no blueprint records that the gadget was built from scratch, so there
@@ -1761,6 +1768,10 @@ export default function GadgetEditor() {
 
         {/* Right: presence, cost, workspace, share, blueprints */}
         <div className="hidden flex-shrink-0 items-center gap-1 md:flex">
+          {/* An agent's unaccepted app is not a native source yet; the owner would refuse it. */}
+          {selectedGadgetSummary && selectedGadgetSummary.chatId === undefined && (
+            <WorkshopButton onClick={() => openDiscovery(selectedGadgetSummary)}>Manage discovery</WorkshopButton>
+          )}
           <GadgetPresence
             overseer={overseer.stub}
             authenticatedApi={authenticatedApi}
@@ -1971,6 +1982,13 @@ export default function GadgetEditor() {
                   className={MENU_ITEM}
                 >
                   Publish as blueprint…
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  disabled={selectedGadgetSummary === undefined || selectedGadgetSummary.chatId !== undefined}
+                  onClick={() => { if (selectedGadgetSummary) openDiscovery(selectedGadgetSummary) }}
+                  className={MENU_ITEM}
+                >
+                  Manage discovery
                 </DropdownMenu.Item>
                 {!builtFromScratch && (
                   <DropdownMenu.Item
@@ -2378,6 +2396,9 @@ export default function GadgetEditor() {
               currentUser={userInfo}
               authenticatedApi={authenticatedApi}
             />
+          )}
+          {!isUseOnly && discoveryTarget && discoveryTarget.workspaceId === metadata.id && discoveryTarget.workpieceId === selectedGadgetId && (
+            <DiscoveryEditor output={discoveryTarget} searchOnly={false} onClose={() => setDiscoveryTarget(null)} />
           )}
           {selectedGadgetStub && (
             <BlueprintModal

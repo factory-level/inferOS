@@ -50,5 +50,10 @@ declare namespace Cloudflare {
      * with in the person's account storage. Unset or malformed: no Space connection.
      */
     INFERLAB_SPACE_CONNECTION_KEY?: string;
+    /**
+     * The InferOps discovery owner key (`knowledge.discoveryOwners[].key`) the Workshop's discovery
+     * editor writes to, with the person's operations connection. Unset: the editor is off.
+     */
+    INFERLAB_DISCOVERY_OWNER?: string;
   }
 }

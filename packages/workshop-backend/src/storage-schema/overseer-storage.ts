@@ -1325,6 +1325,10 @@ export type BlueprintRelease = {
 export type BlueprintGadgetRecord = {
   id: string;
   metadata: BlueprintMetadata;
+  /** Fences discovery before asynchronous deletion propagation; publication must not revive it. */
+  discoveryRetiring?: boolean;
+  /** Exact generation invalidated at the owner before this source transition began. */
+  discoveryPublication?: number;
 
   /** Which gadget this blueprint exports. If omitted, use `defaultGadgetId`. */
   gadgetId?: WorkpieceId;
@@ -1502,6 +1506,16 @@ export function makeOverseerStorage(storage: DurableObjectStorage) {
         profileId?: string;
         role: CollaboratorRole | null;
       }>()({primaryKey: "userId"}),
+      // FAC-480: InferOps discovery invalidations still to send, written with the Space change or
+      // deletion they describe. `body` is fixed when recorded, so a retry resends the same signal.
+      // Retried from the alarm with backoff, then dropped: InferOps' read-time source checks keep
+      // suppressing the entries either way. Physical deletion waits until this is empty.
+      discoverySignals: collection<{
+        id: string;
+        body: string;
+        attempts: number;
+        nextAt: number;
+      }>()({primaryKey: "id"}),
       // Chats whose changes (new visible messages, new notifications, renames, deletion) haven't yet
       // reached every user who tracks unread state for this workspace (the owner and build
       // collaborators). Written in the same transaction as the change itself, so the update isn't

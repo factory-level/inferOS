@@ -1,11 +1,16 @@
 import type { CustomerApps } from "@gadgets/workshop-shared/api";
 
+// Plain http only on loopback. A `.localhost` name is loopback too (RFC 6761): a local suite's Work
+// opens each Space on its own host, `http://<space uuid>.work.localhost:<port>` (FAC-487).
+const loopback = (hostname: string) =>
+  ["localhost", "127.0.0.1", "[::1]"].includes(hostname) || hostname.endsWith(".localhost");
+
 const safeUrl = (value: unknown): value is string => {
   if (typeof value !== "string") return false;
   try {
     const url = new URL(value);
     return !url.username && !url.password && (url.protocol === "https:" ||
-      (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)));
+      (url.protocol === "http:" && loopback(url.hostname)));
   } catch { return false; }
 };
 

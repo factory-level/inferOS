@@ -535,8 +535,9 @@ const PASSTHROUGH_GATEKEEPER_VARS: Record<string, string[]> = {
   // connection. Unset, the gatekeeper connects nobody and says which is missing. And (FAC-236) the
   // event destinations InferOps delivers committed events to, a secret; unset, no hook can fire.
   // And (FAC-435) the operations secret sent with the connect's code exchange; unset, a connected
-  // account ends with the person's next sign-out.
-  "gatekeeper-inferlabops": ["INFERLAB_AUTH_ORIGIN", "INFEROPS_COMPANY", "INFERLAB_EVENT_DESTINATIONS", "INFERLAB_OPERATIONS_SECRET", "INFERLAB_MCP_URL", "MCP_ALLOW_INSECURE"],
+  // account ends with the person's next sign-out. And (FAC-479) the discovery owner key the
+  // discovery editor writes to with that connection; unset, the editor is off.
+  "gatekeeper-inferlabops": ["INFERLAB_AUTH_ORIGIN", "INFEROPS_COMPANY", "INFERLAB_EVENT_DESTINATIONS", "INFERLAB_OPERATIONS_SECRET", "INFERLAB_MCP_URL", "MCP_ALLOW_INSECURE", "INFERLAB_DISCOVERY_OWNER"],
   "gatekeeper-microsoft": ["MICROSOFT_TENANT_ID", "MICROSOFT_ALLOWED_TENANT_IDS", "MICROSOFT_SHAREPOINT_ACCESS", "MICROSOFT_SHAREPOINT_SITES", "MICROSOFT_OUTLOOK_ACCESS", "MICROSOFT_CALENDAR_ACCESS"],
 };
 
@@ -614,6 +615,10 @@ for (const gk of gatekeepers) {
     "CF_AI_GATEWAY_API_TOKEN", "CF_AI_GATEWAY_USE_BINDING",
     // The admin audit log's minimum retention (see docs/admin-access.md).
     "ADMIN_AUDIT_RETENTION_MIN_DAYS",
+    // Discovery source authority (FAC-477, docs/discovery-authority.md): the trust configuration and
+    // its dedicated pairwise key. The InferOps local suite generates both per worktree (FAC-487);
+    // unset, the discovery routes answer AUTHORITY_UNAVAILABLE.
+    "DISCOVERY_AUTHORITY", "DISCOVERY_AUTHORITY_SECRET",
   ];
   // OAuth app credentials (GOOGLE_/GITHUB_/CLOUDFLARE_OAUTH_*) are NOT passed to the backend anymore;
   // they are injected into the gatekeeper Workers (see SHARED_GATEKEEPER_CREDS below).

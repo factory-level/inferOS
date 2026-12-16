@@ -18,8 +18,10 @@ declare module "cloudflare:workers" {
   }
 }
 type Impl = OverseerDurableObject["impl"];
-const withImpl = <T>(stub: DurableObjectStub<OverseerDurableObject>, fn: (impl: Impl) => Promise<T>) =>
-  runInDurableObject(env.TEST_OVERSEER.get(stub.id), instance => fn(instance.impl));
+const withImpl = async <T>(stub: DurableObjectStub<OverseerDurableObject>, fn: (impl: Impl) => Promise<T>) => {
+  await env.TEST_OVERSEER.get(stub.id).getOutputsForOwnerBackfill("");
+  return runInDurableObject(env.TEST_OVERSEER.get(stub.id), instance => fn(instance.impl));
+};
 const setup = async (user = env.TEST_USER.getByName(crypto.randomUUID())) => {
   const workspace = env.TEST_OVERSEER.getByName(crypto.randomUUID());
   const workspaceId = workspace.id.toString();
@@ -592,7 +594,7 @@ describe("durable forward handoff", () => {
         method === "workspaceRemoved" && user.id.toString() === reader.id.toString()
           ? () => stalled.promise : undefined);
       try {
-        impl.beginDeletion(new Set([fixture.user.id.toString(), reader.id.toString()]));
+        await impl.beginDeletion(new Set([fixture.user.id.toString(), reader.id.toString()]));
         await impl.deliverUserUpdates();
         expect(impl.ownerId).toBeUndefined();
         expect(impl.storage.deleting.get()).toBe(true);
@@ -622,7 +624,7 @@ describe("durable forward handoff", () => {
     await withImpl(fixture.workspace, async impl => {
       impl.storage.pendingUserUpdates.put({userId: reader.id.toString(), profileId: profile.id, role: null});
       const drain = impl.deliverUserUpdates();
-      impl.beginDeletion(new Set([fixture.user.id.toString(), reader.id.toString()]));
+      await impl.beginDeletion(new Set([fixture.user.id.toString(), reader.id.toString()]));
       await drain;
       expect([...impl.storage.pendingUserUpdates.list()]).toEqual([]);
       expect([...impl.storage.chatMeta.list()]).toEqual([]);
@@ -636,7 +638,7 @@ describe("durable forward handoff", () => {
     using removed = vi.spyOn(UserDurableObject.prototype, "workspaceRemoved");
     await withImpl(fixture.workspace, async impl => {
       using _wipe = vi.spyOn(impl.ctx.storage, "deleteAll").mockRejectedValue(new Error("Interrupted wipe"));
-      impl.beginDeletion(new Set([fixture.user.id.toString()]));
+      await impl.beginDeletion(new Set([fixture.user.id.toString()]));
       await expect(impl.deliverUserUpdates()).rejects.toThrow("Interrupted wipe");
       expect([...impl.storage.pendingUserUpdates.list()]).toEqual([]);
       expect(impl.storage.deleting.get()).toBe(true);
