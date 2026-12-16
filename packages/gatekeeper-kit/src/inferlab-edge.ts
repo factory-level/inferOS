@@ -35,7 +35,10 @@
 //   - The code exchange, refresh and logout never come through here: the gatekeepers call the
 //     InferLab origin directly, with the edge header.
 
-/** The request header InferLab's edge allow rule matches (inferops `infra/waf`, `waf:inferosEdgeSecret`). */
+/**
+ * The request header InferLab's edge allow rule matches by form (inferops `infra/waf`, rule 940). Its
+ * value is checked by InferLab's API (`auth.inferosEdge.acceptedDigests`).
+ */
 export const INFERLAB_EDGE_HEADER = "x-inferos-edge";
 
 /** Names the origin the proxy serves central-auth from (InferLab's `PORTAL_AUTHORIZE_ORIGIN_HEADER`). */

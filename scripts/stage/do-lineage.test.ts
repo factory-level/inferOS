@@ -66,9 +66,9 @@ function prepared(stageName: string, stage: StageDefinition, allowDestructiveMig
   };
 }
 
-test("the deletion is pinned: exactly these two classes, on dev only", () => {
+test("the deletion is pinned: exactly these two classes, on dev and prod only", () => {
   assert.deepEqual([...ARCHIVED_MAIN_DELETED_CLASSES], ["SubjectPresenceDurableObject", "AuthoredWidgetBuildDurableObject"]);
-  assert.deepEqual([...LINEAGE_DELETION_STAGES], ["dev"]);
+  assert.deepEqual([...LINEAGE_DELETION_STAGES], ["dev", "prod"]);
   assert.deepEqual([...ARCHIVED_MAIN_BACKEND_LINEAGE.applied, ARCHIVED_MAIN_BACKEND_LINEAGE.continuation], DEV_HISTORY);
 });
 
@@ -108,18 +108,18 @@ test("a stage with no lineage, and every other package, deploys its own history"
   }
 });
 
-test("prod names the same lineage, but its deploy is refused: unverified, and not allowed the deletion", () => {
+test("prod names the same lineage and may apply the deletion, but its unverified lineage refuses the deploy", () => {
   assert.equal(prod.backendLineage?.lineage, ARCHIVED_MAIN_BACKEND_LINEAGE);
   assert.equal(prod.backendLineage?.verified, null);
   assert.deepEqual(configsFor(prod).get("workshop-backend")?.migrations, DEV_HISTORY);
   assert.match(stageDeployBlockers(prod).join("\n"), /lineage is unverified/);
   const prep = prepared("prod", prod);
-  assert.deepEqual(prep.destructive.declared, []);
-  assert.deepEqual(prep.destructive.refused.map(describeStep), [
+  assert.deepEqual(prep.destructive.refused, []);
+  assert.deepEqual(prep.destructive.declared.map(describeStep), [
     "workshop-backend migration v6: deleted_classes SubjectPresenceDurableObject, AuthoredWidgetBuildDurableObject",
   ]);
   const plan = dryRunPlan(prep);
-  assert.match(plan, /REFUSED[\s\S]*lineage is unverified[\s\S]*destroy or move state/);
+  assert.match(plan, /REFUSED[\s\S]*lineage is unverified/);
   // Even with the flag, the unverified lineage still refuses it.
   assert.match(deployBlockers(prepared("prod", prod, true)).join("\n"), /unverified/);
 });
