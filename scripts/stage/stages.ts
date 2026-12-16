@@ -148,8 +148,8 @@ export const STAGES = {
     requireCleanTree: true,
     // Assumed from the archived stage deploy, not checked: nobody has read inferos-prod-workshop-
     // backend's published tag. Any archived tag up to v5 would continue correctly, but until someone
-    // reads it the deploy is refused (stageDeployBlockers), and prod may not apply the deletion
-    // either (do-lineage.ts LINEAGE_DELETION_STAGES).
+    // reads it the deploy is refused (stageDeployBlockers). Once it is read, prod may apply the
+    // deletion (do-lineage.ts LINEAGE_DELETION_STAGES, the owner's approval of 2026-12-16).
     backendLineage: { lineage: ARCHIVED_MAIN_BACKEND_LINEAGE, verified: null },
   },
 } as const satisfies Record<string, StageDefinition>;

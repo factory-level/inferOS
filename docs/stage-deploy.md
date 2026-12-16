@@ -42,7 +42,7 @@ KV namespaces (`inferos-<stage>-<package>-<binding>`) are created when missing. 
    | `STAGE_ADMINS` | yes | Comma-separated emails of the stage's admins (`/admin`). Uploaded as the backend's `ADMINS` secret. |
    | `CF_AI_GATEWAY`, `CF_AI_GATEWAY_ACCOUNT_ID`, `CF_AI_GATEWAY_PROVIDERS`, … | no | Server-managed models through AI Gateway (`resolveAiGateway` in `scripts/preview/staging-config.ts`). Uploaded as backend secrets. Unset, each user brings their own model keys. |
    | `STAGE_ADMIN_CONFIG_SEED` | no | The Models tab the stage starts with (which models it offers, `userModelsEnabled`, …), a JSON object of the backend's `ADMIN_CONFIG_SEED` fields. Uploaded as the backend's `ADMIN_CONFIG_SEED` secret. |
-   | `INFEROPS_EDGE_SECRET_<STAGE>` (`_DEV`, `_PROD`) | no (yes for `dev` today) | The shared value InferLab's edge lets through, for **this** stage only: a dev value never deploys to prod. Dev InferLab's Cloud Armor admits only allow-listed addresses, so without it sign-in and every InferOps call from the stage get a 403. Use the same value as InferOps' `waf:inferosEdgeSecret`: at least 32 characters of `A-Za-z0-9_-`. Uploaded as the `INFEROPS_EDGE_SECRET` secret of `gatekeeper-inferlab` and `gatekeeper-inferlabops`, which send it as `x-inferos-edge`, to the InferLab origin only. A bare `INFEROPS_EDGE_SECRET` in the shell names no stage and stops the run. |
+   | `INFEROPS_EDGE_SECRET_<STAGE>` (`_DEV`, `_PROD`) | no (yes for `dev` today) | The shared value InferLab's edge lets through, for **this** stage only: a dev value never deploys to prod. Dev InferLab's Cloud Armor admits only allow-listed addresses, so without it sign-in and every InferOps call from the stage get a 403. At least 32 characters of `A-Za-z0-9_-`, whose SHA-256 digest InferOps lists in that environment's `auth.inferosEdge.acceptedDigests` (InferOps `docs/agent/architecture/inferos-edge.md`). The Cloud Armor rule checks only the header's form; the InferOps API checks its value. Uploaded as the `INFEROPS_EDGE_SECRET` secret of `gatekeeper-inferlab` and `gatekeeper-inferlabops`, which send it as `x-inferos-edge`, to the InferLab origin only. A bare `INFEROPS_EDGE_SECRET` in the shell names no stage and stops the run. |
 
    No secret value is written into a config or printed. Each worker's secrets go up with its version (`--secrets-file`, a mode-600 file in a temporary directory, removed afterwards).
 
@@ -108,7 +108,7 @@ Deploying this line's history onto dev-os failed on 2026-11-23. The published ta
 - `SubjectPresenceDurableObject`: who was looking at an Operate subject.
 - `AuthoredWidgetBuildDurableObject`: an authored widget's isolated build.
 
-The class names are pinned in `do-lineage.ts` (`ARCHIVED_MAIN_DELETED_CLASSES`) and in its test. The deletion is allowed without `--allow-destructive-migrations` on the stages named in `LINEAGE_DELETION_STAGES`, which is `dev` only.
+The class names are pinned in `do-lineage.ts` (`ARCHIVED_MAIN_DELETED_CLASSES`) and in its test. The deletion is allowed without `--allow-destructive-migrations` on the stages named in `LINEAGE_DELETION_STAGES`: `dev`, and `prod` since the owner's approval of 2026-12-16.
 
 Every other delete, rename or transfer is still refused. That includes:
 - a different set of classes;
@@ -117,7 +117,7 @@ Every other delete, rename or transfer is still refused. That includes:
 
 The dry run's "Durable Object migrations" section shows the plan, and the deploy prints the declared deletion before it starts.
 
-**prod** names the same lineage, but its deploy stays refused. The lineage is unverified, its company is `internal`, and it isn't allowed the deletion. The continuation would also work if prod's published tag is any earlier archived tag, since Wrangler applies only the migrations after the published one. A tag outside the lineage would not work. Read prod's tag before making it deployable.
+**prod** names the same lineage and may apply the deletion, but its deploy stays refused while the lineage is unverified and its company is `internal`. The continuation would also work if prod's published tag is any earlier archived tag, since Wrangler applies only the migrations after the published one. A tag outside the lineage would not work. Read prod's tag before making it deployable.
 
 ## A worker's first deploy
 
@@ -140,7 +140,7 @@ Dev InferLab's edge (Cloud Armor) admits only allow-listed addresses and request
 - **The server's calls: the edge secret.** The code exchange, refresh, logout and every InferOps API call go straight to `INFERLAB_AUTH_ORIGIN`, carrying the edge secret.
 - **Production has no proxy, structurally.** A stage that deploys only from a clean tree (`prod`) is refused if it names a proxy origin. Its edge secret, if it ever needs one, is its own input, `INFEROPS_EDGE_SECRET_PROD`.
 
-**Rotating the edge secret:** change both values (InferOps' `waf:inferosEdgeSecret` and this stage's `INFEROPS_EDGE_SECRET_<STAGE>`) and redeploy both sides. Requests are refused between the two deploys. Leaving the variable out of a later deploy doesn't delete it, because a deploy without it keeps the previous version's secret. Delete it with `pnpm exec wrangler secret delete INFEROPS_EDGE_SECRET --name inferos-dev-gatekeeper-inferlab`, and the same for `-inferlabops`.
+**Rotating the edge secret:** InferOps accepts two digests at once, so nothing is refused during a rotation. Add the new value's digest next to the old one in InferOps' `auth.inferosEdge.acceptedDigests` and deploy the InferOps API. Then set this stage's `INFEROPS_EDGE_SECRET_<STAGE>` to the new value and redeploy the stage. Last, remove the old digest and deploy the API again. The Cloud Armor rule doesn't change. The edge is open to the stage only while InferOps sets `waf:inferosEdgeHosts` for that environment (InferOps `docs/agent/architecture/inferos-edge.md`). Leaving the variable out of a later deploy doesn't delete it, because a deploy without it keeps the previous version's secret. Delete it with `pnpm exec wrangler secret delete INFEROPS_EDGE_SECRET --name inferos-dev-gatekeeper-inferlab`, and the same for `-inferlabops`.
 
 ## One Google sign-in (FAC-300)
 

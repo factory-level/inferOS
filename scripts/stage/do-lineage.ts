@@ -52,8 +52,12 @@ export const ARCHIVED_MAIN_DELETED_CLASSES = [
   "SubjectPresenceDurableObject", "AuthoredWidgetBuildDurableObject",
 ] as const;
 
-/** The stages allowed to apply {@link ARCHIVED_MAIN_DELETED_CLASSES}'s deletion, by name. */
-export const LINEAGE_DELETION_STAGES: readonly string[] = ["dev"];
+/**
+ * The stages allowed to apply {@link ARCHIVED_MAIN_DELETED_CLASSES}'s deletion, by name. Prod was
+ * added on the owner's approval of 2026-12-16. Its deploy is still refused until someone reads its
+ * published tag (`backendLineage.verified`, stageDeployBlockers).
+ */
+export const LINEAGE_DELETION_STAGES: readonly string[] = ["dev", "prod"];
 
 /**
  * The archived `main`'s workshop-backend history (`git show origin/main:packages/workshop-backend/
