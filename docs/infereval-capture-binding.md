@@ -1,6 +1,8 @@
 # InferEval capture binding for InferOS
 
-Status: binding plan (FAC-451 follow-up, phase 1). This page describes no code change yet.
+Status: binding plan (FAC-451 follow-up, phase 1), with the coordinator's decisions of
+2026-12-17 on the sink, the policy and the Space mapping. This page describes no code change
+yet.
 It maps every place an InferOS agent calls a model, runs a tool or waits on an approval onto
 the portable capture package `@inferlab/infereval-capture`. Its source is
 `lib/ts/infereval-capture` on inferops branch `calv-io-n/infereval-capture-adapter`, and
@@ -158,15 +160,14 @@ A Worker has no filesystem, so the inferops local directory sink cannot be used.
 `readPolicy(scope, 'inferos')` returns `{mode, revision}`. The effective policy is InferOps'
 `evaluation.capture` app setting (locked company value, Space override, company value,
 default). InferOS is one of the sibling apps whose declaration is "stored, not enforced".
-The binding:
+The binding uses the package's `remotePolicy`, so the cache, the deadline and the fail-closed
+behaviour are the package's own and not reimplemented here:
 
-- The reader asks InferOps for the effective `evaluation.capture` of app `inferos` in the
-  deployment's company. It uses `gatekeeper-inferops`'s existing system credentials through
-  its service binding. It caches the answer in the `.adminConfig`-style KV with its revision
-  and a short TTL, so a hot read is one KV get and fits the 100 ms deadline.
-- If the cache is empty, the read times out, InferOps is unreachable or the gatekeeper is not
-  bound, the answer is `off` with a named revision (`policy-unbound` and so on). That is fail
-  closed, and the business operation goes ahead.
+- Its remote read is `gatekeeper-inferops`'s system-credential read of the effective
+  `evaluation.capture` for app `inferos` in the deployment's company, through the gatekeeper's
+  service binding. The cache is KV.
+- An unbound gatekeeper, a timeout or an error gives `off`, and the business operation goes
+  ahead.
 - It is not an `AdminConfig` field. A deployment admin must not be able to switch on capture
   that the company policy has not approved, just as auth config stays out of `AdminConfig`.
 
@@ -181,7 +182,7 @@ Workers have no process start. The first time an isolate gets `env`, it runs
    site is then a no-op (`operationalCaptureAllowed` is false), which is the default.
 2. Calls `configureOperationalCollection(createCaptureCollector(config, host =>
    spoolSink(env, host)))`.
-3. Calls `configureCapturePolicy(inferopsPolicyReader(env))`.
+3. Binds the PolicyPort: `remotePolicy` over the `gatekeeper-inferops` read, cached in KV.
 
 `INFEREVAL_CAPTURE` is deploy-time operator config. Like `INFEROPS_COMPANY`, it is a
 deployment var, never a request field. Gatekeepers install nothing, because they emit
@@ -195,9 +196,9 @@ authorization fields. In InferOS:
 | Contract field | InferOS source | Verification |
 | --- | --- | --- |
 | `company_id` (`tenantId`) | `INFEROPS_COMPANY` when it names a tenant (`deploymentCompany(env).kind === 'tenant'`) | InferOps' token exchange refuses the `inferos` client any other company, and the gatekeeper checks again. With `unset` or `internal` there is no company, so no scope is built: the source is unmapped and `allows` is false. Fail closed. |
-| `space_id` (`spaceId`) | none | An InferOS workspace is not an InferOps Space, and one chat can bind resources in several InferOps workspaces. Leave it out, and list it as missing (`central_space_mapping`). Allowlist entries then name no `space_id`. |
+| `space_id` (`spaceId`) | the InferOps Space (InferOps workspace id) that the run's `gatekeeper-inferops` binding is bound to. When a person binds an `inferops://<tenant>.<workspace>/...` resource, the gatekeeper resolves the slug against that person's own workspaces and puts the verified `workspaceId` in the capability's props (`resources.ts`, `inferops.ts`). | Verified, never inferred: the id comes from the gatekeeper's resolution, not from a URL label or a request. Phase 2 needs the gatekeeper to report the bound `workspaceId` to the Overseer through its binding description. A run whose bindings name exactly one Space gets that Space. A run with no InferOps binding, or with bindings in more than one Space, is unmapped, so nothing is captured (the same rule inferAgent uses). |
 | `principal_id` | the initiator's InferLab subject (`subjectOf`: issuer = InferOps origin, subject = `identity.userId`), read from the subject-keyed account (`account-subject.ts`) | Verified only for subject-keyed accounts. A password or other-provider account has no principal (`principal_unmapped`). For H3 the principal is the assigned service account's credential reference, never a person. |
-| `mapping` | `partial` (what `centralCaptureSource` sets) | It never becomes `verified` without a Space. |
+| `mapping` | `partial` (what `centralCaptureSource` sets) | |
 | `episode_id` | `<workspaceId>:<chatId>` for chats. For H-runs, `hook:<hookId>` or the workflow run id. | Native ids. See gap 2. |
 | `run_id` | the turn's id: the chat message sequence of the turn's start, or `deliveryId` | Native. |
 | `native` | `workspace_id` (Overseer DO id), `chat_id`, `gadget_id`, `hook_id`, `delivery_id`, `action_id`, `model_id` | Never session tokens, emails or credential refs. The collector drops credential-named keys anyway. |
@@ -206,7 +207,8 @@ authorization fields. In InferOS:
 ## Gaps in the package's API
 
 These are what this app needs from `@inferlab/infereval-capture` and cannot do cleanly
-today:
+today. Decision (2026-12-17): gaps 1–6 are fixed in the package before it is published, not
+worked around in InferOS. Gap 7 becomes injectable instances plus documentation.
 
 1. **No in-run model observation.** `port.model()` opens its own epoch with a fresh random
    run id, emits an empty `catalog.offered` and seals itself. An agent turn's model calls
