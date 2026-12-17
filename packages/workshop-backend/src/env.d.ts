@@ -32,6 +32,11 @@ declare global {
        * wall-time and memory checks as passed (operate-mode.md, "Callable widget surfaces").
        */
       CONSOLE_TOOLS?: string;
+      /**
+       * InferEval operational capture (infereval-capture.ts): the collector's JSON configuration,
+       * deployment operator config only. Unset (the default) or invalid leaves capture off.
+       */
+      INFEREVAL_CAPTURE?: string;
       // Local Bun companion. These are injected only by the opted-in local runtime.
       ENABLE_OPENAI_ASSISTANT_PLUGIN?: string;
       OPENAI_ASSISTANT_PLUGIN_URL?: string;

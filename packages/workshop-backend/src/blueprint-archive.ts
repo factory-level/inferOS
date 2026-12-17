@@ -7,6 +7,7 @@
 import * as Y from "yjs";
 import { BlueprintBinding, BlueprintMetadata, BlueprintOutput, BlueprintPublicInfo, DEFAULT_WORKSPACE_KIND, isOutputIcon, WORKSPACE_KINDS, WorkspaceKind } from '@gadgets/workshop-shared/api';
 import { isBundledBlueprint, isPublishedAt, PUBLICATIONS_KEY, readPublicationSnapshot, type PublicationEnv } from './publication.js';
+import { CAPTURE_POLICY_KEY_PREFIX } from './infereval-capture.js';
 
 export const FEATURED_BLUEPRINTS_KEY = '.featured';
 
@@ -37,7 +38,8 @@ export type BlueprintKvRecord = {
 };
 
 export function isReservedBlueprintKey(id: string): boolean {
-  return id === FEATURED_BLUEPRINTS_KEY || id === ADMIN_CONFIG_KEY || id === PUBLICATIONS_KEY;
+  return id === FEATURED_BLUEPRINTS_KEY || id === ADMIN_CONFIG_KEY || id === PUBLICATIONS_KEY ||
+      id.startsWith(CAPTURE_POLICY_KEY_PREFIX);
 }
 
 export function reviveBlueprintMetadata(metadata: BlueprintMetadata): BlueprintMetadata {

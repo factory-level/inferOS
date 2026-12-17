@@ -169,6 +169,8 @@ import { AutoApprovalDrainer, autoApprovalRule, enablerHasBuild, manualOnly, NO_
 import { collectSlashCommands, invokeSlashCommand } from "./slash-commands";
 import { createWorkshopLogger, obsContext } from "./observability";
 import { traceAgentTurn, traceToolApproval } from "./agent-tracing";
+import { type ActionCaptureOrigin, type CapturePolicyAccount, policyScope, resolveRunScope,
+  type ScopedConnection, scopedConnection, type TurnCapture, workshopCapture } from "./infereval-capture";
 import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 import type { ChatGatewayRpcTarget, SubmitExternalMessageResult } from "@gadgets/workshop-shared/external-message-gateway";
 import { createOperateSessionError, OPERATE_SESSION_ERROR_CODES, WIDGET_SEARCH_LIMIT, type BoundViewDescription, type GadgetExportFormat, type GovernedSessionHandle, type WorkspaceReadiness } from "@gadgets/workshop-shared/api";
@@ -801,6 +803,12 @@ type GatekeeperRecord = {
   // Set at creation on a model connection (FAC-123): the User whose configured model it uses, so a
   // duplicated workflow's requirement is filled only by its owner's own model. Absent on older ones.
   modelOf?: string;
+
+  // Set at creation when the gatekeeper verified where the resource lives (GatekeeperCaptureScope):
+  // the company and Space an agent run using this connection is attributed to for InferEval capture,
+  // and the account whose credential reads that Space's capture policy (see infereval-capture.ts).
+  // Attributes evidence only; grants nothing. Absent otherwise.
+  capture?: ScopedConnection;
 
   // OBSOLETE: Before we had support for multiple gadgets per workspace, the binding name and
   // blueprint annotation information lived on the GatekeeperRecord. These properties continue
@@ -1496,6 +1504,11 @@ export type ActionRecord = {
   /** What the provider reported the apply produced (see ActionLogEntry.result); set only on approval. */
   result?: ActionResult;
   /**
+   * The captured agent run that submitted it and the tool call that did (infereval-capture.ts), so
+   * its decision, often in a later request, joins that run. Absent when the run was not captured.
+   */
+  captureOrigin?: ActionCaptureOrigin;
+  /**
    * Set when an assigned workflow run proposed it (FAC-102 follow-up A): the trigger, the run's
    * delivery and the assignment's credential reference. It applies, once a person approves it, as
    * the service account through a short-lived session on that run's own system facet, and only
@@ -1752,6 +1765,9 @@ type ActiveAgentRecord = {
   initiator: AiChatAuthorInfo;
   // Whether this turn was initiated by a gadget callback (vs. a chat message).
   callbackInitiated: boolean;
+  // The turn's InferEval capture run id (see infereval-capture.ts), so a turn resumed after a
+  // restart continues the same run in a new epoch. Absent on records written before it was kept.
+  captureRunId?: string;
 };
 
 // One agent step's model-facing snapshot (see StoredAssistantMessage in agent.ts), keyed by the
@@ -3246,6 +3262,8 @@ class OverseerImpl implements AgentHooks {
       return;
     }
 
+    // The same turn, continued: its capture opens a new epoch of the same run (openTurnCapture).
+    this.#resumedCaptures.add(record.chatId);
     await this.#runAgentTurn(
         record.chatId, aiModel, record.initiator,
         aiModel.config.billing === 'chatgpt-plan' || record.callbackInitiated, liveChat);
@@ -4145,7 +4163,8 @@ class OverseerImpl implements AgentHooks {
         await this.addGatekeeper(resolved.class,
             { type: "gatekeeper", vendorId: resolved.vendorId, resourceUrl: target, typeUrlPattern: resolved.typeUrlPattern },
             ownerId, undefined, resolved.mock,
-            { ...stamp, accountId, incarnation: resolved.account.incarnation });
+            { ...stamp, accountId, incarnation: resolved.account.incarnation },
+            undefined, undefined, scopedConnection(resolved.captureScope, ownerId, accountId));
       },
       // Only a candidate the desk proved its own, and never one a gadget binds or a hook uses.
       drop: id => {
@@ -7079,6 +7098,7 @@ class OverseerImpl implements AgentHooks {
       this.gitCache.clearPushMarks(action.id);
       this.storage.actions.put(action);
     });
+    this.captureActionDecision(action, typeof by === "string" ? "expired" : "declined");
   }
 
   // A workflow run's proposed write waits at most this long for a decision (FAC-118; inferos
@@ -7425,6 +7445,7 @@ class OverseerImpl implements AgentHooks {
     });
     // Also when a rule applies it: a user's "always approve" answers a pending request that way.
     this.traceAgentActionApproval(record, "approved");
+    this.captureActionDecision(record, "approved");
   }
 
   // Records an apply that did not succeed: a refusal known not applied and not retryable ends the
@@ -7456,6 +7477,105 @@ class OverseerImpl implements AgentHooks {
     }
     this.storage.actions.put(current);
     Object.assign(record, current);
+    // Approved, but whether it took effect is unknown: no message, which may quote the provider.
+    if (failure.outcome === "unknown" && !earlierUnknown) {
+      this.captureActionDecision(record, "approved", failure.kind ?? "outcome_unknown");
+    }
+  }
+
+  // The open InferEval capture of each chat's running turn (see openTurnCapture), and the chats
+  // whose next turn continues one a restart interrupted.
+  #turnCaptures = new Map<number, TurnCapture>();
+  #resumedCaptures = new Set<number>();
+
+  // Relays a capture policy read through the account whose connection verified the run's Space.
+  #readCapturePolicy = (account: CapturePolicyAccount, app: string, spaceId: string) =>
+      this.users.get(this.users.idFromString(account.userId))
+          .readCapturePolicy(account.accountId, app, spaceId);
+
+  // AgentHooks: opens the turn's capture when its bindings name exactly one verified Space and the
+  // policy read through that connection admits it (infereval-capture.ts); otherwise nothing.
+  async openTurnCapture(chatId: number, targets: readonly WorkpieceId[])
+      : Promise<TurnCapture | undefined> {
+    let resumed = this.#resumedCaptures.delete(chatId);
+    let capture = workshopCapture(this.env);
+    let record = this.storage.activeAgents.get(chatId);
+    if (!capture || !record) return undefined;
+    let connections = targets.flatMap(id => this.storage.gatekeepers.get(id)?.capture ?? []);
+    let scope = resolveRunScope(connections, record.initiatorUserId);
+    if (!scope) return undefined;
+    let workspaceId = this.ctx.id.toString();
+    let source = await capture.source(policyScope(scope, this.#readCapturePolicy),
+        record.callbackInitiated ? "overseer.agent.callback" : "overseer.agent.turn",
+        {workspace_id: workspaceId, chat_id: String(chatId)});
+    let run = capture.session(source, {
+      runId: record.captureRunId ?? crypto.randomUUID(),
+      episodeId: `${workspaceId}:${chatId}`,
+      ...(resumed ? {resumed: {reason: "restart"}} : {}),
+      ...(record.captureRunId ? {} : {missing: ["native_run_identity"]}),
+    });
+    if (!run.recording) return undefined;
+    let turn: TurnCapture = {run, scope};
+    this.#turnCaptures.set(chatId, turn);
+    return turn;
+  }
+
+  // AgentHooks: ends the turn's capture, and lets its queued evidence drain past the turn.
+  closeTurnCapture(chatId: number, status: string): void {
+    let turn = this.#turnCaptures.get(chatId);
+    if (!turn) return;
+    this.#turnCaptures.delete(chatId);
+    turn.run.terminal(status);
+    turn.run.seal();
+    let capture = workshopCapture(this.env);
+    if (capture) this.ctx.waitUntil(capture.flush());
+  }
+
+  // Records the approval request of an action an agent's captured turn submitted, and keeps the run
+  // and call on the record so the decision joins them later (captureActionDecision).
+  #captureActionRequest(record: ActionRecord): void {
+    if (record.type !== "action" || record.caller.from !== "agent") return;
+    let turn = this.#turnCaptures.get(record.caller.chatId);
+    if (!turn) return;
+    let callId = turn.currentCallId;
+    record.captureOrigin = {
+      runId: turn.run.runId, episodeId: turn.run.episodeId, scope: turn.scope,
+      ...(callId ? {callId} : {}),
+    };
+    turn.run.approval.requested(callId ?? `action:${record.id}`, record.description.title,
+        {resource: record.resourceTitle}, {link: {action_id: String(record.id)}});
+  }
+
+  // Records the decision on an action a captured turn submitted, as a new epoch of that run: the
+  // decision usually comes in a later request, after the turn has ended. An approved action is
+  // committed, or, given `unknownReason`, ended with its effect unknown.
+  captureActionDecision(record: ActionRecord & {type: "action"},
+      decision: "approved" | "declined" | "expired", unknownReason?: string): void {
+    let origin = record.captureOrigin;
+    let capture = workshopCapture(this.env);
+    if (!origin || !capture) return;
+    this.ctx.waitUntil((async () => {
+      let workspaceId = this.ctx.id.toString();
+      let source = await capture.source(policyScope(origin.scope, this.#readCapturePolicy),
+          "overseer.action.decision", {workspace_id: workspaceId, action_id: String(record.id)});
+      let run = capture.session(source, {
+        runId: origin.runId, episodeId: origin.episodeId, resumed: {reason: "action_decided"},
+      });
+      let link = {
+        action_id: String(record.id), origin_run_id: origin.runId,
+        ...(origin.callId ? {origin_call_id: origin.callId} : {}),
+      };
+      run.approval.answered(origin.callId ?? `action:${record.id}`, decision, {link});
+      let callId = origin.callId ? {callId: origin.callId} : {};
+      if (decision === "approved" && unknownReason) run.action.unknown(link, unknownReason, callId);
+      else if (decision === "approved") run.action.committed(link, {name: record.resourceTitle}, callId);
+      run.terminal(decision !== "approved" ? `action_${decision}`
+          : unknownReason ? "action_unknown" : "action_applied");
+      run.seal();
+      await capture.flush();
+    })().catch(error => logger.warn("failed to capture an action decision", {
+      event: "infereval.capture.decision.failed", error,
+    })));
   }
 
   // Traces an approval step for an action an agent turn submitted.
@@ -7516,7 +7636,8 @@ class OverseerImpl implements AgentHooks {
   async addGatekeeper(
       cls: GatekeeperClass, creationSpec: GatekeeperCreationSpec, actorUserId: string,
       joinAs?: SessionKind, mock = false, hostBoardMint?: HostBoardMint,
-      agentSpawnerCreatorUserId?: string, connectedBy?: GatekeeperConnectedBy)
+      agentSpawnerCreatorUserId?: string, connectedBy?: GatekeeperConnectedBy,
+      capture?: ScopedConnection)
       : Promise<GatekeeperClient<any>> {
     let id = this.allocateWorkpieceId();
     let gatekeeperRecord: GatekeeperRecord = {
@@ -7527,6 +7648,7 @@ class OverseerImpl implements AgentHooks {
       ...(mock ? {mock: true} : {}),
       ...(hostBoardMint ? {hostBoardMint} : {}),
       ...(connectedBy ? {connectedBy} : {}),
+      ...(capture ? {capture} : {}),
     };
 
     // The record is published only once, below, after describe() resolves -- the facet takes the
@@ -8957,6 +9079,9 @@ class OverseerImpl implements AgentHooks {
       ...(workflowRun ? { workflowRun } : {}),
     };
 
+    // Before the record is persisted, so it keeps the captured run and call its decision joins.
+    this.#captureActionRequest(record);
+
     // The marking walk stamps the verified push closure "pending push" -- the read grant that
     // lets the gatekeeper simulate the queued push -- in the same transaction that persists the
     // action record, so the marks and the action can never disagree.
@@ -10272,6 +10397,7 @@ class OverseerImpl implements AgentHooks {
       modelId: aiModel.profile.fallbackForModelId ?? aiModel.profile.id,
       initiator,
       callbackInitiated,
+      captureRunId: crypto.randomUUID(),
     });
 
     let liveChat = this.#getLiveChat(chatId);
@@ -18355,7 +18481,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
   }
 
   // Create the workspace connection for a resolved account and resource (newGatekeeper's second half).
-  async #addConnection({class: cls, vendorId, typeUrlPattern, mock, accountId}: ResolvedConnection,
+  async #addConnection({class: cls, vendorId, typeUrlPattern, mock, accountId, captureScope}: ResolvedConnection,
       resourceUrl: string): Promise<GatekeeperClient<any>> {
     let creationSpec: GatekeeperCreationSpec = {
       type: "gatekeeper",
@@ -18366,7 +18492,8 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
     // Whose account it uses (FAC-119), so that person alone can reconnect it (reconnectGatekeeper).
     let result = await this.impl.addGatekeeper(
         cls, creationSpec, this.clientUserId, this.#mintedCapabilityKind(), mock, undefined, undefined,
-        {userId: this.clientUserId, accountId});
+        {userId: this.clientUserId, accountId},
+        scopedConnection(captureScope, this.clientUserId, accountId));
     await this.recordConnectionCreated(result, "gatekeeper", vendorId);
     return result;
   }

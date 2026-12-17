@@ -1,8 +1,10 @@
 # InferEval capture binding for InferOS
 
 Status: binding plan (FAC-451 follow-up, phase 1), with the coordinator's decisions of
-2026-12-17 on the sink, the policy and the Space mapping. This page describes no code change
-yet.
+2026-12-17 on the sink, the policy and the Space mapping. Phase 2 is under way: see
+[Phase 2 status](#phase-2-status) for what is implemented, against package snapshot
+`c799ace3e`; [InferOS platform baseline](architecture/platform-pillars.md#infereval-capture)
+describes the implementation.
 It maps every place an InferOS agent calls a model, runs a tool or waits on an approval onto
 the portable capture package `@inferlab/infereval-capture`. Its source is
 `lib/ts/infereval-capture` on inferops branch `calv-io-n/infereval-capture-adapter`, and
@@ -195,12 +197,12 @@ authorization fields. In InferOS:
 
 | Contract field | InferOS source | Verification |
 | --- | --- | --- |
-| `company_id` (`tenantId`) | `INFEROPS_COMPANY` when it names a tenant (`deploymentCompany(env).kind === 'tenant'`) | InferOps' token exchange refuses the `inferos` client any other company, and the gatekeeper checks again. With `unset` or `internal` there is no company, so no scope is built: the source is unmapped and `allows` is false. Fail closed. |
+| `company_id` (`tenantId`) | the company of the binding person's InferLab session (`identity().tenantId`, lowercased), reported by `gatekeeper-inferops` as `captureScope.companyId` | InferOps issued the session, and the gatekeeper admits it only when `INFEROPS_COMPANY` does (`companyAdmits`); a malformed setting reports no scope. As implemented this replaces the earlier plan to take the company from `INFEROPS_COMPANY` alone, which left `unset`/`internal` deployments with no company; the collector's configured scopes still decide which companies are recorded. |
 | `space_id` (`spaceId`) | the InferOps Space (InferOps workspace id) that the run's `gatekeeper-inferops` binding is bound to. When a person binds an `inferops://<tenant>.<workspace>/...` resource, the gatekeeper resolves the slug against that person's own workspaces and puts the verified `workspaceId` in the capability's props (`resources.ts`, `inferops.ts`). | Verified, never inferred: the id comes from the gatekeeper's resolution, not from a URL label or a request. Phase 2 needs the gatekeeper to report the bound `workspaceId` to the Overseer through its binding description. A run whose bindings name exactly one Space gets that Space. A run with no InferOps binding, or with bindings in more than one Space, is unmapped, so nothing is captured (the same rule inferAgent uses). |
-| `principal_id` | the initiator's InferLab subject (`subjectOf`: issuer = InferOps origin, subject = `identity.userId`), read from the subject-keyed account (`account-subject.ts`) | Verified only for subject-keyed accounts. A password or other-provider account has no principal (`principal_unmapped`). For H3 the principal is the assigned service account's credential reference, never a person. |
+| `principal_id` | the InferLab user id (`identity().userId`) of the connection the turn's initiator made, reported as `captureScope.principalId` | Taken only from a connection the initiator made themselves (`resolveRunScope`); a run that uses only other people's connections has no principal. For H3 the principal would be the assigned service account's credential reference, never a person. |
 | `mapping` | `partial` (what `centralCaptureSource` sets) | |
 | `episode_id` | `<workspaceId>:<chatId>` for chats. For H-runs, `hook:<hookId>` or the workflow run id. | Native ids. See gap 2. |
-| `run_id` | the turn's id: the chat message sequence of the turn's start, or `deliveryId` | Native. |
+| `run_id` | the turn's `captureRunId`, minted when the turn starts and kept on its active-agent record, so a restart resumes the same run | Native. |
 | `native` | `workspace_id` (Overseer DO id), `chat_id`, `gadget_id`, `hook_id`, `delivery_id`, `action_id`, `model_id` | Never session tokens, emails or credential refs. The collector drops credential-named keys anyway. |
 | `source.app` / `runtime` | `inferos` / `workshop` | |
 
@@ -280,3 +282,32 @@ worked around in InferOS. Gap 7 becomes injectable instances plus documentation.
    `#runAgentTurn` entry) with a fake model handle and the in-memory sink. Assert that each
    event parses with `OperationalEventSchema` (operational-event.v1) and that the kind and
    correlation sequence matches the fixture's canonical sequence.
+
+## Phase 2 status
+
+Implemented against snapshot `c799ace3e`, installed from a `file:` link that is not for merge:
+
+- **Ports, bound once.** `workshopCapture(env)` (`src/infereval-capture.ts`) installs the
+  capture per isolate when `INFEREVAL_CAPTURE` holds a valid collector configuration and a sink
+  exists. The policy is `remotePolicy` over `readCapturePolicy` with a KV cache. The production
+  sink (the spool Durable Object) is still the separate PR, so production records nothing yet.
+- **Gatekeeper API (own commit).** `captureScope` on `getGatekeeperClassFor` and
+  `readCapturePolicy` on `GatekeeperUser`, both optional; `gatekeeper-inferops` implements
+  them. The InferOps endpoint `GET /evaluation/capture-policy` is an InferOps follow-up.
+- **Routed:** R1/R2 (agent turn, callback turn, restart resume), M1/M2 (agent steps and
+  compaction), T1–T3 (tool called, result, error, rejection), and A2–A4 for actions an agent's
+  captured turn queues: the approval request on the call that queued it, then its decision
+  (approved, declined or expired) as a new epoch with `action.committed` or `action.unknown`.
+- **Not routed yet:** M3–M5 (one-shot helpers such as naming and titles, which run outside a
+  turn), M6 (a gadget's model binding, whose props carry no scope, so it would be unmapped
+  anyway), H1–H6 (hook, scheduled, workflow and system runs), A1 (observations), A5 (revert,
+  `action.undone`), A6/A7 (Operate console commands), and actions queued by users or gadgets.
+  Each needs an owning run and a verified scope first. An auto-approved action records its
+  request and then the rule's decision; unlike the mapping above, the decision does not yet say
+  it was decided by rule (`decided_by`), which the package's `approval.answered` has no field for.
+- **Conformance.** `__tests__/infereval-conformance.test.ts` runs `CANONICAL_WORKLOAD` through
+  `runAgent` with the real Overseer, pi's faux model and the kit's fake tool, offered through the
+  test-only `extraTools` option, and passes `assertConformance(events, {profile: 'agent'})`
+  unchanged. It also covers the real `executeCode` path with a fake binding, an action's
+  approval and decision epochs, an unknown apply outcome, and that two Spaces or none capture
+  nothing.

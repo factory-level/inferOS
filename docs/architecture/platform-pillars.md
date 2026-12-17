@@ -6,7 +6,7 @@ covers:
   - packages/workshop-frontend
   - packages/workshop-shared
   - packages/router
-updated: 2026-10-09
+updated: 2026-12-17
 ---
 
 # InferOS platform baseline
@@ -54,6 +54,16 @@ Nothing in the repository reads `window.opener`. Connect and sign-in popups are 
 
 Verification: `router.test.ts` covers the router rewrite; `vite.config.test.ts` covers the dev and preview config and the `_headers` rule; and `router-parity.test.ts` runs the production router over real HTTP with a fixture `_headers` that must equal the shipped one. That run checks the shell, deep links, the fallback for a missing asset, the router's 404s, the gatekeeper's invalid-link page and handoff page, and `/api`. `pnpm run-local` serves `dist/` through the same Wrangler asset worker. `scripts/preview/smoke.ts` checks the header on a deployed instance (`opener-policy`). The popup behaviour was checked in Chromium 153 only (Playwright, outside the repository, which has no browser tests). Firefox and WebKit are unverified: the connect flow relies on the popup's sessionStorage surviving the browsing-context-group switch, which has not been checked there, and who runs that check is not yet decided.
 
+### InferEval capture
+
+Agent turns can record InferEval operational evidence (`operational-event.v1`) through the shared `@inferlab/infereval-capture` package (FAC-451), so the same workload is measured the same way as in InferOps. `packages/workshop-backend/src/infereval-capture.ts` binds the package's ports once per isolate (`workshopCapture(env)`); the agent loop and the Overseer call its `CaptureRun`. The plan, inventory and gaps are in [the capture binding plan](../infereval-capture-binding.md).
+
+- **What is recorded.** Each agent turn is one run (`runId` = the turn's `captureRunId`, `episodeId` = `<workspace>:<chat>`): the offered tool catalog, every model step and compaction (`capturedHandle` wraps the turn's `ModelHandle.stream`), every tool call and its result, error or rejection (pi's `tool_execution_*` events, beside the existing trace spans), and the approval request of each action the turn queues, keyed by the action id and the call that queued it. The decision on that action comes later, usually in another request, so it is recorded as a new epoch of the same run (`overseer.action.decision`): the approval decision, then `action.committed`, or `action.unknown` when the apply could not say whether it took effect. No provider message or prompt text beyond the package's own payload rules is added.
+- **Who it is attributed to.** A run is captured only when the chat's bindings resolve to exactly one company and Space through connections whose gatekeeper verified them (`captureScope` on `getGatekeeperClassFor`, stored on the connection record) — today only the InferOps gatekeeper reports one. No verified connection, or two Spaces, leaves the run unmapped and nothing is recorded. The person is named only through the initiator's own connection.
+- **Policy.** Whether and how much to record is the provider's answer: `remotePolicy` over the verifying connection's `readCapturePolicy` relay, cached in the `BLUEPRINTS` KV under the reserved `.infereval-policy/` prefix. Any failure, timeout or malformed answer is "off".
+- **Default off.** Nothing is installed unless `INFEREVAL_CAPTURE` holds a valid collector configuration whose scopes admit the run, and a sink exists; the production sink (a spool Durable Object) is a separate change, so deployments record nothing yet. Every capture call is fail-open for the agent: a capture failure never changes a turn.
+- **Tests.** `__tests__/infereval-conformance.test.ts` runs the package's canonical workload through `runAgent` with the real Overseer and pi's faux model, and checks it with the package's `assertConformance`; the canonical tool is offered through `runAgent`'s test-only `extraTools`, which no production caller passes (`infereval-capture.test.ts` checks the callers). The same file covers the real `executeCode` path, approval and decision epochs, and unmapped scopes.
+
 ### Changes to upstream frontend files
 
 This fork changes some Cloudflare OS files in place, which an upstream merge has to carry over:
@@ -65,11 +75,11 @@ See *Reconnect* under [InferOps canvas](inferops-canvas.md#host-rendered-board) 
 
 ## Configuration
 
-Worker cloudflare.config.ts files generate committed wrangler.jsonc files. Router/backend service bindings and deployment input metadata determine installability. The development runner uses Wrangler/workerd; see [local development](local-development.md).
+`INFEREVAL_CAPTURE` (backend, unset by default) is the InferEval collector's JSON configuration; unset or invalid leaves capture off (see [InferEval capture](#infereval-capture)). Worker cloudflare.config.ts files generate committed wrangler.jsonc files. Router/backend service bindings and deployment input metadata determine installability. The development runner uses Wrangler/workerd; see [local development](local-development.md).
 
 ## Divergences from Design
 
-Partly implemented, all without live acceptance: the InferOps gatekeeper (per-person accounts, governed reads and writes), the canvas and Kanban, attributed board activity, the operate session, local lifecycle commands, and ChatGPT plan usage through a local companion only. Not implemented: a Cloudflare-hosted ChatGPT connection, reusable authoring qualification, the complete consuming-repository skill suite, wrapper topology and cloud parity, and the InferMind Wiki host. The research wiki is a documented decision aid, not implemented vertical functionality.
+Partly implemented, all without live acceptance: the InferOps gatekeeper (per-person accounts, governed reads and writes), the canvas and Kanban, attributed board activity, the operate session, local lifecycle commands, and ChatGPT plan usage through a local companion only. Not implemented: a Cloudflare-hosted ChatGPT connection, reusable authoring qualification, the complete consuming-repository skill suite, wrapper topology and cloud parity, and the InferMind Wiki host. The research wiki is a documented decision aid, not implemented vertical functionality. InferEval capture covers agent turns and their actions only: one-shot model helpers, gadget model bindings, hook and scheduled runs, and observations are not routed yet, and there is no production sink ([capture binding plan](../infereval-capture-binding.md)).
 
 ## Open Questions
 
