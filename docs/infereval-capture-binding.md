@@ -2,8 +2,8 @@
 
 Status: binding plan (FAC-451 follow-up, phase 1), with the coordinator's decisions of
 2026-12-17 on the sink, the policy and the Space mapping. Phase 2 is under way: see
-[Phase 2 status](#phase-2-status) for what is implemented, against package snapshot
-`acff0a456`; [InferOS platform baseline](architecture/platform-pillars.md#infereval-capture)
+[Phase 2 status](#phase-2-status) for what is implemented, against the published package
+`@factory-level/infereval-capture@0.1.0`; [InferOS platform baseline](architecture/platform-pillars.md#infereval-capture)
 describes the implementation.
 It maps every place an InferOS agent calls a model, runs a tool or waits on an approval onto
 the portable capture package `@inferlab/infereval-capture`. Its source is
@@ -285,7 +285,10 @@ worked around in InferOS. Gap 7 becomes injectable instances plus documentation.
 
 ## Phase 2 status
 
-Implemented against snapshot `acff0a456`, installed from a `file:` link that is not for merge:
+Implemented against `@factory-level/infereval-capture@0.1.0` (built from inferops `develop` at
+`90c7a135f`, the same code as snapshot `acff0a456`), installed from GitHub Packages under the
+alias `@inferlab/infereval-capture`. The package is private, so building from source needs a
+`read:packages` token: see [Install the private @factory-level package](wiki/package-access.md).
 
 - **Model measurements.** Every model step records the model requested and the one that
   answered, pi's usage as pi reports it (its 1-hour cache-write split included), the finish

@@ -21,8 +21,10 @@ concurrency:
   group: factory-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# `packages: read` lets the install read the private @factory-level scope with GITHUB_TOKEN.
 permissions:
   contents: read
+  packages: read
 
 jobs:
   factory:
@@ -31,6 +33,7 @@ jobs:
     timeout-minutes: 75
     env:
       RUN_ID: gha-${{ github.run_id }}-${{ github.run_attempt }}
+      NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       # Full history: security's gitleaks range is origin/main..HEAD.
       - name: Check out repository

@@ -16,6 +16,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getDevServerConfig } from "./dev-server-config.ts";
+import { assertPackageAccess } from "./package-access.ts";
 import { pnpmCommand } from "./pnpm-command.ts";
 import { relayTermination } from "./relay-termination.ts";
 import { vpRunEnv } from "./vp/concurrency.ts";
@@ -47,6 +48,12 @@ function runPnpm(args: string[]): void {
   execFileSync(command, argv, { stdio: "inherit", cwd: ROOT, env });
 }
 
+try {
+  assertPackageAccess(ROOT, env);
+} catch (err) {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+}
 runPnpm(["install", "--frozen-lockfile"]);
 runPnpm(["exec", "vp", "run", "--cache", "@gadgets/typed-storage#build"]);
 runPnpm(["exec", "vp", "run", "--cache", "@gadgets/workshop-frontend#build:assets"]);

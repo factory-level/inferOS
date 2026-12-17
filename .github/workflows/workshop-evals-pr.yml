@@ -56,6 +56,9 @@ concurrency:
 
 env:
   NODE_VERSION: "24.19.0"
+  # Read by the user npmrc line the "Authenticate to GitHub Packages" steps write; each job that
+  # installs also grants `packages: read`.
+  NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   EVAL_TRIALS: "10"
 
 jobs:
@@ -148,6 +151,7 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.legs) }}
@@ -160,6 +164,16 @@ jobs:
 
       - name: Enable Corepack
         run: corepack enable
+
+      # The install reads the private @factory-level scope from GitHub Packages. The npmrc line names
+      # NODE_AUTH_TOKEN rather than holding it, so no token is written to disk.
+      - name: Authenticate to GitHub Packages
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error title=GitHub Packages auth::NODE_AUTH_TOKEN is not set. Installing needs a token that can read the private @factory-level/infereval-capture package: set NODE_AUTH_TOKEN to secrets.GITHUB_TOKEN and grant the job 'packages: read' (docs/wiki/package-access.md)."
+            exit 1
+          fi
+          printf '%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> "$HOME/.npmrc"
 
       - name: Set up Vite+, Node.js and dependencies
         uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
@@ -279,6 +293,7 @@ jobs:
       actions: read
       pull-requests: write
       contents: read
+      packages: read
     steps:
       # The merge commit, as in plan: its compare-results.ts reads the keys its eval-keys.ts wrote.
       - name: Check out the running workflow's commit
@@ -288,6 +303,16 @@ jobs:
 
       - name: Enable Corepack
         run: corepack enable
+
+      # The install reads the private @factory-level scope from GitHub Packages. The npmrc line names
+      # NODE_AUTH_TOKEN rather than holding it, so no token is written to disk.
+      - name: Authenticate to GitHub Packages
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error title=GitHub Packages auth::NODE_AUTH_TOKEN is not set. Installing needs a token that can read the private @factory-level/infereval-capture package: set NODE_AUTH_TOKEN to secrets.GITHUB_TOKEN and grant the job 'packages: read' (docs/wiki/package-access.md)."
+            exit 1
+          fi
+          printf '%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> "$HOME/.npmrc"
 
       - name: Set up Vite+, Node.js and dependencies
         uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
@@ -416,6 +441,16 @@ jobs:
 
       - name: Enable Corepack
         run: corepack enable
+
+      # The install reads the private @factory-level scope from GitHub Packages. The npmrc line names
+      # NODE_AUTH_TOKEN rather than holding it, so no token is written to disk.
+      - name: Authenticate to GitHub Packages
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error title=GitHub Packages auth::NODE_AUTH_TOKEN is not set. Installing needs a token that can read the private @factory-level/infereval-capture package: set NODE_AUTH_TOKEN to secrets.GITHUB_TOKEN and grant the job 'packages: read' (docs/wiki/package-access.md)."
+            exit 1
+          fi
+          printf '%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> "$HOME/.npmrc"
 
       - name: Set up Vite+, Node.js and dependencies
         uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
