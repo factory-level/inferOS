@@ -291,10 +291,6 @@ export function piPrice(handle: ModelHandle, model: Model<any>, message: Assista
   return {amount_usd: message.usage.cost.total, source: "sdk_estimate", billing: "billed", pricing_signature};
 }
 
-// pi's usage, with its 1-hour cache-write split under the flat name the package reads.
-function piUsage(usage: Usage): Record<string, unknown> {
-  return {...usage, ...(usage.cacheWrite1h !== undefined ? {cache_write_1h_tokens: usage.cacheWrite1h} : {})};
-}
 
 /**
  * Wraps a handle's `stream` so each request it makes is recorded on `run` as one model call. The
@@ -321,7 +317,7 @@ export function capturedHandle(handle: ModelHandle, run: CaptureRun,
       } else {
         observation.completed({
           output: assistantOutput(message),
-          usage: piUsage(message.usage),
+          usage: message.usage,
           finish_reason: message.stopReason,
           answered: {provider: message.provider, model: message.model},
           price: piPrice(handle, model, message),

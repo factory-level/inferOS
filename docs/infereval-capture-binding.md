@@ -3,7 +3,7 @@
 Status: binding plan (FAC-451 follow-up, phase 1), with the coordinator's decisions of
 2026-12-17 on the sink, the policy and the Space mapping. Phase 2 is under way: see
 [Phase 2 status](#phase-2-status) for what is implemented, against package snapshot
-`c799ace3e`; [InferOS platform baseline](architecture/platform-pillars.md#infereval-capture)
+`acff0a456`; [InferOS platform baseline](architecture/platform-pillars.md#infereval-capture)
 describes the implementation.
 It maps every place an InferOS agent calls a model, runs a tool or waits on an approval onto
 the portable capture package `@inferlab/infereval-capture`. Its source is
@@ -285,11 +285,11 @@ worked around in InferOS. Gap 7 becomes injectable instances plus documentation.
 
 ## Phase 2 status
 
-Implemented against snapshot `8afa2c6a7`, installed from a `file:` link that is not for merge:
+Implemented against snapshot `acff0a456`, installed from a `file:` link that is not for merge:
 
 - **Model measurements.** Every model step records the model requested and the one that
-  answered, pi's usage (with its 1-hour cache-write split under the flat name the package
-  reads), the finish reason, and a price receipt from pi's own pricing (`piPrice`): pi's cost,
+  answered, pi's usage as pi reports it (its 1-hour cache-write split included), the finish
+  reason, and a price receipt from pi's own pricing (`piPrice`): pi's cost,
   `sdk_estimate`, `billed`, signed `pi-ai/<provider>/<model>`. A ChatGPT plan call is never
   spend: its amount is null and pi's API-rate estimate goes in `estimate_usd`. Only a model pi
   has no rates for (Ollama, an uncatalogued id, or a plan model the catalog does not know)
