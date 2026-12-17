@@ -285,7 +285,15 @@ worked around in InferOS. Gap 7 becomes injectable instances plus documentation.
 
 ## Phase 2 status
 
-Implemented against snapshot `c799ace3e`, installed from a `file:` link that is not for merge:
+Implemented against snapshot `8afa2c6a7`, installed from a `file:` link that is not for merge:
+
+- **Model measurements.** Every model step records the model requested and the one that
+  answered, pi's usage (with its 1-hour cache-write split under the flat name the package
+  reads), the finish reason, and a price receipt from pi's own pricing (`piPrice`): pi's cost,
+  `sdk_estimate`, `billed`, signed `pi-ai/<provider>/<model>`. A ChatGPT plan call is never
+  spend: its amount is null and pi's API-rate estimate goes in `estimate_usd`. Only a model pi
+  has no rates for (Ollama, an uncatalogued id, or a plan model the catalog does not know)
+  records `unavailable`.
 
 - **Ports, bound once.** `workshopCapture(env)` (`src/infereval-capture.ts`) installs the
   capture per isolate when `INFEREVAL_CAPTURE` holds a valid collector configuration and a sink

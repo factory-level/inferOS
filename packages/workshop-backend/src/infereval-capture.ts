@@ -9,7 +9,8 @@
 // account (`GatekeeperUser.readCapturePolicy`), answers something other than `off`. Each of those
 // failing leaves capture off and the business operation untouched: evidence never changes a result.
 
-import type { AssistantMessage, Context, Message } from "@earendil-works/pi-ai";
+import { type AssistantMessage, calculateCost, type Context, type Message, type Model, type ModelCostRates,
+  type Usage } from "@earendil-works/pi-ai";
 import {
   type Capture,
   type CaptureCollectorConfig,
@@ -20,6 +21,7 @@ import {
   createCaptureCollector,
   remotePolicy,
 } from "@inferlab/infereval-capture";
+import type { PriceReceipt } from "@inferlab/infereval-capture/shared";
 import type { GatekeeperCaptureScope } from "@gadgets/workshop-shared/gatekeeper";
 import { z } from "zod";
 import type { ModelHandle } from "./ai-models";
@@ -267,6 +269,33 @@ function modelFailure(message: AssistantMessage): Error {
   return error;
 }
 
+const unpriced = (rates: ModelCostRates) =>
+  !rates.input && !rates.output && !rates.cacheRead && !rates.cacheWrite;
+
+/**
+ * The price receipt of one answered request, from pi's own pricing (its catalog rates, which pi
+ * applies to the provider's reported usage): an SDK estimate, billed. A ChatGPT plan call is never
+ * spend: its amount is null, with pi's API-rate estimate beside it when the catalog knows the
+ * model. A model pi has no rates for (Ollama, an uncatalogued id) has no price.
+ */
+export function piPrice(handle: ModelHandle, model: Model<any>, message: AssistantMessage): PriceReceipt {
+  let pricing_signature = `pi-ai/${message.provider}/${message.model}`;
+  if (handle.planBilling) {
+    let rates = handle.planBilling.rates;
+    if (!rates || unpriced(rates)) return {amount_usd: null, source: "unavailable", billing: "plan_estimate"};
+    let usage: Usage = {...message.usage, cost: {...message.usage.cost}};
+    let estimate = calculateCost({...model, cost: rates}, usage).total;
+    return {amount_usd: null, source: "sdk_estimate", billing: "plan_estimate", estimate_usd: estimate, pricing_signature};
+  }
+  if (unpriced(model.cost)) return {amount_usd: null, source: "unavailable"};
+  return {amount_usd: message.usage.cost.total, source: "sdk_estimate", billing: "billed", pricing_signature};
+}
+
+// pi's usage, with its 1-hour cache-write split under the flat name the package reads.
+function piUsage(usage: Usage): Record<string, unknown> {
+  return {...usage, ...(usage.cacheWrite1h !== undefined ? {cache_write_1h_tokens: usage.cacheWrite1h} : {})};
+}
+
 /**
  * Wraps a handle's `stream` so each request it makes is recorded on `run` as one model call. The
  * wrapper inherits the handle (so `lastResponse` and `planError`, which the handle sets on itself,
@@ -284,7 +313,7 @@ export function capturedHandle(handle: ModelHandle, run: CaptureRun,
       ...(context.systemPrompt !== undefined ? {system_prompt_chars: context.systemPrompt.length} : {}),
       message_count: context.messages.length,
       input: newInput(context.messages),
-    });
+    }, {requested: {provider: model.provider, model: model.id}});
     let stream = handle.stream(model, context, options);
     void stream.result().then(message => {
       if (message.stopReason === "error" || message.stopReason === "aborted") {
@@ -292,8 +321,10 @@ export function capturedHandle(handle: ModelHandle, run: CaptureRun,
       } else {
         observation.completed({
           output: assistantOutput(message),
-          usage: message.usage,
+          usage: piUsage(message.usage),
           finish_reason: message.stopReason,
+          answered: {provider: message.provider, model: message.model},
+          price: piPrice(handle, model, message),
         });
       }
     }, error => observation.failed(error));

@@ -87,6 +87,13 @@ export type ModelStreamOptions = SimpleStreamOptions & {
 export type ModelHandle = {
   /** Safe structured ChatGPT failure, retained even when pi normalizes failures to text. */
   planError?: OpenAiPluginError;
+
+  /**
+   * Present only on the ChatGPT plan route, where the plan, not tokens, is billed (so `model`
+   * carries zero cost): pi's catalog API rates for the model, when it has them, from which
+   * InferEval evidence estimates what a call would have cost. Never spend.
+   */
+  planBilling?: { rates?: ModelCost };
   /** pi model descriptor (plain data; pi dispatches purely on `model.api`). */
   model: Model<Api>;
 
@@ -414,7 +421,7 @@ export function getModel(env: Cloudflare.Env, config: AiModelConfig,
   if (config.billing === 'chatgpt-plan') {
     if (!isOpenAiPluginEnabled(env)) throw new Error('ChatGPT plan usage is disabled on this deployment.');
     const catalog = catalogModel('openai', config.model);
-    return makeHandle({
+    const handle = makeHandle({
       model: { id: config.model, name: catalog?.name ?? config.model,
         api: 'openai-responses', provider: 'openai', baseUrl: 'https://api.openai.com/v1',
         reasoning: catalog?.reasoning ?? true, input: catalog?.input ?? ['text', 'image'],
@@ -428,6 +435,8 @@ export function getModel(env: Cloudflare.Env, config: AiModelConfig,
       plan: { env, owner: initiator.id, accountId: config.registrationId,
         background: options.background ?? (initiator.type !== 'user' || options.metadata?.source !== 'chat') },
     });
+    handle.planBilling = catalog ? { rates: catalog.cost } : {};
+    return handle;
   }
   if (config.billing === 'api-key') return getModelDirect(config, options.sessionAffinity);
   // BYOK: a connected user's own Cloudflare account pays for everything (all providers, including

@@ -4,8 +4,11 @@
 
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { type AssistantMessage, calculateCost, type Model } from "@earendil-works/pi-ai";
+import { PriceReceiptSchema } from "@inferlab/infereval-capture/shared";
+import type { ModelHandle } from "../src/ai-models";
 import {
-  parseCaptureConfig, policyScope, resolveRunScope, workshopPolicy, type ScopedConnection,
+  parseCaptureConfig, piPrice, policyScope, resolveRunScope, workshopPolicy, type ScopedConnection,
 } from "../src/infereval-capture";
 
 const ALICE = "alice-user";
@@ -124,5 +127,40 @@ describe("the capture policy cache's keys", () => {
     let { isReservedBlueprintKey } = await import("../src/blueprint-archive");
     expect(isReservedBlueprintKey(".infereval-policy/c/s/inferos")).toBe(true);
     expect(isReservedBlueprintKey("infereval-policy")).toBe(false);
+  });
+});
+
+describe("piPrice", () => {
+  const RATES = { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 };
+  const ZERO = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const model = (cost = RATES) => ({ id: "claude-x", provider: "anthropic", cost }) as unknown as Model<any>;
+  function message(cost = RATES): AssistantMessage {
+    let usage = { input: 1000, output: 200, cacheRead: 500, cacheWrite: 100, totalTokens: 1800,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+    calculateCost(model(cost), usage);
+    return { role: "assistant", content: [], api: "anthropic-messages", provider: "anthropic", model: "claude-x",
+      usage, stopReason: "stop", timestamp: 0 } as AssistantMessage;
+  }
+  const handle = (planBilling?: ModelHandle["planBilling"]) => ({ planBilling }) as ModelHandle;
+  const valid = (receipt: unknown) => PriceReceiptSchema.parse(receipt);
+
+  it("is pi's own cost, billed, for a priced model", () => {
+    let receipt = valid(piPrice(handle(), model(), message()));
+    expect(receipt).toEqual({ amount_usd: message().usage.cost.total, source: "sdk_estimate", billing: "billed",
+      pricing_signature: "pi-ai/anthropic/claude-x" });
+    expect(receipt.amount_usd).toBeGreaterThan(0);
+  });
+
+  it("is never spend on the ChatGPT plan: a null amount, with pi's estimate beside it", () => {
+    // The plan route's model carries zero cost; the estimate comes from the catalog rates.
+    let receipt = valid(piPrice(handle({ rates: RATES }), model(ZERO), message(ZERO)));
+    expect(receipt).toMatchObject({ amount_usd: null, source: "sdk_estimate", billing: "plan_estimate" });
+    expect(receipt.estimate_usd).toBeCloseTo(message().usage.cost.total, 12);
+    expect(valid(piPrice(handle({}), model(ZERO), message(ZERO))))
+        .toEqual({ amount_usd: null, source: "unavailable", billing: "plan_estimate" });
+  });
+
+  it("is unavailable only for a model pi has no rates for", () => {
+    expect(valid(piPrice(handle(), model(ZERO), message(ZERO)))).toEqual({ amount_usd: null, source: "unavailable" });
   });
 });

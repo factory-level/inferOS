@@ -118,7 +118,8 @@ async function runCanonicalTurn(impl: any, extraTools: AgentTool[]) {
 }
 
 async function runTurn(impl: any, tool: string, input: Record<string, unknown>, extraTools: AgentTool[]) {
-  let faux = createFauxCore({ models: [{ id: "faux-model" }] });
+  // Rates, so the turn's receipts are pi's billed estimate (faux itself reports zero cost).
+  let faux = createFauxCore({ models: [{ id: "faux-model", cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } }] });
   faux.setResponses([
     fauxAssistantMessage(fauxToolCall(tool, input, { id: CANONICAL_WORKLOAD.toolCallId }), { stopReason: "toolUse" }),
     fauxAssistantMessage(fauxText(CANONICAL_WORKLOAD.answer)),
@@ -136,7 +137,17 @@ describe("the canonical InferEval workload through the Workshop's agent turn", (
       expect(await capture.flush(2000)).toBe(true);
 
       let result = assertConformance(events, { profile: "agent" });
-      expect(result).toMatchObject({ app: "inferos", runtime: "workshop", entrypoint: "overseer.agent.turn" });
+      expect(result).toMatchObject({ app: "inferos", runtime: "workshop", entrypoint: "overseer.agent.turn",
+        cost: { usage: "reported", price_source: "sdk_estimate" } });
+      for (let request of events.filter(event => event.kind === "model.request")) {
+        expect(request.payload).toMatchObject({ requested_model: "faux-model" });
+      }
+      for (let response of events.filter(event => event.kind === "model.response")) {
+        expect(response.payload).toMatchObject({
+          answered_model: "faux-model", usage_observation: { status: "reported" },
+          price: { source: "sdk_estimate", billing: "billed", pricing_signature: expect.stringContaining("faux-model") },
+        });
+      }
       let first = events[0]!;
       expect(first.source.central).toMatchObject({ company_id: COMPANY, space_id: SPACE, principal_id: "alice-principal" });
       expect(first.run_id).toBe("turn-1");
