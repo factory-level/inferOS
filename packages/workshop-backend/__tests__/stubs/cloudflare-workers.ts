@@ -37,6 +37,9 @@ export class RpcStub<T> {
 
 export const restore: unique symbol = Symbol("restore");
 
+/** Present so `infereval-capture.ts` loads; the spool it names needs workerd. */
+export const exports: Record<string, unknown> = {};
+
 /** Present so `agent-tracing.ts` loads; a test that opens a span needs workerd. */
 export const tracing = {};
 

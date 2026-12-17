@@ -173,6 +173,8 @@ const backendPlugins = ({ blueprints = false }: { blueprints?: boolean } = {}) =
         // Puts the class in `ctx.exports`, from which a user DO leaves a former subject's
         // presence on a company change (FAC-88).
         TEST_SUBJECT_PRESENCE: { className: 'SubjectPresenceDurableObject', useSQLite: true },
+        // The InferEval capture spool (FAC-451), also what `spoolSink` reaches by `ctx.exports`.
+        TEST_INFEREVAL_SPOOL: { className: 'InferEvalSpoolDurableObject', useSQLite: true },
       },
       modulesRules: [{ type: 'CompiledWasm', include: ['**/esbuild.wasm'] }],
     },

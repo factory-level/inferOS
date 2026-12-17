@@ -146,6 +146,7 @@ export const BACKEND: readonly string[] = [
   "agent-widgets.test.ts",
   "infereval-conformance.test.ts",
   "infereval-capture-sites.test.ts",
+  "infereval-spool.test.ts",
   "console-agent-tools.test.ts",
   "console-bound-views.test.ts",
   "console-revision-notice.test.ts",

@@ -11,7 +11,7 @@
 
 import { type AssistantMessage, calculateCost, type Context, type Message, type Model, type ModelCostRates,
   type Usage } from "@earendil-works/pi-ai";
-import { RpcTarget } from "cloudflare:workers";
+import { exports, RpcTarget } from "cloudflare:workers";
 import { validateRpc } from "capnweb-validate";
 import {
   type Capture,
@@ -19,8 +19,6 @@ import {
   type CaptureAttempt,
   type CaptureRun,
   type ModelCompletion,
-  type CaptureSink,
-  type CaptureSinkHost,
   createCapture,
   createCaptureCollector,
   remotePolicy,
@@ -30,6 +28,7 @@ import type { GatekeeperCaptureScope } from "@gadgets/workshop-shared/gatekeeper
 import { z } from "zod";
 import type { LanguageModelBinding } from "./ai-model-binding";
 import type { LanguageModelBindingImpl, ModelHandle } from "./ai-models";
+import { spoolSink } from "./infereval-spool";
 import { createWorkshopLogger } from "./observability";
 
 const logger = createWorkshopLogger("workshop.infereval-capture");
@@ -178,14 +177,6 @@ function safeJson(text: string): unknown {
   }
 }
 
-/**
- * The production SinkPort, or undefined while this deployment has none. The Workshop's sink is a
- * spool Durable Object (see docs/infereval-capture-binding.md, "SinkPort"); until it lands, a
- * configured collector has nowhere to write and capture stays off.
- */
-function productionSink(_env: Cloudflare.Env): ((host: CaptureSinkHost) => CaptureSink) | undefined {
-  return undefined;
-}
 
 // One instance per isolate: every Durable Object and request in it shares the collector and the
 // policy guard, which bound the isolate's capture work as a whole. `null` once installation found
@@ -204,12 +195,8 @@ export function workshopCapture(env: Cloudflare.Env): Capture | undefined {
 function install(env: Cloudflare.Env): Capture | null {
   let config = parseCaptureConfig(env.INFEREVAL_CAPTURE);
   if (!config) return null;
-  let sink = productionSink(env);
-  if (!sink) {
-    logger.warn("INFEREVAL_CAPTURE is set but this deployment has no capture sink; capture stays off",
-        { event: "infereval.sink.unavailable" });
-    return null;
-  }
+  // The deployment's own spool (infereval-spool.ts): evidence stays in its account.
+  let sink = spoolSink(exports.InferEvalSpoolDurableObject, config);
   return createCapture<WorkshopPolicyScope>({
     app: CAPTURE_APP,
     runtime: CAPTURE_RUNTIME,
