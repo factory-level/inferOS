@@ -38,6 +38,12 @@ describe("a run's capture scope", () => {
         ALICE)).toBeUndefined();
   });
 
+  it("names no principal for a run no person started (a hook, a workflow run, a helper)", () => {
+    expect(resolveRunScope([connection("space-a", ALICE, "alice-principal")], undefined)).toEqual({
+      companyId: "company-1", spaceId: "space-a", policyAccount: {userId: ALICE, accountId: 7},
+    });
+  });
+
   it("is the one Space, with the principal only from the initiator's own connection", () => {
     expect(resolveRunScope([connection("space-a", BOB, "bob-principal")], ALICE)).toEqual({
       companyId: "company-1", spaceId: "space-a", policyAccount: {userId: BOB, accountId: 7},

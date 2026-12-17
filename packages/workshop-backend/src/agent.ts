@@ -609,7 +609,8 @@ export interface AgentHooks {
    * Calls `tool` of widget `widgetId` of the published console open in this operate session, with
    * `input` (plain JSON). The console and revision come from the owner's page (see OverseerImpl).
    */
-  callSessionConsoleTool(widgetId: WorkpieceId, tool: string, input: unknown): Promise<ConsoleToolOutcome>;
+  callSessionConsoleTool(widgetId: WorkpieceId, tool: string, input: unknown, chatId: number)
+      : Promise<ConsoleToolOutcome>;
 
   /**
    * The owner's operate page (see OperateSession), after first applying `event`, if given, as the
@@ -4272,7 +4273,7 @@ async function runAgentPass(
       execute: async (toolCallId, {widgetId, tool, input}) => {
         hooks.markConsoleToolTainted(chatId);
         return await consoleToolResult(toolCallId,
-            () => hooks.callSessionConsoleTool(widgetId, tool, input ?? {}));
+            () => hooks.callSessionConsoleTool(widgetId, tool, input ?? {}, chatId));
       }
     }),
   };

@@ -289,36 +289,58 @@ Implemented against `@factory-level/infereval-capture@0.1.0` (built from inferop
 `90c7a135f`, the same code as snapshot `acff0a456`), installed from GitHub Packages under the
 alias `@inferlab/infereval-capture`. The package is private, so building from source needs a
 `read:packages` token: see [Install the private @factory-level package](wiki/package-access.md).
+The agent turn, its tools and its actions are PR #560; every other site is the stacked PR on
+`calv-io-n/infereval-capture-sites`.
 
-- **Model measurements.** Every model step records the model requested and the one that
-  answered, pi's usage as pi reports it (its 1-hour cache-write split included), the finish
-  reason, and a price receipt from pi's own pricing (`piPrice`): pi's cost,
-  `sdk_estimate`, `billed`, signed `pi-ai/<provider>/<model>`. A ChatGPT plan call is never
-  spend: its amount is null and pi's API-rate estimate goes in `estimate_usd`. Only a model pi
-  has no rates for (Ollama, an uncatalogued id, or a plan model the catalog does not know)
-  records `unavailable`.
+- **Model measurements.** Every model call, in a turn or one-shot, records the model requested
+  and the one that answered, pi's usage as pi reports it (its 1-hour cache-write split
+  included), the finish reason, and a price receipt from pi's own pricing (`piPrice`):
+  pi's cost, `sdk_estimate`, `billed`, signed `pi-ai/<provider>/<model>`. One-shot helpers pass
+  it through `Capture.model`'s completion mapper; a model binding's session reports it to the
+  Overseer through `runMeasured`, while the gadget still sees only `run`. A ChatGPT plan call is
+  never spend: its amount is null and pi's API-rate estimate goes in `estimate_usd`. Only a
+  model pi has no rates for (Ollama, an uncatalogued id, or a plan model the catalog does not
+  know) records `unavailable`.
 
 - **Ports, bound once.** `workshopCapture(env)` (`src/infereval-capture.ts`) installs the
   capture per isolate when `INFEREVAL_CAPTURE` holds a valid collector configuration and a sink
   exists. The policy is `remotePolicy` over `readCapturePolicy` with a KV cache. The production
-  sink (the spool Durable Object) is still the separate PR, so production records nothing yet.
+  sink (the spool Durable Object) is its own PR, so production records nothing until it lands.
 - **Gatekeeper API (own commit).** `captureScope` on `getGatekeeperClassFor` and
   `readCapturePolicy` on `GatekeeperUser`, both optional; `gatekeeper-inferops` implements
   them. The InferOps endpoint `GET /evaluation/capture-policy` is an InferOps follow-up.
-- **Routed:** R1/R2 (agent turn, callback turn, restart resume), M1/M2 (agent steps and
-  compaction), T1–T3 (tool called, result, error, rejection), and A2–A4 for actions an agent's
-  captured turn queues: the approval request on the call that queued it, then its decision
-  (approved, declined or expired) as a new epoch with `action.committed` or `action.unknown`.
-- **Not routed yet:** M3–M5 (one-shot helpers such as naming and titles, which run outside a
-  turn), M6 (a gadget's model binding, whose props carry no scope, so it would be unmapped
-  anyway), H1–H6 (hook, scheduled, workflow and system runs), A1 (observations), A5 (revert,
-  `action.undone`), A6/A7 (Operate console commands), and actions queued by users or gadgets.
-  Each needs an owning run and a verified scope first. An auto-approved action records its
-  request and then the rule's decision; unlike the mapping above, the decision does not yet say
-  it was decided by rule (`decided_by`), which the package's `approval.answered` has no field for.
-- **Conformance.** `__tests__/infereval-conformance.test.ts` runs `CANONICAL_WORKLOAD` through
+- **One scope rule for every site.** The Overseer resolves a site's source from the verified
+  connections it can reach (`#captureSourceFor`): a chat's bindings for a turn, a helper or an
+  agent's model binding; a gadget's visible bindings for its own model binding, a hook firing
+  or a workflow run; the command's own connection for an Operate console command. Exactly one
+  company and Space, or nothing is recorded. A principal is named only for a person's turn.
+
+| # | Site | Adapter call | Where |
+| --- | --- | --- | --- |
+| R1/R2 | agent turn, callback turn, restart resume | `session` (new epoch on resume) | `openTurnCapture` |
+| M1/M2 | agent steps, compaction | `run.model` | `capturedHandle` |
+| M3–M5 | binding name, thread title, gadget title | `Capture.model`, `overseer.helper.<name>` | `#oneShotHandle`, `oneShotHandle` |
+| M6 | a gadget's or an agent's AI model binding | `Capture.model`, `gadget.model-binding` | `openGatekeeperSession`, `CapturedModelBinding` |
+| M7 | the Bun plan-route transport | none | captured as M1–M6; capturing it too would count twice |
+| T1–T3 | tool called, result, error, rejection | `run.tool.*` | `agent.ts` tool events |
+| H1/H2 | hook firing, including a scheduled task's delivery | `attempt`, `overseer.hook` | `makeHookFiringCallback`, `captureHookFiring` |
+| H3 | assigned system run and requested workflow run | `attempt`, `overseer.system-run` / `overseer.workflow-run`, `run_id` = the run's id | `#executeWorkflowRun` |
+| H4 | personal workflow run | `attempt` per advance, terminal = the run's state | `overseer.personal-workflow` |
+| H5/H6 | restored callback stub, alarm bookkeeping | none | no model or tool decision of their own |
+| A1 | observation | `tool.authorized` in the agent's turn (with `parent_call_id`) or the run's attempt | `#captureObservation` |
+| A2–A4 | an agent's action: request, decision, outcome | `approval.requested`/`answered` (`decided_by`), `action.committed`/`unknown`, `tool.error`/`tool.denied` | `#captureActionRequest`, `captureActionDecision` |
+| A5 | revert | none | nothing in the kernel calls a gatekeeper's `revertAction`, so there is no undo to record; `run.action.undone` waits for one |
+| A6/A7 | Operate console command and its decision | `approval.requested` in the console workspace, linked by `origin_run_id`/`origin_call_id` to the agent's turn (or the personal workflow run), then A3/A4 | `#captureCommandRequest` |
+
+- **Not captured:** observations by a person or a gadget's page, and actions queued by a person
+  or by gadget code outside a captured run: no agent decision is being measured there.
+- **Decided by rule.** An auto-approved action's decision says `decided_by: {kind: "rule"}`; an
+  expiry says `system`.
+- **Tests.** `__tests__/infereval-conformance.test.ts` runs `CANONICAL_WORKLOAD` through
   `runAgent` with the real Overseer, pi's faux model and the kit's fake tool, offered through the
   test-only `extraTools` option, and passes `assertConformance(events, {profile: 'agent'})`
-  unchanged. It also covers the real `executeCode` path with a fake binding, an action's
-  approval and decision epochs, an unknown apply outcome, and that two Spaces or none capture
-  nothing.
+  unchanged; it also covers the real `executeCode` path, action decisions and outcomes, and that
+  two Spaces or none capture nothing. `__tests__/infereval-capture-sites.test.ts` covers each
+  other site group on a real Overseer with a fake provider at `fetch`: the helpers, a model
+  binding, hook and workflow attempts, observations and an Operate console command, each with
+  its no-Space case.
