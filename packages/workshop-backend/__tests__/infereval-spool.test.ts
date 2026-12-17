@@ -63,9 +63,13 @@ describe("the capture spool", () => {
       expect(kept[1]!.retain_until).toBeLessThanOrEqual(Date.now() + 3_600_000);
     });
     await new Promise(resolve => setTimeout(resolve, 60));
-    expect(await runDurableObjectAlarm(spool)).toBe(true);
-    expect((await spool.export({ runId: "run" })).jsonl).toBe('{"n":2}\n');
+    // The alarm is due: the runtime may already have run it, so run it if it has not.
+    await runDurableObjectAlarm(spool);
+    // Read the table directly (an export would purge on its own): the alarm deleted the expired
+    // event and set itself for the next one.
     await runInDurableObject(spool, async (_instance, state) => {
+      expect(state.storage.sql.exec<{ wire: string }>("SELECT wire FROM events").toArray().map(row => row.wire))
+          .toEqual(['{"n":2}']);
       expect(await state.storage.getAlarm()).not.toBeNull();
     });
   });
