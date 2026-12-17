@@ -16,6 +16,7 @@ export const UNIT_NODE: readonly string[] = [
   "rpc-target-validation.test.ts",
   "agent-compaction.test.ts",
   "agent-tool-results.test.ts",
+  "capture-scope.test.ts",
   "ai-gateway.test.ts",
   "analytics.test.ts",
   "artifact-store.test.ts",

@@ -108,7 +108,7 @@ import { ObserverTracker, asVerifier, isObservationRefused } from "@gadgets/gate
 import { createLogger } from "@gadgets/observability/logger";
 import type {
   AccountDescription, ActionApplied, ActionApplyFailure, ActionFailureKind, ActionKind, ApprovalQueue, ApprovedEffects, ApprovedRunOutcome, Gatekeeper, GatekeeperConnectCallback, GitCache,
-  GatekeeperConnectOptions, GatekeeperSubject, GatekeeperUser, GatekeeperUserVerifier, ObservationDescription, ResourceConfiguratorFrame,
+  GatekeeperCaptureScope, GatekeeperConnectOptions, GatekeeperSubject, GatekeeperUser, GatekeeperUserVerifier, ObservationDescription, ResourceConfiguratorFrame,
   ResourceDescription, SupportedResource, VendorDescription, SharedConfigurationAction, SharedConfigurationAnswer,
   WidgetIndexEntry, WidgetIndexOutcome, WidgetIndexWorkspace, WidgetSearchAnswer, WidgetSearchResult,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -140,6 +140,7 @@ import {
 } from "./http-inferops";
 import { CREDENTIAL_REF, InferOpsSystemCredentials } from "./system-credentials";
 import { inferLabFetch } from "./edge-header";
+import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
 import type {
   HostBoardConnectionFence, HostBoardFence, HostBoardRead, HostBoardReader,
 } from "@gadgets/gatekeeper-kit/host-board";
@@ -452,6 +453,10 @@ function accountClient(
  * The connected person's authority in `workspaceId` (one of their own), fetched per operation from
  * the account's `InferOpsCredentials` object; a token InferOps rejects is adjudicated there.
  */
+/** How long one capture policy read may take, and how much of its answer is read (FAC-451). */
+const CAPTURE_POLICY_TIMEOUT_MS = 2_000;
+const CAPTURE_POLICY_MAX_BYTES = 4_096;
+
 function accountSource(
   exports: ExportsWithStores, accountId: string, workspaceId: string,
   options: { redactAccountErrors?: boolean } = {},
@@ -962,6 +967,31 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
    * Undefined for the demo host and for an account with no identity, whose stopgap connection
    * fixes its own workspace.
    */
+  /**
+   * Where a binding in `workspaceId` belongs for InferEval capture (FAC-451): the session's own
+   * company, the workspace this account resolved as one of the person's own, and the person. Only
+   * what was verified here: a demo binding, an unconnected account, a session in a company
+   * `INFEROPS_COMPANY` does not admit, or an identity that cannot be read reports none, and the
+   * Workshop then captures nothing for runs using it. Attributes evidence only; grants nothing.
+   */
+  async #captureScope(workspaceId: string | null | undefined): Promise<{ captureScope?: GatekeeperCaptureScope }> {
+    if (!workspaceId || !this.ctx.props.connected) return {};
+    const company = deploymentCompany(this.env);
+    if (!company) return {};
+    try {
+      const identity = await this.#credentials().identity();
+      if (!identity?.tenantId || !companyAdmits(company, identity.tenantId)) return {};
+      return {
+        captureScope: {
+          companyId: identity.tenantId.toLowerCase(), spaceId: workspaceId,
+          ...(identity.userId ? { principalId: identity.userId } : {}),
+        },
+      };
+    } catch {
+      return {};
+    }
+  }
+
   async #workspaceFor(host: string): Promise<string | null | undefined> {
     if (host === DEMO_HOST || !this.ctx.props.connected) return undefined;
     const labels = parseHost(host);
@@ -1027,6 +1057,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     class: DurableObjectClass<Gatekeeper<any>>;
     resource: SupportedResource;
     mock: boolean;
+    captureScope?: GatekeeperCaptureScope;
   }> {
     assertInferOpsEnabled(this.env);
     const kind = resourceKind(url);
@@ -1049,9 +1080,10 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
       accountId, connected, host, projectKey, workspaceId: workspaceId ?? undefined,
     };
     const mock = host === DEMO_HOST;
+    const captureScope = await this.#captureScope(workspaceId);
     return dispatch
-      ? { class: this.ctx.exports.InferOpsDispatchGatekeeper({ props }), resource: PROJECT_DISPATCH_RESOURCE, mock }
-      : { class: this.ctx.exports.InferOpsProjectGatekeeper({ props }), resource: PROJECT_BOARD_RESOURCE, mock };
+      ? { class: this.ctx.exports.InferOpsDispatchGatekeeper({ props }), resource: PROJECT_DISPATCH_RESOURCE, mock, ...captureScope }
+      : { class: this.ctx.exports.InferOpsProjectGatekeeper({ props }), resource: PROJECT_BOARD_RESOURCE, mock, ...captureScope };
   }
 
   /**
@@ -1063,6 +1095,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     class: DurableObjectClass<Gatekeeper<any>>;
     resource: SupportedResource;
     mock: boolean;
+    captureScope?: GatekeeperCaptureScope;
   }> {
     const { tenant } = parseAccountUrl(url);
     const { accountId, connected } = this.ctx.props;
@@ -1086,6 +1119,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     class: DurableObjectClass<Gatekeeper<any>>;
     resource: SupportedResource;
     mock: boolean;
+    captureScope?: GatekeeperCaptureScope;
   }> {
     const { host } = parseWikiUrl(url);
     const workspaceId = await this.#wikiWorkspaceFor(host);
@@ -1094,7 +1128,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     const props: WikiGatekeeperProps = { accountId, connected, host, workspaceId: workspaceId ?? undefined };
     return {
       class: this.ctx.exports.InferOpsWikiGatekeeper({ props }), resource: KNOWLEDGE_WIKI_RESOURCE,
-      mock: host === DEMO_HOST,
+      mock: host === DEMO_HOST, ...(await this.#captureScope(workspaceId)),
     };
   }
 
@@ -1109,6 +1143,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     class: DurableObjectClass<Gatekeeper<any>>;
     resource: SupportedResource;
     mock: boolean;
+    captureScope?: GatekeeperCaptureScope;
   }> {
     assertTablesEnabled(this.env);
     const { host, tableId } = parseTableUrl(url);
@@ -1125,7 +1160,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     const props: TableGatekeeperProps = { accountId, connected, host, tableId, workspaceId };
     return {
       class: this.ctx.exports.InferOpsTableGatekeeper({ props }), resource: OBJECT_TABLE_RESOURCE,
-      mock: host === DEMO_HOST,
+      mock: host === DEMO_HOST, ...(await this.#captureScope(workspaceId)),
     };
   }
 
@@ -1140,6 +1175,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     class: DurableObjectClass<Gatekeeper<any>>;
     resource: SupportedResource;
     mock: boolean;
+    captureScope?: GatekeeperCaptureScope;
   }> {
     assertMembersEnabled(this.env);
     const { host } = parseMembersUrl(url);
@@ -1156,7 +1192,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     const props: MembersGatekeeperProps = { accountId, connected, host, workspaceId };
     return {
       class: this.ctx.exports.InferOpsMembersGatekeeper({ props }), resource: PORTAL_MEMBERS_RESOURCE,
-      mock: host === DEMO_HOST,
+      mock: host === DEMO_HOST, ...(await this.#captureScope(workspaceId)),
     };
   }
 
@@ -1170,6 +1206,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     class: DurableObjectClass<Gatekeeper<any>>;
     resource: SupportedResource;
     mock: boolean;
+    captureScope?: GatekeeperCaptureScope;
   }> {
     assertDotEnabled(this.env);
     const { host } = parseDotUrl(url);
@@ -1178,7 +1215,10 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     const workspaceId = await this.#workspaceFor(host);
     if (!workspaceId) throw new Error(unavailableDot(host));
     const props: DotGatekeeperProps = { accountId, connected, host, workspaceId };
-    return { class: this.ctx.exports.InferOpsDotGatekeeper({ props }), resource: CHATBOT_DOT_RESOURCE, mock: false };
+    return {
+      class: this.ctx.exports.InferOpsDotGatekeeper({ props }), resource: CHATBOT_DOT_RESOURCE, mock: false,
+      ...(await this.#captureScope(workspaceId)),
+    };
   }
 
   /**
@@ -1194,6 +1234,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     class: DurableObjectClass<Gatekeeper<any>>;
     resource: SupportedResource;
     mock: boolean;
+    captureScope?: GatekeeperCaptureScope;
   }> {
     assertWorkflowPolicyEnabled(this.env);
     const { host, projectKey } = parseProjectWorkflowUrl(url);
@@ -1212,7 +1253,7 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     const props: WorkflowPolicyGatekeeperProps = { accountId, connected, host, projectKey, workspaceId };
     return {
       class: this.ctx.exports.InferOpsWorkflowPolicyGatekeeper({ props }), resource: PROJECT_WORKFLOW_RESOURCE,
-      mock: host === DEMO_HOST,
+      mock: host === DEMO_HOST, ...(await this.#captureScope(workspaceId)),
     };
   }
 
@@ -1334,6 +1375,36 @@ export class InferOpsAccount extends WorkerEntrypoint<Cloudflare.Env, AccountPro
     const issuer = inferLabAuthOrigin(this.env);
     const identity = await this.#credentials().identity();
     return issuer && identity?.userId ? { issuer, subject: identity.userId } : null;
+  }
+
+  /**
+   * InferOps' InferEval capture policy for `app` in the person's workspace `spaceId` (FAC-451):
+   * `GET /evaluation/capture-policy?app=<app>` under this account's own token and that workspace,
+   * relayed as InferOps answered it. The Workshop's policy reader owns the cache, the deadline and
+   * the fail-closed reading of every answer (a 404 is "undeclared", anything malformed "failed");
+   * this only relays, bounded. An account with no connected person, or a deployment without the
+   * InferOps API, has no policy to relay and throws, which the reader reads as off.
+   */
+  async readCapturePolicy(app: string, spaceId: string): Promise<{ status: number; body: string }> {
+    assertInferOpsEnabled(this.env);
+    const endpoint = inferOpsApiEndpoint(this.env);
+    if (!this.ctx.props.connected || !endpoint) throw new Error("No InferOps capture policy is available.");
+    const fetcher = inferLabFetch(this.env);
+    return accountSource(this.ctx.exports, this.ctx.props.accountId, spaceId).run(async authority => {
+      const response = await fetcher(
+        `${endpoint.baseUrl}/evaluation/capture-policy?app=${encodeURIComponent(app)}`, {
+          headers: {
+            accept: "application/json", authorization: `Bearer ${authority.token}`,
+            "x-workspace-id": authority.workspaceId,
+          },
+          // A redirect is never followed: it would carry the credential to wherever it points.
+          redirect: "manual",
+          signal: AbortSignal.timeout(CAPTURE_POLICY_TIMEOUT_MS),
+        });
+      const body = response.ok ? await readTextCapped(response, CAPTURE_POLICY_MAX_BYTES) : "";
+      if (!response.ok) await response.body?.cancel().catch(() => {});
+      return { status: response.status, body };
+    }, { replayable: true });
   }
 
   /**

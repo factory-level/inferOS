@@ -40,7 +40,7 @@ covers:
   - packages/workshop-frontend/src/features/auth/SignOutWarning.tsx
   - packages/workshop-frontend/src/useAuth.ts
   - packages/integration-tests/__tests__/inferlab-sign-in.test.ts
-updated: 2026-11-25
+updated: 2026-12-17
 ---
 
 # InferOps gatekeeper
@@ -628,6 +628,20 @@ gatekeeper-kit's shared conformance suite against a `project/board` binding.
   operate chats: not offered, not requestable, left out of the agent's env and refused to its
   `describeBinding` and sessions there (see [operate mode](operate-mode.md)). The person's own use
   of a Wiki connection, Build chats and the canvas Wiki widget are unaffected.
+- **InferEval capture scope (FAC-451).** `getGatekeeperClassFor` also reports, as the optional
+  `captureScope` of `GatekeeperUser`'s result, where a binding's runs belong for InferEval capture:
+  `{companyId, spaceId, principalId?}` = the session's own company (lowercased), the workspace the
+  URL resolved to as one of the person's own, and the person's InferLab user id. Only what was
+  verified: demo bindings, unconnected accounts, a malformed `INFEROPS_COMPANY`, a session in a
+  company it does not admit, or an identity that cannot be read report none. The Workshop stores
+  it on the connection record and captures a run only when its bindings name exactly one Space
+  (see [the capture binding plan](../infereval-capture-binding.md)); the scope attributes evidence
+  and grants nothing. `readCapturePolicy(app, spaceId)` relays
+  `GET /evaluation/capture-policy?app=<app>` under the account's own token and that workspace
+  (2 s, 4 KiB, no redirects), as `{status, body}`; the Workshop's policy reader treats every
+  non-200 or malformed answer as off. An account with no connected person throws. InferOps does
+  not serve that endpoint yet (a follow-up there), so every read is "undeclared" and nothing is
+  captured until it does.
 - **Kanban gadget.** Its Durable Object proxies `loadBoard()` to `env.board.readBoard()` and
   `moveIssue()` to `env.board.openIssue(id).transition(stateId, revision)` (pipelined, then
   disposed), returning failure codes as data. The client renders columns, drag and drop, and a

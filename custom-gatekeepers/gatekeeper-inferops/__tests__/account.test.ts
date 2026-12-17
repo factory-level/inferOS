@@ -138,6 +138,8 @@ class FakeInferLab {
   workflowInvokers = new Set<string>();
   /** The company InferLab reports the session in. */
   tenantId = "t1";
+  /** `GET /evaluation/capture-policy`'s answer (FAC-451); null answers 404, none declared. */
+  capturePolicy: { mode: string; revision: string } | null = null;
   permissionsRefused = new Set<string>();
   permissionsAnswer: ((permission: string) => Response) | null = null;
   /** Workspaces InferLab reports at sign-in. */
@@ -346,6 +348,11 @@ class FakeInferLab {
     });
     if (!token || !this.access.has(token)) {
       return Response.json({ error: { code: "UNAUTHORIZED", message: "bad token" } }, { status: 401 });
+    }
+    if (url.pathname === "/evaluation/capture-policy") {
+      return this.capturePolicy === null
+        ? Response.json({ error: { code: "NOT_FOUND", message: "no policy" } }, { status: 404 })
+        : Response.json({ app: url.searchParams.get("app"), ...this.capturePolicy });
     }
     if (url.pathname === "/project/board-snapshot") {
       // InferOps' principal lane: the reference names its own tenant and workspace, which must be
@@ -2404,5 +2411,45 @@ describe("the Dot's session start (FAC-135)", () => {
     expect(swept.map(c => `${c.method} ${c.path}`)).toEqual([`GET /chatbot/conversations/${DOT_CONVERSATION_ID}/proposals`]);
     expect(swept[0]!.token).toBe(inferlab.accessOf("refresh-1"));
     expect(swept[0]!.workspaceId).toBe(OPS);
+  });
+});
+
+// InferEval capture (FAC-451): a binding reports the company, Space and person it verified, and only
+// those, so the Workshop attributes a run's evidence to nothing it was not told by the account.
+describe("InferEval capture scope", () => {
+  const vars = env as unknown as { INFEROPS_COMPANY?: string };
+  const COMPANY_A = "a0000000-0000-4000-8000-00000000000a";
+  afterEach(() => { delete vars.INFEROPS_COMPANY; });
+
+  it("is the session's company, the URL's resolved workspace and the person", async () => {
+    inferlab.tenantId = COMPANY_A.toUpperCase();
+    vars.INFEROPS_COMPANY = COMPANY_A;
+    const account = await connect("capture-scope");
+    expect(await hooks().captureScopeOf(account, BOARD_URL))
+      .toEqual({ companyId: COMPANY_A, spaceId: OPS, principalId: expect.any(String) });
+  });
+
+  it("is none for demo data, for an unconnected account, or under a malformed company setting", async () => {
+    const account = await connect("capture-none");
+    expect(await hooks().captureScopeOf(account, "inferops://demo.local/project/board/DEMO")).toBeNull();
+    vars.INFEROPS_COMPANY = "not-a-tenant-id";
+    expect(await hooks().captureScopeOf({ accountId: account.accountId }, BOARD_URL).catch(() => null)).toBeNull();
+  });
+
+  it("relays InferOps' capture policy under the person's own token, in that workspace only", async () => {
+    inferlab.capturePolicy = { mode: "filtered", revision: "r7" };
+    const account = await connect("capture-policy");
+    const answer = await hooks().readCapturePolicy(account, "inferos", OPS);
+    expect(answer).toEqual({ status: 200, body: expect.any(String) });
+    expect(JSON.parse((answer as { body: string }).body)).toEqual({ app: "inferos", mode: "filtered", revision: "r7" });
+    const call = lastApiCall();
+    expect(call).toMatchObject({ path: "/evaluation/capture-policy?app=inferos", workspaceId: OPS });
+    expect(call.token).toBe(inferlab.accessOf("refresh-1"));
+  });
+
+  it("relays a declared-none answer as it is, and refuses for an account with no connected person", async () => {
+    const account = await connect("capture-undeclared");
+    expect(await hooks().readCapturePolicy(account, "inferos", OPS)).toEqual({ status: 404, body: "" });
+    expect(typeof await hooks().readCapturePolicy({ accountId: account.accountId }, "inferos", OPS)).toBe("string");
   });
 });
