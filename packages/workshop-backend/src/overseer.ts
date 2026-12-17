@@ -1754,6 +1754,11 @@ type ExternalChatRecord = {
   chatId: number;
 };
 
+// What became of an approved action, for its InferEval decision epoch (captureActionDecision).
+type CapturedActionOutcome =
+  | {kind: "committed"}
+  | {kind: "unknown" | "failed" | "denied", reason: string};
+
 type ActiveAgentRecord = {
   chatId: number;
   // Hex durable object ID of the initiator's user DO, used to re-resolve the model config and for
@@ -7098,7 +7103,8 @@ class OverseerImpl implements AgentHooks {
       this.gitCache.clearPushMarks(action.id);
       this.storage.actions.put(action);
     });
-    this.captureActionDecision(action, typeof by === "string" ? "expired" : "declined");
+    if (typeof by === "string") this.captureActionDecision(action, "expired", "system");
+    else this.captureActionDecision(action, "declined", "principal");
   }
 
   // A workflow run's proposed write waits at most this long for a decision (FAC-118; inferos
@@ -7445,7 +7451,7 @@ class OverseerImpl implements AgentHooks {
     });
     // Also when a rule applies it: a user's "always approve" answers a pending request that way.
     this.traceAgentActionApproval(record, "approved");
-    this.captureActionDecision(record, "approved");
+    this.captureActionDecision(record, "approved", autoApproved ? "rule" : "principal");
   }
 
   // Records an apply that did not succeed: a refusal known not applied and not retryable ends the
@@ -7477,9 +7483,16 @@ class OverseerImpl implements AgentHooks {
     }
     this.storage.actions.put(current);
     Object.assign(record, current);
-    // Approved, but whether it took effect is unknown: no message, which may quote the provider.
+    // Approved, then unknown or certainly not applied; only a kind, never the provider's message.
+    let decidedBy = autoApproved ? "rule" as const : "principal" as const;
     if (failure.outcome === "unknown" && !earlierUnknown) {
-      this.captureActionDecision(record, "approved", failure.kind ?? "outcome_unknown");
+      this.captureActionDecision(record, "approved", decidedBy,
+          {kind: "unknown", reason: failure.kind ?? "outcome_unknown"});
+    } else if (current.state === "failed") {
+      let kind = actionFailureKind(failure.kind);
+      this.captureActionDecision(record, "approved", decidedBy, {
+        kind: kind === "permission" || kind === "policy" ? "denied" : "failed", reason: kind,
+      });
     }
   }
 
@@ -7547,10 +7560,13 @@ class OverseerImpl implements AgentHooks {
   }
 
   // Records the decision on an action a captured turn submitted, as a new epoch of that run: the
-  // decision usually comes in a later request, after the turn has ended. An approved action is
-  // committed, or, given `unknownReason`, ended with its effect unknown.
+  // decision usually comes in a later request, after the turn has ended. An approved action ends in
+  // its outcome, by the package's rule: committed; unknown; or, certainly not committed, a tool error
+  // (or denial, for an authorization refusal) on the action. Reasons are failure kinds only, never a
+  // provider's message.
   captureActionDecision(record: ActionRecord & {type: "action"},
-      decision: "approved" | "declined" | "expired", unknownReason?: string): void {
+      decision: "approved" | "declined" | "expired", decidedBy: "principal" | "rule" | "system",
+      outcome: CapturedActionOutcome = {kind: "committed"}): void {
     let origin = record.captureOrigin;
     let capture = workshopCapture(this.env);
     if (!origin || !capture) return;
@@ -7565,12 +7581,26 @@ class OverseerImpl implements AgentHooks {
         action_id: String(record.id), origin_run_id: origin.runId,
         ...(origin.callId ? {origin_call_id: origin.callId} : {}),
       };
-      run.approval.answered(origin.callId ?? `action:${record.id}`, decision, {link});
-      let callId = origin.callId ? {callId: origin.callId} : {};
-      if (decision === "approved" && unknownReason) run.action.unknown(link, unknownReason, callId);
-      else if (decision === "approved") run.action.committed(link, {name: record.resourceTitle}, callId);
-      run.terminal(decision !== "approved" ? `action_${decision}`
-          : unknownReason ? "action_unknown" : "action_applied");
+      let callId = origin.callId ?? `action:${record.id}`;
+      run.approval.answered(callId, decision, {link, decided_by: {kind: decidedBy}});
+      let byCall = origin.callId ? {callId: origin.callId} : {};
+      if (decision === "approved") {
+        switch (outcome.kind) {
+          case "committed":
+            run.action.committed(link, {name: record.resourceTitle}, byCall);
+            break;
+          case "unknown":
+            run.action.unknown(link, outcome.reason, byCall);
+            break;
+          case "denied":
+            run.tool.denied(callId, record.description.title, outcome.reason, {link});
+            break;
+          case "failed":
+            run.tool.error(callId, record.description.title, {error_type: outcome.reason}, {link});
+            break;
+        }
+      }
+      run.terminal(decision !== "approved" ? `action_${decision}` : `action_${outcome.kind}`);
       run.seal();
       await capture.flush();
     })().catch(error => logger.warn("failed to capture an action decision", {

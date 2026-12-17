@@ -287,5 +287,25 @@ describe("an action a captured turn submits", () => {
       expect(answered.correlation).toMatchObject({ call_id: CANONICAL_WORKLOAD.toolCallId });
       expect(JSON.stringify(answered.correlation)).toContain(String(record.id));
       expect(answered.source.entrypoint).toBe("overseer.action.decision");
+      expect(answered.payload).toMatchObject({ decided_by: { kind: "principal" } });
     }));
+
+  for (let [kind, event] of [["conflict", "tool.error"], ["permission", "tool.denied"]] as const) {
+    it(`is captured as ${event} on the action when its apply certainly did not commit (${kind})`, () =>
+      withChat([{ companyId: COMPANY, spaceId: SPACE }], async impl => {
+        let { capture, events, record } = await submitFromTurn(impl, async () => ({
+          failed: { outcome: "notApplied", retryable: false, kind, message: "Refused with secret detail." },
+        }));
+        let before = events.length;
+        await impl.applyPendingAction(record, ALICE, false).catch(() => {});
+        await vi.waitFor(() => expect(events.slice(before).some(e => e.kind === "run.terminal")).toBe(true));
+        await capture.flush(2000);
+        let decision = events.slice(before);
+        let outcome = decision.filter(e => e.kind === event);
+        expect(outcome).toHaveLength(1);
+        expect(JSON.stringify(outcome[0]!.correlation)).toContain(String(record.id));
+        expect(decision.map(e => e.kind)).not.toContain("action.committed");
+        expect(JSON.stringify(decision)).not.toContain("secret detail");
+      }));
+  }
 });
