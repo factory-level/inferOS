@@ -1727,6 +1727,34 @@ export type AccountSubjectPass = {
 };
 
 /**
+ * Which kept InferEval capture events an admin export selects: one run's (`runId`), or else those
+ * observed in `[since, until)` (each end open when omitted). `limit` is at most 1000, the default.
+ */
+export type InferEvalCaptureExportQuery = {
+  /** One run's events, by its `run_id`. Takes precedence over the time window. */
+  runId?: string;
+  /** The window's inclusive start, by each event's `observed_at`. */
+  since?: Date;
+  /** The window's exclusive end, by each event's `observed_at`. */
+  until?: Date;
+  /** The most events to return, 1 to 1000 (default 1000). */
+  limit?: number;
+};
+
+/**
+ * Kept InferEval capture events, exactly as the collector encoded them: one
+ * `operational-event.v1` per line (JSONL), the format `infereval:collection inspect` reads.
+ */
+export type InferEvalCaptureExport = {
+  /** The events, one per line, in the order they were kept. */
+  jsonl: string;
+  /** How many events `jsonl` holds. */
+  count: number;
+  /** Whether more events matched than the limit let through. */
+  truncated: boolean;
+};
+
+/**
  * Capability for managing deployment-wide admin settings, obtained via
  * AuthenticatedApi.getAdminApi() (which is null for non-admins). The access check happens when the
  * capability is minted, so these methods don't re-check. Covers branding, agent instructions, and
@@ -1736,6 +1764,13 @@ export type AccountSubjectPass = {
 export interface AdminApi {
   /** Read all admin-managed settings for the admin UI in one call. */
   getSettings(): Promise<AdminSettingsView>;
+
+  /**
+   * Export the InferEval capture events this deployment's spool keeps (FAC-451), for one run or a
+   * time window, at most 1000 at a time. The spool is the only copy: nothing is uploaded off the
+   * deployment's account, so an export is how evidence leaves it.
+   */
+  exportInferEvalCapture(query: InferEvalCaptureExportQuery): Promise<InferEvalCaptureExport>;
 
   /**
    * Initialize deployment branding/instructions once. Returns "initialized" when applied,
