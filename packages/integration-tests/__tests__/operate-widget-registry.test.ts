@@ -171,7 +171,11 @@ describe("a console's widget registry", () => {
     expect(frozen).toMatchObject({ label: "Status", blueprintId: widget.blueprintId, version: 1,
       frozen: { sourceGadgetId: installed, commitId: await s.watched.head(installed) } });
     expect(frozen.gadgetId).not.toBe(installed);
-    expect(await waitFor("the frozen install", async () => s.watched.workpieces.summaries.get(frozen.gadgetId) ?? null)).toMatchObject(
+    // The install's summary can arrive before the update that marks it frozen, so wait for the mark.
+    expect(await waitFor("the frozen install", async () => {
+      const summary = s.watched.workpieces.summaries.get(frozen.gadgetId);
+      return summary?.type === "gadget" && summary.frozenFor !== undefined ? summary : null;
+    })).toMatchObject(
       { frozenFor: { consoleId: created.id, revision: published.revision, sourceGadgetId: installed } });
 
     // The operator reaches the widget only through the published console, which shows the frozen
