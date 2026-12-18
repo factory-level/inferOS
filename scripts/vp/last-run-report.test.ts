@@ -50,6 +50,22 @@ test("each task is reported by identity, outcome kind and exit code, never comma
   assert.deepEqual(describeSummary({ nope: true }), ["  (unrecognized summary format)"]);
 });
 
+test("exit 137 beside another failure is called out as vp's cancellation, not memory", () => {
+  const failedWith = (name: string, exit_code: number) => task(name, "test", spawned({ Failed: { exit_code } }, { Miss: "NotFound" }));
+  // Shaped like the hosted runs it was written for: one watchdog kill, the siblings vp then SIGKILLed.
+  const lines = describeSummary({ exit_code: 1, tasks: [
+    failedWith("@gadgets/integration-tests", 124),
+    failedWith("@gadgets/workshop-backend", 137),
+    failedWith("@inferos/gatekeeper-inferops", 137),
+  ] });
+  assert.equal(lines[0], "  exit code 1; 3 task(s), 3 not successful");
+  assert.match(lines[1], /^  note: 2 exit 137 task\(s\) were most likely still running when vp cancelled them/u);
+  assert.ok(lines.includes("  @gadgets/workshop-backend#test: FAILED exit 137; cache miss (NotFound)"));
+  // With no other failure to blame, a 137 is left unexplained: it may really be the OOM killer.
+  const alone = describeSummary({ exit_code: 1, tasks: [failedWith("@gadgets/workshop-backend", 137)] });
+  assert.ok(!alone.some(line => line.includes("note:")), alone.join("\n"));
+});
+
 test("phase timings name what was still open and the longest silence", () => {
   const events = [
     { t: "2026-10-12T21:14:12.000Z", pid: 1, event: "suite-start", file: "__tests__/a.test.ts" },

@@ -57,8 +57,15 @@ export function describeSummary(summary: unknown): string[] {
   if (!isObject(summary) || !Array.isArray(summary.tasks)) return ["  (unrecognized summary format)"];
   const lines = summary.tasks.slice(0, LIMITS.tasks).map(describeTask);
   const failed = lines.filter(line => /FAILED|SPAWN ERROR|infrastructure error/u.test(line));
+  const killed = failed.filter(line => line.includes("FAILED exit 137;"));
+  // vp SIGKILLs every task still running once one fails, and they report 137 like an OOM kill.
+  // Said only when some other failure exists to be the cause; all-137 stays unexplained.
+  const cancelled = killed.length > 0 && killed.length < failed.length
+    ? [`  note: ${killed.length} exit 137 task(s) were most likely still running when vp cancelled them (SIGKILL) after another task failed, not out of memory; the cause is the failure that is not 137`]
+    : [];
   return [
     `  exit code ${Number.isInteger(summary.exit_code) ? summary.exit_code : "?"}; ${summary.tasks.length} task(s), ${failed.length} not successful`,
+    ...cancelled,
     ...failed, ...lines.filter(line => !failed.includes(line)),
     ...(summary.tasks.length > LIMITS.tasks ? [`  (${summary.tasks.length - LIMITS.tasks} more not shown)`] : []),
   ];
