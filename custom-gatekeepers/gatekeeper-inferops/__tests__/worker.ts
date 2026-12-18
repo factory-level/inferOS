@@ -718,6 +718,24 @@ export class TestHooks extends DurableObject<Cloudflare.Env> {
     }
   }
 
+  /** The InferEval capture scope the account's own `getGatekeeperClassFor` reports for `url`. */
+  async captureScopeOf(props: AccountProps, url: string) {
+    const { captureScope } = await this.#account(props).getGatekeeperClassFor(url);
+    return captureScope ? { ...captureScope } : null;
+  }
+
+  /** The account's `readCapturePolicy` relay (FAC-451), or its failure message. */
+  async readCapturePolicy(props: AccountProps, app: string, spaceId: string)
+      : Promise<{ status: number; body: string } | string> {
+    try {
+      const { status, body } = await (this.#account(props) as unknown as
+          Required<Pick<GatekeeperUser, "readCapturePolicy">>).readCapturePolicy(app, spaceId);
+      return { status, body };
+    } catch (error) {
+      return messageOf(error);
+    }
+  }
+
   /** Whether the account's own `getGatekeeperClassFor` reports `url` as mock data. */
   async mockOf(props: AccountProps, url: string): Promise<boolean> {
     return (await this.#account(props).getGatekeeperClassFor(url)).mock === true;

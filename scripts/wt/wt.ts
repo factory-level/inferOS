@@ -24,6 +24,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { DEV_PREFLIGHT_VP_BUILDS } from "../dev-server-config.ts";
 import { isPortListening } from "../local/stack.ts";
+import { assertPackageAccess } from "../package-access.ts";
 import { pnpmCommand } from "../pnpm-command.ts";
 import { defaultConcurrencyLimit, measureMachine, splitConcurrencyLimit, VP_RUN_CONCURRENCY_LIMIT } from "../vp/concurrency.ts";
 import { readWorktreeEnv, REPO_ROOT, WORKTREE_ENV_FILE } from "../worktree-env.ts";
@@ -288,6 +289,7 @@ async function commandNew(
     if (state === "not-ignored") console.warn(`warning: ${file} is not gitignored in this branch, so it was not linked.`);
   }
 
+  assertPackageAccess(path, process.env);
   await timed(steps, "pnpm install --frozen-lockfile", () => runPnpm(path, ["install", "--frozen-lockfile"], process.env));
 
   const seed = options.seedCache

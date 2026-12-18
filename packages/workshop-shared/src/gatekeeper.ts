@@ -842,6 +842,22 @@ export type GatekeeperSubject = {
 };
 
 /**
+ * Where an agent run that uses a resource belongs, for InferEval operational capture (FAC-451):
+ * the provider's company (tenant) and Space ids, and the provider's own id for the person the
+ * account authenticates. Set only from what the gatekeeper itself resolved and verified against
+ * the provider (never from a URL label or a request), so the Workshop can attribute evidence
+ * without inferring it. It authorizes nothing.
+ */
+export type GatekeeperCaptureScope = {
+  /** The provider's company (tenant) id. */
+  companyId: string;
+  /** The provider's Space id the resource lives in. */
+  spaceId: string;
+  /** The provider's id for the account's person, when the account authenticates one. */
+  principalId?: string;
+};
+
+/**
  * RPC interface to an Adapter. This is a privileged interface exposed to the Gadget Workshop UI
  * itself, not to Gadgets nor AI agents.
  *
@@ -880,7 +896,23 @@ export interface GatekeeperUser extends WorkerEntrypoint {
     class: DurableObjectClass<Gatekeeper<any>>;
     resource: SupportedResource;
     mock?: boolean;
+    /**
+     * The InferEval capture scope the resource belongs to, when the gatekeeper has verified it
+     * (see `GatekeeperCaptureScope`). Absent when it has not: a connection without one never
+     * makes an agent run's evidence attributable to a company or Space.
+     */
+    captureScope?: GatekeeperCaptureScope;
   }>;
+
+  /**
+   * For accounts whose resources carry a `captureScope`: the provider's InferEval capture policy
+   * for `app` in `spaceId`, read under this account's own credential, as the provider answered it
+   * (`status` its HTTP status, `body` its JSON text). The Workshop reads it through its capture
+   * policy reader, which owns the cache, the deadline and failing closed; this method only
+   * relays. Never grants anything: the Workshop captures only what the answer and its own
+   * deployment configuration both admit.
+   */
+  readCapturePolicy?(app: string, spaceId: string): Promise<{status: number; body: string}>;
 
   /**
    * Get the UI used to choose a specific resource.

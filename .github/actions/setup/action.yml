@@ -23,6 +23,17 @@ runs:
       shell: bash
       run: corepack enable
 
+    # The install reads the private @factory-level scope from GitHub Packages. The npmrc line names
+    # NODE_AUTH_TOKEN rather than holding it, so no token is written to disk.
+    - name: Authenticate to GitHub Packages
+      shell: bash
+      run: |
+        if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+          echo "::error title=GitHub Packages auth::NODE_AUTH_TOKEN is not set. Installing needs a token that can read the private @factory-level/infereval-capture package: set NODE_AUTH_TOKEN to secrets.GITHUB_TOKEN and grant the job 'packages: read' (docs/wiki/package-access.md)."
+          exit 1
+        fi
+        printf '%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' >> "$HOME/.npmrc"
+
     # Vite+ resolves its own version from the `vite-plus` catalog entry, and installs the pnpm
     # named in `packageManager` (integrity hash checked as Corepack does), so setup-node is not
     # needed.

@@ -34,7 +34,7 @@ covers:
   - scripts/check-fast.ts
   - scripts/check-fast.test.ts
   - scripts/check-full.ts
-updated: 2026-11-01
+updated: 2026-12-17
 ---
 
 # Cloudflare-like local development
@@ -92,6 +92,15 @@ A consumer wrapper ([consumer configuration](consumer-configuration.md)) runs th
 - **Isolation.** A wrapper's `pnpm dev` passes its own `local.port` (`devLaunchArgs` in `runtime.ts`), and Wrangler runs from the wrapper's own submodule, so its state is `<wrapper>/inferos/.wrangler/state`. Two wrappers therefore share neither port, state, generated configs nor gatekeepers, even when their gatekeepers have the same name.
 
 `scripts/consumer/gatekeepers.test.ts` covers these rules with temporary wrappers: an absent directory and a library-only one, pinned discovery unchanged without a consumer root, generation into the wrapper, drift (never generated, source changed, hand edit, no TypeScript source) through the check CLI, name collisions and non-round-tripping names, symbolic links and an escaping entrypoint, the disabled switch, the manifest gate (unlisted, disabled, no contract, an invalid one, one carrying a credential value, a mismatched id, an incompatible or undeclared API level, a listed slug with no directory, and a valid one bound beside refused ones, with refused configs that throw if imported), a `workers/` Worker that is gatekeeper-named, holds a valid contract and is listed as a gatekeeper yet is never discovered as one, routing through the real `packages/router` handler with recording stubs for every binding of the generated dev router config, absent optional bindings, and two wrappers side by side.
+
+## Package access
+
+The workspace installs `@factory-level/infereval-capture` privately from GitHub Packages, so an
+install needs a `read:packages` token in the user npmrc (see
+[Install the private @factory-level package](../wiki/package-access.md)). `run-local.ts` and
+`wt new` call `assertPackageAccess` (`scripts/package-access.ts`) before `pnpm install
+--frozen-lockfile`. It asks pnpm for `//npm.pkg.github.com/:_authToken` without printing it, and
+stops with the setup steps when that is unset or names an unset `NODE_AUTH_TOKEN`.
 
 ## Preparing a local instance
 

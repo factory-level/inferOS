@@ -19,7 +19,7 @@ import {
   type AgentPlacementProposal, type AgentViewOverlay, type AgentWidgetView,
 } from '@gadgets/workshop-shared/agent-widgets';
 import { applyOperateEvent, INITIAL_OPERATE_PAGE, OperateEventError, operateEventSubject, type OperateEvent, type OperateEventActor, type OperateEventRecord, type OperateHandover, type OperateSessionSnapshot, type RunNavigationOutcome, type RunNavigationRequest } from '@gadgets/workshop-shared/operate-session';
-import { Gatekeeper, GatekeeperSubject, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, SharedConfigurationAction, SharedConfigurationAnswer, WidgetIndexEntry, WidgetIndexOutcome, WidgetIndexWorkspace, WidgetSearchAnswer, WidgetSearchUnavailableReason, mergeWidgetSearches } from "@gadgets/workshop-shared/gatekeeper";
+import { Gatekeeper, GatekeeperCaptureScope, GatekeeperSubject, GatekeeperUser, GatekeeperUserVerifier, GatekeeperVendor, AccountDescription, VendorDescription, GatekeeperConnectCallback, ConnectHandoff, SupportedResource, ResourceConfiguratorFrame, AppUiContext, GatekeeperUiFrame, SharedConfigurationAction, SharedConfigurationAnswer, WidgetIndexEntry, WidgetIndexOutcome, WidgetIndexWorkspace, WidgetSearchAnswer, WidgetSearchUnavailableReason, mergeWidgetSearches } from "@gadgets/workshop-shared/gatekeeper";
 import { shouldAutoProvisionAccount, ambientGatekeeperMode } from "./provisioning-policy.js";
 import { CloudflareGatekeeperUser } from "@gadgets/workshop-shared/cloudflare-gatekeeper";
 import { subjectAccountName, type SubjectBinding } from "./account-subject";
@@ -40,6 +40,7 @@ import { assertPublicationFlagOn, byRequestedDesc, PUBLICATION_AUDIENCES, readPu
 import { filterEnabledResources, isResourceDisabled, readAdminConfig } from "./admin-config.js";
 import { buildGatekeeperVendorMap } from "./auth/auth-vendors.js";
 import { getSharedConfigurationGatekeeper } from "./auth/config.js";
+import { withCaptureScope } from "./capture-scope.js";
 import { CONNECT_FLOW_LIFETIME_MS, handoffTargetOrigin, hashPresentedSecret, hashSecret, newSecretToken, PENDING_HANDOFF_LIFETIME_MS } from "./connect-handoff.js";
 
 const logger = createWorkshopLogger("workshop.user");
@@ -3756,10 +3757,10 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
   async getGatekeeperClassFor(accountId: number, url: string)
       : Promise<{class: DurableObjectClass<Gatekeeper<any>>, vendorId: string,
-                  typeUrlPattern: string, mock: boolean}> {
+                  typeUrlPattern: string, mock: boolean, captureScope?: GatekeeperCaptureScope}> {
     let account = this.storage.connectedAccounts.get(accountId);
     if (!account) throw new Error("No such account.");
-    let {class: cls, resource, mock} = await account.account.getGatekeeperClassFor(url);
+    let {class: cls, resource, mock, captureScope} = await account.account.getGatekeeperClassFor(url);
 
     // Block whole gatekeepers + disabled resources at this single core-side chokepoint where a
     // resourceUrl becomes a capability (reached only via the user/UI-facing Overseer.newGatekeeper
@@ -3782,8 +3783,25 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
 
     // `mock` is the account's own statement that the URL names demonstration data; installs into a
     // workspace that is not test-only refuse it (see Overseer.installBlueprint).
+    // `captureScope` is the gatekeeper's own verified statement of where the resource lives; it
+    // only attributes InferEval evidence and grants nothing (see GatekeeperCaptureScope).
     return {class: cls, vendorId: account.vendorId, typeUrlPattern: resource.urlPattern,
-            mock: mock === true};
+            mock: mock === true, ...withCaptureScope(captureScope)};
+  }
+
+  /**
+   * Relays an InferEval capture policy read to one of this user's connected accounts (see
+   * GatekeeperUser.readCapturePolicy). Throws when the account is gone or its gatekeeper has no
+   * such read; the caller's policy reader answers `off` then. Reached only from the Overseer.
+   */
+  async readCapturePolicy(accountId: number, app: string, spaceId: string)
+      : Promise<{status: number, body: string}> {
+    let gatekeeper = this.storage.connectedAccounts.get(accountId)?.account;
+    if (typeof gatekeeper?.readCapturePolicy !== "function") {
+      throw new Error("No capture policy for this account.");
+    }
+    let {status, body} = await gatekeeper.readCapturePolicy(app, spaceId);
+    return {status, body};
   }
 
   /**

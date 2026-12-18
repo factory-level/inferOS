@@ -30,6 +30,7 @@ import type { SpawnCallableOptions } from "./agent-spawner-binding";
 import { traceRejectedToolCall, traceTool } from "./agent-tracing";
 import { AgentTurnError, completeText, httpStatusFromError, zeroUsage } from "./ai-invoke";
 import type { ModelHandle } from "./ai-models";
+import { capturedHandle, type TurnCapture } from "./infereval-capture";
 import { blobOid } from "./git-store";
 import {
   buildCompactionState, buildSummaryPrompt, chatChangeStatuses, COMPACTION_SYSTEM_PROMPT,
@@ -754,6 +755,16 @@ export interface AgentHooks {
    * caller's replay blind to the new names until the next turn.
    */
   prepareChatBindings(chatId: number, chatMessages: AiChatMessage[]): Promise<SeedBindingInfo[]>;
+
+  /**
+   * Opens the turn's InferEval capture (infereval-capture.ts) once the chat's bindings are known:
+   * `targets` are the workpieces its env binds, whose verified connections decide the run's scope.
+   * Undefined when capture is off for the turn. Called at most once per turn.
+   */
+  openTurnCapture(chatId: number, targets: readonly WorkpieceId[]): Promise<TurnCapture | undefined>;
+
+  /** Ends the turn's capture: records its one terminal `status`, seals the run and releases it. */
+  closeTurnCapture(chatId: number, status: string): void;
 
   /**
    * Run one executeCode tool call. `worktreeTurn` is the turn's worktree state (see
@@ -1663,16 +1674,42 @@ export async function runAgent(
     author: AiChatAuthorInfo,
     abortSignal: AbortSignal,
     initiator: AiChatAuthorInfo,
-    modelConfig: AiModelConfig): Promise<void> {
-  while (true) {
-    let history = hooks.loadChatHistory(chatId);
-    let outcome = await runAgentPass(
-        hooks, handle, chatId, author, history, abortSignal, initiator, modelConfig);
-    if (outcome.type === "compacted") hooks.commitChatCompaction(chatId, outcome.checkpoint);
-    if (outcome.type === "finished" || isCompactionTurn(history.chatMessages)) return;
-    abortSignal.throwIfAborted();
+    modelConfig: AiModelConfig,
+    testOptions: RunAgentTestOptions = {}): Promise<void> {
+  // The turn's capture spans its passes; the first pass opens it once its bindings are known.
+  let capture: TurnCaptureSlot = {opened: false};
+  let status = "failed";
+  try {
+    while (true) {
+      let history = hooks.loadChatHistory(chatId);
+      let outcome = await runAgentPass(
+          hooks, handle, chatId, author, history, abortSignal, initiator, modelConfig, capture,
+          testOptions);
+      if (outcome.type === "compacted") hooks.commitChatCompaction(chatId, outcome.checkpoint);
+      if (outcome.type === "finished" || isCompactionTurn(history.chatMessages)) {
+        status = "completed";
+        return;
+      }
+      abortSignal.throwIfAborted();
+    }
+  } catch (err) {
+    if (abortSignal.aborted) status = "cancelled";
+    throw err;
+  } finally {
+    if (capture.opened) hooks.closeTurnCapture(chatId, status);
   }
 }
+
+/**
+ * Tests only, and never set by any production caller (`infereval-conformance.test.ts` checks the
+ * callers): `extraTools` are offered beside the turn's own tools and run through the same path
+ * (tracing, rejection and capture), so the cross-app InferEval conformance workload, whose tool the
+ * Workshop does not have, is measured as a real tool call. A name that collides is refused.
+ */
+export type RunAgentTestOptions = {extraTools?: readonly AgentTool[]};
+
+/** The turn's capture, opened by its first pass (see AgentHooks.openTurnCapture). */
+type TurnCaptureSlot = {opened: boolean; turn?: TurnCapture};
 
 async function runAgentPass(
     hooks: AgentHooks,
@@ -1682,7 +1719,9 @@ async function runAgentPass(
     {checkpoint, chatMessages, measuredTokens}: ChatHistory,
     abortSignal: AbortSignal,
     initiator: AiChatAuthorInfo,
-    modelConfig: AiModelConfig): Promise<AgentPassOutcome> {
+    modelConfig: AiModelConfig,
+    capture: TurnCaptureSlot,
+    testOptions: RunAgentTestOptions): Promise<AgentPassOutcome> {
 
   // The workspace's gadget registry, snapshotted at the start of the turn (gadgets provisional
   // to other chats are excluded -- they belong to those chats' proposed changes). This is the
@@ -3219,6 +3258,14 @@ async function runAgentPass(
   // withheld from the prompt's budget and sent as the response cap -- the two can't disagree.
   let {inputBudget, maxOutputTokens} = getModelTokenLimits(modelConfig);
 
+  // The bindings are final for this pass now, so the turn's capture scope can be resolved.
+  if (!capture.opened) {
+    capture.opened = true;
+    capture.turn = await hooks.openTurnCapture(chatId, [...chatBindings.values()].flatMap(
+        entry => entry.type === "workpiece" ? [entry.id] : []));
+  }
+  let turnCapture = capture.turn;
+
   let projection: CompactionProjectionMessage[] = modelMessages.map((message, index) => ({
     message, ...modelMessageSources[index],
   }));
@@ -3252,7 +3299,8 @@ async function runAgentPass(
         // Like title generation, this call's usage is deliberately not billed to the chat. It
         // carries the turn's largest prompt, so it needs the response cap most: without it a model
         // that charges the response to the same window would reject the request outright.
-        let summary = (await completeText(handle, {
+        let summary = (await completeText(
+            turnCapture ? capturedHandle(handle, turnCapture.run, "chat", "compaction") : handle, {
           systemPrompt: COMPACTION_SYSTEM_PROMPT,
           messages: summaryMessages,
           maxTokens: maxOutputTokens,
@@ -4390,9 +4438,17 @@ async function runAgentPass(
     tools = Object.fromEntries(Object.entries(tools).filter(([name]) => allowed.has(name)));
   }
 
+  for (let tool of testOptions.extraTools ?? []) {
+    if (Object.hasOwn(tools, tool.name)) throw new Error(`Tool ${tool.name} already exists.`);
+    tools[tool.name] = tool;
+  }
+
   // Calls that reached a tool's execute(), so tool_execution_end can tell the ones pi rejected.
   let executedToolCalls = new Set<string>();
   let toolList = Object.values(tools).map(tool => traceTool(tool, executedToolCalls));
+  turnCapture?.run.catalog(toolList.map(tool => ({
+    name: tool.name, description: tool.description, input_schema: tool.parameters,
+  })));
 
   // Records a turn that ended with a provider error, so it can be rethrown for the overseer's
   // error triage after the loop settles. (pi never throws for provider failures; the loop
@@ -4459,6 +4515,13 @@ async function runAgentPass(
         break;
       }
 
+      case "tool_execution_start":
+        if (turnCapture) {
+          turnCapture.currentCallId = event.toolCallId;
+          turnCapture.run.tool.called(event.toolCallId, event.toolName, event.args);
+        }
+        break;
+
       case "tool_execution_end":
         // The one chokepoint that sees every failed call -- including schema-validation
         // failures, blocked calls, and aborts, which never reach the tool's own execute() -- so
@@ -4471,9 +4534,13 @@ async function runAgentPass(
         if (event.toolName === "executeCode") {
           emitStreamEvent({type: "toolCallFinished", toolCallId: event.toolCallId});
         }
-        if (!executedToolCalls.delete(event.toolCallId)) {
+        let executed = executedToolCalls.delete(event.toolCallId);
+        if (!executed) {
           traceRejectedToolCall(Object.hasOwn(tools, event.toolName) ? event.toolName : undefined,
               event.toolCallId, abortSignal.aborted);
+        }
+        if (turnCapture) {
+          recordToolOutcome(turnCapture, event, executed, abortSignal.aborted);
         }
         break;
 
@@ -4665,7 +4732,8 @@ async function runAgentPass(
         return {action: "end"};
       }
     },
-  }, emit, abortSignal, handle.stream);
+  }, emit, abortSignal,
+      (turnCapture ? capturedHandle(handle, turnCapture.run, "agent-step") : handle).stream);
 
   // (No end-of-turn flush: every completed step's effects were barrier-committed with its
   // message, and an abort simply drops the in-flight step's buffer -- nothing durable exists
@@ -4686,6 +4754,42 @@ async function runAgentPass(
   }
 
   return {type: reloadForCompaction ? "reloadForCompaction" : "finished"};
+}
+
+// A tool call's outcome on the turn's capture. A call pi rejected before running (bad arguments,
+// an unknown tool) and one an abort pre-empted are errors with their own type; only the type and
+// the error's name reach evidence, never the model-facing error text.
+function recordToolOutcome(turn: TurnCapture,
+    event: Extract<AgentEvent, {type: "tool_execution_end"}>, executed: boolean, aborted: boolean) {
+  let {toolCallId, toolName} = event;
+  if (turn.currentCallId === toolCallId) turn.currentCallId = undefined;
+  if (!event.isError) {
+    turn.run.tool.result(toolCallId, toolName, toolResultValue(event.result));
+    return;
+  }
+  // A call pi rejected never started executing, so its request is recorded here (deduplicated
+  // by call id when tool_execution_start did record it).
+  if (!executed) turn.run.tool.called(toolCallId, toolName, undefined);
+  let error = new Error("tool call failed");
+  error.name = aborted ? "AbortError" : executed ? "ToolError" : "ToolCallRejected";
+  turn.run.tool.error(toolCallId, toolName, error);
+}
+
+// What a tool returned, as the model received it: its text parts (pi's `details` hold the
+// Workshop's own bookkeeping, not the result). Tools that return a value render it as JSON text
+// (jsonToolResultText), so a result that is a JSON document is recorded as that value.
+function toolResultValue(result: unknown): unknown {
+  let content = (result as {content?: unknown} | null)?.content;
+  if (!Array.isArray(content)) return result;
+  let text = content.map(part => part?.type === "text" ? part.text : `[${part?.type ?? "part"}]`)
+      .join("");
+  try {
+    let value: unknown = JSON.parse(text);
+    if (value !== null && typeof value === "object") return value;
+  } catch {
+    // Plain text: recorded as it is.
+  }
+  return text;
 }
 
 /**

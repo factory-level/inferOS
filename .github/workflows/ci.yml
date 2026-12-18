@@ -52,6 +52,11 @@ jobs:
   # "verify / Lint" and "verify / Build and test", so required status checks must name those.
   verify:
     name: verify
+    # A called workflow cannot exceed its caller's permissions; `packages: read` is for the
+    # private @factory-level install.
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/_verify.yml
     with:
       node-version: "24.19.0"

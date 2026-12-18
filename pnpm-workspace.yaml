@@ -75,6 +75,8 @@ minimumReleaseAgeExclude:
   - capnweb-validate
   - workerd
   - "@cloudflare/workerd-*"
+  # Our own capture package, published privately from the inferops repository.
+  - "@factory-level/infereval-capture"
 
 allowBuilds:
   '@google/genai': true

@@ -15,6 +15,7 @@ Create documents from [`_template.md`](_template.md).
 | [Deploy a persistent stage](stage-deploy.md) | `pnpm stage:deploy <stage>`: account, Access applications, InferLab registration, secrets and rollback. |
 | [Archive main and start a clean upstream baseline](clean-upstream-reset.md) | FAC-213: the archive (branch, annotated tag, verified bundle), the deploy-trigger check, the upstream pin, the clean branch and its native baseline, rollback, and the 2026-11-14 execution record. |
 | [Set up the grokbot tenant for dev-os](grokbot-dev-os.md) | The reserved grokbot personas on dev InferLab: seeding, Access policies, sign-in and persona switching, GROK board and Wiki data, smoke. |
+| [Install the private @factory-level package](package-access.md) | Why building from source needs a `read:packages` token, how to configure it locally, and what each CI and deploy target needs. |
 | [Configuration ownership and required settings](configuration-reference.md) | A starting settings inventory for the setup skills, grounded in current code. |
 | [ChatGPT subscription feasibility findings](chatgpt-feasibility.md) | Official protocol evidence and the unresolved personal Cloudflare deployment question. |
 | [Reusable authoring and widget evidence](authoring-and-canvas-evidence.md) | What AI Trader and InferOps already provide, and what still needs a native adapter. |

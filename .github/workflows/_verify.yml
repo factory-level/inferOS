@@ -13,8 +13,14 @@ on:
         required: false
         default: "24.19.0"
 
+# `packages: read` lets the install read the private @factory-level scope with GITHUB_TOKEN.
 permissions:
   contents: read
+  packages: read
+
+# Read by the user npmrc line .github/actions/package-auth writes.
+env:
+  NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
 jobs:
   # Parallel to `test` so lint and test failures surface on the same run. Package type checking

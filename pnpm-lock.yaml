@@ -1173,6 +1173,9 @@ importers:
       '@gadgets/workshop-shared':
         specifier: workspace:*
         version: link:../workshop-shared
+      '@inferlab/infereval-capture':
+        specifier: npm:@factory-level/infereval-capture@^0.1.0
+        version: '@factory-level/infereval-capture@0.1.0(zod@4.6.5)'
       acorn:
         specifier: 8.18.0
         version: 8.18.0
@@ -2250,6 +2253,11 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@factory-level/infereval-capture@0.1.0':
+    resolution: {integrity: sha512-68/lziNAXiy4WuX0cj41JJiVLeLzlRbGuwrmHyFy7SLlgPfm5lFtj4ujGC0jSFxKsFsclTVjy94l59d+3tqcQg==, tarball: https://npm.pkg.github.com/download/@factory-level/infereval-capture/0.1.0/1e753d00c0fe38f222ff2acb5a2260354db10d30}
+    peerDependencies:
+      zod: ^4.1.12
 
   '@floating-ui/core@1.8.0':
     resolution: {integrity: sha512-0CIZ5itps/8x7BG8dEIhs53BvCUH2PCoogtakwRTut+Arm58sJooJ0AuZhLw2HJYIR5cMLNPBSS728sPho2khQ==}
@@ -6901,6 +6909,10 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
+
+  '@factory-level/infereval-capture@0.1.0(zod@4.6.5)':
+    dependencies:
+      zod: 4.6.5
 
   '@floating-ui/core@1.8.0':
     dependencies:

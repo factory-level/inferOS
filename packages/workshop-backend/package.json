@@ -24,6 +24,7 @@
     "@gadgets/observability": "workspace:*",
     "@gadgets/typed-storage": "workspace:*",
     "@gadgets/workshop-shared": "workspace:*",
+    "@inferlab/infereval-capture": "npm:@factory-level/infereval-capture@^0.1.0",
     "acorn": "8.18.0",
     "capnweb": "catalog:",
     "capnweb-validate": "catalog:",

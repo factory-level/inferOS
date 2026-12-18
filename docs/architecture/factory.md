@@ -10,7 +10,7 @@ covers:
   - .github/workflows/factory.yml
   - .github/actions
   - .agents/skills/factory-ci
-updated: 2026-11-12
+updated: 2026-12-17
 ---
 
 # Software factory sandboxes and local CI
@@ -31,6 +31,16 @@ nonzero on failure. The pipeline records node outcomes in `state.json`; `--keep-
 after a failed node without changing the final red result. `ci.yml` calls `_verify.yml` for the
 existing lint and build/test checks. `factory.yml` runs the full local graph on a hosted GitHub
 runner and uploads its evidence artifact.
+
+Every job that installs dependencies reads the private `@factory-level` scope from GitHub
+Packages. The setup action (`.github/actions/setup`), and the jobs in `preview.yml` and the
+eval workflows that call setup-vp directly, first run an "Authenticate to GitHub Packages" step.
+It writes `//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}` to the user npmrc, and fails
+with a message naming the fix when `NODE_AUTH_TOKEN` is empty. Those jobs set
+`NODE_AUTH_TOKEN` to `secrets.GITHUB_TOKEN` and grant `packages: read`. `ci.yml` grants it to
+the `_verify.yml` call too, because a called workflow cannot exceed its caller's permissions.
+[Install the private @factory-level package](../wiki/package-access.md) lists what each target
+needs.
 
 ## Stage smoke
 
