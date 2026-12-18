@@ -35,8 +35,8 @@ catalog:
   # Oxc's `decorator: { legacy: true }` does load them, but with TypeScript-legacy semantics that
   # differ from the Stage-3 lowering wrangler deploys, so it only works while capnweb-validate's
   # decorators ignore their `context` argument.
-  vite: 7.3.6
-  vite-plus: ^1.0.0
+  vite: 7.3.8
+  vite-plus: ^1.5.1
   vitest: ^4.1.11
   wrangler: ^4.138.0
   zod: ^4.6.5
@@ -48,7 +48,7 @@ overrides:
   # Vitest peers can resolve vite@latest, so the version is pinned rather than ranged. Points at the
   # catalog so this and the manifests can't disagree: a catalog only covers what a workspace
   # manifest declares itself, and the override is what reaches vite as somebody else's peer.
-  # Selected by range, not bare `vite`: vite-plus 1.0 depends on `vite` as an alias for
+  # Selected by range, not bare `vite`: vite-plus 1.x depends on `vite` as an alias for
   # `npm:@voidzero-dev/vite-plus-core`, which a semver selector does not match, so `vp` keeps the
   # core it was built against instead of having vite 7 substituted under it.
   vite@*: "catalog:"
@@ -58,6 +58,13 @@ overrides:
   # - @lezer/markdown is a deep transitive of @codemirror/lang-markdown.
   '@types/node': 26.1.0
   '@lezer/markdown': 1.6.4
+  # Security floors: transitive versions with high or critical advisories, raised to the smallest
+  # fixed release. Range selectors, so a dependency that already asks for a newer version keeps it.
+  # - cross-spawn (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f) arrives through
+  #   @modelcontextprotocol/client.
+  # - ws (GHSA-37g9-w4hg-h9qr) arrives through openai and miniflare, which pins 8.21.0 exactly.
+  'cross-spawn@>=7 <7.1.1': 7.1.1
+  'ws@>=8 <8.23.0': 8.23.0
 
 # Reject dependency versions published within this many minutes (24h), matching the
 # CI supply-chain policy so local installs can't commit a too-fresh lockfile.
