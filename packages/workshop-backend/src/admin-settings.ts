@@ -16,7 +16,8 @@ import { bundledBlueprintsManifestVersion, installBundledBlueprints, isBundledFo
 import { BUNDLED_BLUEPRINTS } from './generated/bundled-blueprints.js';
 import { isPublicationSelfApprovalAllowed } from './auth/config.js';
 import { assertPublicationFlagOn, byRequestedDesc, checkedReason, isPublishedAt, lastConfirmedAt, PUBLICATIONS_KEY, publicationFlagsOff, publicationStatus, serializePublicationSnapshot, withPublicationStatus, type PublicationFlagsOffSeenAt, type StoredPublicationRecord } from './publication.js';
-import type { DefaultThemeMode, DeploymentProfile, DisplayDensity } from '@gadgets/workshop-shared/api';
+import type { DefaultThemeMode, DeploymentProfile, DisplayDensity, InferEvalCaptureExport, InferEvalCaptureExportQuery } from '@gadgets/workshop-shared/api';
+import { SPOOL_NAME } from './infereval-spool.js';
 
 const logger = createWorkshopLogger("workshop.admin.settings");
 
@@ -706,6 +707,11 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
     return bindAccountSubjects({ users: this.users, directory: this.ctx.exports.UserDirectoryDurableObject },
       this.env.SHARED_CONFIGURATION_GATEKEEPER ?? null);
   }
+
+  /** The InferEval capture spool's admin export (FAC-451): only the AdminApi reaches it. */
+  async exportInferEvalCapture(query: InferEvalCaptureExportQuery): Promise<InferEvalCaptureExport> {
+    return await this.ctx.exports.InferEvalSpoolDurableObject.getByName(SPOOL_NAME).export(query);
+  }
 }
 
 // Capability for managing deployment-wide admin settings, obtained via
@@ -727,6 +733,13 @@ export class AdminApiImpl extends RpcTarget implements AdminApi {
 
   getSettings(): Promise<AdminSettingsView> {
     return this.admin.getSettings(this.adminUserId);
+  }
+
+  async exportInferEvalCapture(query: InferEvalCaptureExportQuery): Promise<InferEvalCaptureExport> {
+    if (query.limit !== undefined && (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 1000)) {
+      throw new Error('The export limit must be a whole number from 1 to 1000.');
+    }
+    return await this.admin.exportInferEvalCapture(query);
   }
 
   async initializeProfile(profile: DeploymentProfile): ReturnType<AdminApi['initializeProfile']> {

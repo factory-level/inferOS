@@ -11,7 +11,7 @@ interface __BaseEnv_Env {
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./src/server");
-		durableNamespaces: "UserDurableObject" | "OverseerDurableObject" | "AdminSettings" | "PendingLogin" | "UserDirectoryDurableObject" | "SubjectPresenceDurableObject" | "AuthoredWidgetBuildDurableObject";
+		durableNamespaces: "UserDurableObject" | "OverseerDurableObject" | "AdminSettings" | "PendingLogin" | "UserDirectoryDurableObject" | "SubjectPresenceDurableObject" | "AuthoredWidgetBuildDurableObject" | "InferEvalSpoolDurableObject";
 	}
 	interface Env extends __BaseEnv_Env {}
 }

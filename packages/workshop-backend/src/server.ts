@@ -87,6 +87,7 @@ export { LanguageModelGatekeeper, ArtifactPublisherGatekeeper };
 
 // Re-export entrypoint types from admin-settings.ts.
 export { AdminSettings };
+export { InferEvalSpoolDurableObject } from "./infereval-spool.js";
 
 // Re-export the deployment-wide user directory Durable Object.
 export { UserDirectoryDurableObject, SubjectPresenceDurableObject };

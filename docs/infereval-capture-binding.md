@@ -304,8 +304,14 @@ The agent turn, its tools and its actions are PR #560; every other site is the s
 
 - **Ports, bound once.** `workshopCapture(env)` (`src/infereval-capture.ts`) installs the
   capture per isolate when `INFEREVAL_CAPTURE` holds a valid collector configuration and a sink
-  exists. The policy is `remotePolicy` over `readCapturePolicy` with a KV cache. The production
-  sink (the spool Durable Object) is its own PR, so production records nothing until it lands.
+  exists. The policy is `remotePolicy` over `readCapturePolicy` with a KV cache.
+- **Sink (own PR).** `InferEvalSpoolDurableObject` (`src/infereval-spool.ts`, migration `v6`),
+  one per deployment, reached through `ctx.exports`: `spoolSink` appends each final event's
+  encoded line. It refuses an event over `max_event_bytes` or one that would pass `max_bytes`
+  (never above a 64 MiB ceiling), which the collector counts as a loss, and deletes events at
+  their `retention_until`, capped at `retention_hours`, on every write and export and by an
+  alarm. The only way out is `AdminApi.exportInferEvalCapture({runId} | {since, until},
+  limit?)`: at most 1000 events as JSONL, the format `infereval:collection inspect` reads.
 - **Gatekeeper API (own commit).** `captureScope` on `getGatekeeperClassFor` and
   `readCapturePolicy` on `GatekeeperUser`, both optional; `gatekeeper-inferops` implements
   them. The InferOps endpoint `GET /evaluation/capture-policy` is an InferOps follow-up.
