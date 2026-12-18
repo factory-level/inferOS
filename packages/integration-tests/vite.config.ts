@@ -3,7 +3,21 @@ import {
   withTestTimeout,
   VITEST_TOOL_SCRATCH_EXCLUSIONS,
   WRANGLER_RUNTIME_SCRATCH_EXCLUSIONS,
+  type TestCommand,
 } from '@gadgets/scripts/vitest-task'
+
+/** How many sequential `vitest run --shard` commands the `test` task splits the suite into. */
+const INTEGRATION_SHARDS = 3
+
+/** Above vitest.config.ts's 120 s `testTimeout`/`hookTimeout`; see the `test` task. */
+const INTEGRATION_IDLE_SECONDS = 180
+
+function integrationShardCommands(): TestCommand[] {
+  return Array.from({ length: INTEGRATION_SHARDS }, (_, i) => ({
+    command: `vitest run --reporter=verbose --shard=${i + 1}/${INTEGRATION_SHARDS}`,
+    idleSeconds: INTEGRATION_IDLE_SECONDS,
+  }))
+}
 
 export default {
   run: {
@@ -45,9 +59,24 @@ export default {
        *
        * That leaves the shared vitest scratch paths plus the two wrangler trees this run really
        * does write: `tmp/` (per-boot bundles) and `state/` (local DO/KV storage).
+       *
+       * The suite runs as `INTEGRATION_SHARDS` sequential `vitest run --shard` commands. Whole, it
+       * took 583-890 s on hosted runners against the watchdog's fixed 900 s cap, which is not
+       * overridable; each shard gets that cap to itself. vitest assigns files to shards by hash
+       * of their path, which on the 2026-12-18 timings put at most 1002 of the 2319 test-seconds
+       * in one shard. They run one after another rather than as parallel tasks, so the suite holds
+       * no more workerd fleets at once than before.
+       *
+       * `--reporter=verbose` prints each test as it finishes, where the default reporter prints
+       * each file. Without it a healthy run is silent for as long as its slowest files (175 s
+       * measured), which no timeout bounds, and the 60 s default idle bound killed a run whose
+       * tests were still completing. With it, a healthy silence is bounded by the longest single
+       * test or hook, which `testTimeout`/`hookTimeout` (120 s in vitest.config.ts) cap. The idle
+       * bound is 180 s, above those, so a slow test still fails under vitest's own named timeout
+       * and the watchdog is left to catch a run that has stopped completing tests altogether.
        */
       test: {
-        ...vitestTaskWithExclusions('vitest run', [
+        ...vitestTaskWithExclusions(integrationShardCommands(), [
           ...VITEST_TOOL_SCRATCH_EXCLUSIONS,
           ...WRANGLER_RUNTIME_SCRATCH_EXCLUSIONS,
         ]),

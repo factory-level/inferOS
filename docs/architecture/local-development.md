@@ -34,7 +34,7 @@ covers:
   - scripts/check-fast.ts
   - scripts/check-fast.test.ts
   - scripts/check-full.ts
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # Cloudflare-like local development
@@ -419,8 +419,9 @@ Measured on 2026-10-11 on a shared 14-core machine:
 
 When the CI Test step fails, the job's last step, `node scripts/vp/last-run-report.ts --since "$RUNNER_TEMP/test-step-started"`, prints that same run's evidence. It runs only after a Test failure. The step before Test touches the marker file.
 
-- **Task outcomes.** One line per task from vp's `last-summary.json`, which vp writes after every run, failed ones included. Each line gives the outcome kind and exit code, so a watchdog's 124 is separated from the siblings it took down when vp cancelled them. Commands, read paths, environment and error messages are never printed.
+- **Task outcomes.** One line per task from vp's `last-summary.json`, which vp writes after every run, failed ones included. Each line gives the outcome kind and exit code, so a watchdog's 124 is separated from the siblings it took down when vp cancelled them. vp cancels a run's other tasks with SIGKILL once one fails, so they report 137, the same code an OOM kill gives; when another failure is present the report says so in a `note:` line, and that other failure is the cause. A run whose only failures are 137 gets no note. Commands, read paths, environment and error messages are never printed.
 - **Integration phases.** The tail of `packages/integration-tests/node_modules/.vite/integration-phases.jsonl`, with the phases still open when it stopped, the longest gaps between events, and the gap from the last event to the end of the run. `src/phase-log.ts`, a setup file, appends the suite-start, test-start, test-end and suite-end timestamps per worker pid. It writes them to that file only: the idle watchdog resets on any output, so printing them would change which silences it catches. `__tests__/phase-log.test.ts` guards that.
+- **Integration shards.** The integration suite's `test` task (`packages/integration-tests/vite.config.ts`) runs three sequential `vitest run --shard=i/3` commands, each under its own 900 s watchdog cap; whole, the suite took 583-890 s on hosted runners against that cap. Each prints every test as it finishes (`--reporter=verbose`), so a healthy silence is bounded by the 120 s test and hook timeouts, and the idle bound is 180 s. The phase log is rewritten by each shard's global setup, so after a failure it holds the failing shard's phases.
 - **Same run only.** A summary or phase log older than the marker came from an earlier invocation, such as Build, and is withheld.
 - **No change to the job's result.** The report always exits 0, so the job keeps the Test step's status and gains no second failure. It changes no command, timeout, concurrency, permission or trigger.
 
