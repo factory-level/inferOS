@@ -43,34 +43,43 @@ describe("the capture spool", () => {
 
   it("refuses an event past the per-event or total bound, and keeps what it had", async () => {
     let spool = freshSpool();
-    await expect(spool.append(entry("run", "x".repeat(401)), LIMITS)).rejects.toThrow("larger than the spool admits");
-    await spool.append(entry("run", "x".repeat(400)), LIMITS);
-    await spool.append(entry("run", "x".repeat(400)), LIMITS);
-    await expect(spool.append(entry("run", "x".repeat(201)), LIMITS)).rejects.toThrow("spool is full");
+    // Called on the instance: a refusal thrown back through the stub is also reported as an
+    // unhandled rejection inside the object, which fails the run even though it was awaited.
+    await runInDurableObject(spool, async (instance: InferEvalSpoolDurableObject) => {
+      await expect(instance.append(entry("run", "x".repeat(401)), LIMITS)).rejects.toThrow("larger than the spool admits");
+      await instance.append(entry("run", "x".repeat(400)), LIMITS);
+      await instance.append(entry("run", "x".repeat(400)), LIMITS);
+      await expect(instance.append(entry("run", "x".repeat(201)), LIMITS)).rejects.toThrow("spool is full");
+    });
     expect(await spool.status()).toEqual({ events: 2, bytes: 800 });
   });
 
   it("never holds an event past its retention, nor past the configured hours", async () => {
+    // Two seconds, not less: the checks below must finish before the first event's alarm can fire,
+    // even on a loaded CI runner.
+    const FIRST_RETENTION_MS = 2_000;
     let spool = freshSpool();
     let now = Date.now();
-    await spool.append({ ...entry("run", '{"n":1}'), retainUntil: now + 50 }, LIMITS);
+    await spool.append({ ...entry("run", '{"n":1}'), retainUntil: now + FIRST_RETENTION_MS }, LIMITS);
     // Asks for a year; the configuration allows one hour.
     await spool.append({ ...entry("run", '{"n":2}'), retainUntil: now + 365 * 86_400_000 },
         { ...LIMITS, retention_hours: 1 });
     await runInDurableObject(spool, async (_instance, state) => {
-      expect(await state.storage.getAlarm()).toBe(now + 50);
+      expect(await state.storage.getAlarm()).toBe(now + FIRST_RETENTION_MS);
       let kept = state.storage.sql.exec<{ retain_until: number }>("SELECT retain_until FROM events ORDER BY seq").toArray();
+      expect(kept).toHaveLength(2);
       expect(kept[1]!.retain_until).toBeLessThanOrEqual(Date.now() + 3_600_000);
     });
-    await new Promise(resolve => setTimeout(resolve, 60));
+    await new Promise(resolve => setTimeout(resolve, FIRST_RETENTION_MS + 100));
     // The alarm is due: the runtime may already have run it, so run it if it has not.
     await runDurableObjectAlarm(spool);
     // Read the table directly (an export would purge on its own): the alarm deleted the expired
     // event and set itself for the next one.
     await runInDurableObject(spool, async (_instance, state) => {
-      expect(state.storage.sql.exec<{ wire: string }>("SELECT wire FROM events").toArray().map(row => row.wire))
-          .toEqual(['{"n":2}']);
-      expect(await state.storage.getAlarm()).not.toBeNull();
+      let kept = state.storage.sql.exec<{ wire: string, retain_until: number }>(
+          "SELECT wire, retain_until FROM events").toArray();
+      expect(kept.map(row => row.wire)).toEqual(['{"n":2}']);
+      expect(await state.storage.getAlarm()).toBe(kept[0]!.retain_until);
     });
   });
 
