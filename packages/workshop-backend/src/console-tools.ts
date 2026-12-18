@@ -9,6 +9,7 @@
 // declared identifier (a tool or input property name: at most 48 letters, digits and underscores,
 // as parseWidgetTools admits them), and never any other authored text or an exception's text.
 
+import type { CaptureOriginLink } from "./infereval-capture";
 import type { WorkpieceId } from "@gadgets/workshop-shared/api";
 import type { ConsoleFrozenCommand, ConsoleWidgetEntry, OperateConsoleRead } from "@gadgets/workshop-shared/operate-console";
 import { WIDGET_COMMANDS, type WidgetToolDeclaration } from "@gadgets/workshop-shared/widget-tools";
@@ -53,6 +54,8 @@ export type ConsoleToolCallRequest = ConsoleToolListRequest & {
   tool: string;
   /** The input, plain JSON of at most 512 bytes, serialized. */
   inputJson: string;
+  /** The operate agent's captured turn and call that asked, linked from a command's evidence. */
+  captureOrigin?: CaptureOriginLink;
 };
 
 /**

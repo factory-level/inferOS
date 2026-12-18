@@ -130,9 +130,11 @@ import type { Usage } from "@earendil-works/pi-ai";
 import {
   LanguageModelGatekeeperProps,
   getModel,
+  type ModelHandle,
   UserGatewayRouting,
 } from "./ai-models";
 import { AgentTurnError, completeText } from "./ai-invoke";
+import type { LanguageModelBindingImpl } from "./ai-models";
 import {
   AiGatewayLogRetryableError,
   getAiGatewayConfig,
@@ -169,8 +171,10 @@ import { AutoApprovalDrainer, autoApprovalRule, enablerHasBuild, manualOnly, NO_
 import { collectSlashCommands, invokeSlashCommand } from "./slash-commands";
 import { createWorkshopLogger, obsContext } from "./observability";
 import { traceAgentTurn, traceToolApproval } from "./agent-tracing";
-import { type ActionCaptureOrigin, type CapturePolicyAccount, policyScope, resolveRunScope,
-  type ScopedConnection, scopedConnection, type TurnCapture, workshopCapture } from "./infereval-capture";
+import type { Capture, CaptureAttempt } from "@inferlab/infereval-capture";
+import { type ActionCaptureOrigin, CapturedModelBinding, type CaptureOriginLink, type CapturePolicyAccount, type CaptureSource,
+  inAttempt, oneShotHandle, policyScope, resolveRunScope, type RunCaptureScope, type ScopedConnection,
+  scopedConnection, type TurnCapture, workshopCapture } from "./infereval-capture";
 import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 import type { ChatGatewayRpcTarget, SubmitExternalMessageResult } from "@gadgets/workshop-shared/external-message-gateway";
 import { createOperateSessionError, OPERATE_SESSION_ERROR_CODES, WIDGET_SEARCH_LIMIT, type BoundViewDescription, type GadgetExportFormat, type GovernedSessionHandle, type WorkspaceReadiness } from "@gadgets/workshop-shared/api";
@@ -7506,21 +7510,119 @@ class OverseerImpl implements AgentHooks {
       this.users.get(this.users.idFromString(account.userId))
           .readCapturePolicy(account.accountId, app, spaceId);
 
+  // The capture and the run scope for work over `targets`, when capture is installed and those
+  // connections name exactly one verified Space (resolveRunScope); otherwise undefined.
+  #captureScopeFor(targets: readonly WorkpieceId[], initiatorUserId: string | undefined)
+      : {capture: Capture, scope: RunCaptureScope} | undefined {
+    let capture = workshopCapture(this.env);
+    if (!capture) return undefined;
+    let connections = targets.flatMap(id => this.storage.gatekeepers.get(id)?.capture ?? []);
+    let scope = resolveRunScope(connections, initiatorUserId);
+    return scope && {capture, scope};
+  }
+
+  // A prepared source for work over `targets` (see #captureScopeFor), named `entrypoint`.
+  async #captureSourceFor(targets: readonly WorkpieceId[], initiatorUserId: string | undefined,
+      entrypoint: string, native: Record<string, string> = {})
+      : Promise<{capture: Capture, source: CaptureSource, scope: RunCaptureScope} | undefined> {
+    let found = this.#captureScopeFor(targets, initiatorUserId);
+    if (!found) return undefined;
+    let source = await found.capture.source(policyScope(found.scope, this.#readCapturePolicy),
+        entrypoint, {workspace_id: this.ctx.id.toString(), ...native});
+    return {...found, source};
+  }
+
+  // What a chat's work can reach: its seeded bindings, or, before its first turn seeds them, the
+  // workspace's default binding list the seed will copy.
+  #chatCaptureTargets(chatId: number): WorkpieceId[] {
+    return Object.values(this.getChatAgentContext(chatId).bindings ?? this.defaultBindingList());
+  }
+
+  // What a gadget's code can reach: its visible bindings.
+  #gadgetCaptureTargets(gadgetId: WorkpieceId | undefined, chatId?: number): WorkpieceId[] {
+    let id = gadgetId ?? this.defaultGadgetId;
+    if (id === undefined) return [];
+    try {
+      return this.visibleBindings(this.getGadgetRecord(id), chatId).map(([, edge]) => edge.target);
+    } catch {
+      return [];
+    }
+  }
+
+  // A quick-model handle whose requests are each a one-shot capture over `targets`, or `handle`
+  // itself when there is nothing to attribute them to.
+  async #oneShotHandle(handle: ModelHandle, targets: readonly WorkpieceId[], purpose: string,
+      native: Record<string, string>): Promise<ModelHandle> {
+    let found = await this.#captureSourceFor(targets, undefined, `overseer.helper.${purpose}`, native)
+        .catch(() => undefined);
+    return found ? oneShotHandle(handle, found.capture, found.source, purpose) : handle;
+  }
+
+  // The runs of this workspace now under way as capture attempts, by delivery id, so what their
+  // code observes is recorded in them (authorizeObservation).
+  #runAttempts = new Map<number, CaptureAttempt>();
+
+  // Runs `invoke` as one capture attempt over `targets` (inAttempt), registered under `deliveryId`
+  // while it runs, when there is one.
+  async captureAttempt<T>(targets: readonly WorkpieceId[], entrypoint: string,
+      ids: {runId?: string, jobId?: string, deliveryId?: number}, native: Record<string, string>,
+      invoke: () => Promise<T>, statusOf?: (result: T) => string): Promise<T> {
+    let found = this.#captureScopeFor(targets, undefined);
+    let attempt = found && await found.capture.attempt(
+        {scope: policyScope(found.scope, this.#readCapturePolicy), ...(ids.jobId ? {jobId: ids.jobId} : {})},
+        entrypoint, ids.runId, {workspace_id: this.ctx.id.toString(), ...native}).catch(() => undefined);
+    if (attempt && ids.deliveryId !== undefined) this.#runAttempts.set(ids.deliveryId, attempt);
+    try {
+      return await inAttempt(attempt, {type: "run.started"}, invoke, statusOf);
+    } finally {
+      if (ids.deliveryId !== undefined && this.#runAttempts.get(ids.deliveryId) === attempt) {
+        this.#runAttempts.delete(ids.deliveryId);
+      }
+      if (attempt) this.ctx.waitUntil(found!.capture.flush());
+    }
+  }
+
+  // An observation (A1) recorded in the capture of the work that made it: an agent's open turn,
+  // under the call running then, or the attempt of the run whose code made it. Other callers (a
+  // person, a gadget's page) run no measured work, so theirs record nothing.
+  #captureObservation(record: ActionRecord & {type: "observation"}, caller: GatekeeperCaller): void {
+    let payload = {
+      name: gatekeeperVendorId(this.storage.gatekeepers.get(record.gatekeeperId)) ?? "unknown",
+      title: record.description.title,
+    };
+    if (caller.from === "agent") {
+      let turn = this.#turnCaptures.get(caller.chatId);
+      turn?.run.emit("tool.authorized", payload, {
+        action_id: String(record.id), ...(turn.currentCallId ? {parent_call_id: turn.currentCallId} : {}),
+      });
+      return;
+    }
+    let deliveryId = caller.from === "systemRun" ? caller.deliveryId
+        : caller.from === "gadget" ? caller.run?.deliveryId : undefined;
+    if (deliveryId !== undefined) this.#runAttempts.get(deliveryId)?.emit("tool.authorized", payload);
+  }
+
+  // One firing of hook `record` that no person asked for (H1, H2): its call of the gadget's code is
+  // one attempt over the gadget's connections. A scheduled task's delivery is such a firing.
+  captureHookFiring<T>(record: BoundHookRecord, method: string | null, invoke: () => Promise<T>): Promise<T> {
+    return this.captureAttempt(this.#gadgetCaptureTargets(record.gadgetId), "overseer.hook", {},
+        {hook_id: String(record.id), ...(record.vendorId ? {vendor: record.vendorId} : {}),
+          ...(method ? {method} : {})}, invoke);
+  }
+
   // AgentHooks: opens the turn's capture when its bindings name exactly one verified Space and the
   // policy read through that connection admits it (infereval-capture.ts); otherwise nothing.
   async openTurnCapture(chatId: number, targets: readonly WorkpieceId[])
       : Promise<TurnCapture | undefined> {
     let resumed = this.#resumedCaptures.delete(chatId);
-    let capture = workshopCapture(this.env);
     let record = this.storage.activeAgents.get(chatId);
-    if (!capture || !record) return undefined;
-    let connections = targets.flatMap(id => this.storage.gatekeepers.get(id)?.capture ?? []);
-    let scope = resolveRunScope(connections, record.initiatorUserId);
-    if (!scope) return undefined;
-    let workspaceId = this.ctx.id.toString();
-    let source = await capture.source(policyScope(scope, this.#readCapturePolicy),
+    if (!record) return undefined;
+    let found = await this.#captureSourceFor(targets, record.initiatorUserId,
         record.callbackInitiated ? "overseer.agent.callback" : "overseer.agent.turn",
-        {workspace_id: workspaceId, chat_id: String(chatId)});
+        {chat_id: String(chatId)});
+    if (!found) return undefined;
+    let {capture, source, scope} = found;
+    let workspaceId = this.ctx.id.toString();
     let run = capture.session(source, {
       runId: record.captureRunId ?? crypto.randomUUID(),
       episodeId: `${workspaceId}:${chatId}`,
@@ -7547,6 +7649,10 @@ class OverseerImpl implements AgentHooks {
   // Records the approval request of an action an agent's captured turn submitted, and keeps the run
   // and call on the record so the decision joins them later (captureActionDecision).
   #captureActionRequest(record: ActionRecord): void {
+    if (record.type === "action" && record.caller.from === "operateAgent") {
+      this.#captureCommandRequest(record, record.caller);
+      return;
+    }
     if (record.type !== "action" || record.caller.from !== "agent") return;
     let turn = this.#turnCaptures.get(record.caller.chatId);
     if (!turn) return;
@@ -7557,6 +7663,36 @@ class OverseerImpl implements AgentHooks {
     };
     turn.run.approval.requested(callId ?? `action:${record.id}`, record.description.title,
         {resource: record.resourceTitle}, {link: {action_id: String(record.id)}});
+  }
+
+  // A command the operate agent asked for here on a person's behalf (A6): its own run under this
+  // workspace's verified scope for the command's connection, linked to the agent's turn and call
+  // or to the personal workflow run that asked. Its decision joins that run (captureActionDecision).
+  #captureCommandRequest(record: ActionRecord & {type: "action"},
+      caller: Extract<GatekeeperCaller, {from: "operateAgent"}>): void {
+    let found = this.#captureScopeFor([record.gatekeeperId], caller.userId);
+    if (!found) return;
+    let runId = crypto.randomUUID();
+    let origin = caller.captureOrigin ??
+        (caller.personalWorkflowStep ? {runId: caller.personalWorkflowStep.runId} : undefined);
+    record.captureOrigin = {runId, episodeId: runId, scope: found.scope};
+    let {capture, scope} = found;
+    this.ctx.waitUntil((async () => {
+      let source = await capture.source(policyScope(scope, this.#readCapturePolicy), "overseer.console.command",
+          {workspace_id: this.ctx.id.toString(), action_id: String(record.id)});
+      let run = capture.session(source, {runId});
+      run.approval.requested(`action:${record.id}`, record.description.title,
+          {resource: record.resourceTitle}, {link: {
+            action_id: String(record.id),
+            ...(origin ? {origin_run_id: origin.runId} : {}),
+            ...(origin?.callId ? {origin_call_id: origin.callId} : {}),
+          }});
+      run.terminal("approval_requested");
+      run.seal();
+      await capture.flush();
+    })().catch(error => logger.warn("failed to capture a console command request", {
+      event: "infereval.capture.command.failed", error,
+    })));
   }
 
   // Records the decision on an action a captured turn submitted, as a new epoch of that run: the
@@ -8005,18 +8141,25 @@ class OverseerImpl implements AgentHooks {
       // As it starts, whatever started it (FAC-123): a duplicate's connections must be set up now.
       this.requireHookBound(hookId);
       this.startWorkflowRunProposals(deliveryId);
-      if (delivery.executedAs) {
-        returned = await Promise.race([this.runAssignedDelivery(hookId,
-            { deliveryId, commitId: delivery.commitId, credentialRef: delivery.executedAs.credentialRef }, method, args),
-          timedOut]);
-      } else {
+      // One capture attempt per execution (H3, and a requested run over the gadget's bindings).
+      let executedAs = delivery.executedAs;
+      returned = await this.captureAttempt(
+          this.#gadgetCaptureTargets(this.storage.boundHooks.get(hookId)?.gadgetId),
+          executedAs ? "overseer.system-run" : "overseer.workflow-run",
+          {...(delivery.run ? {runId: delivery.run.runId} : {}), jobId: String(deliveryId), deliveryId},
+          {hook_id: String(hookId), delivery_id: String(deliveryId)}, async () => {
+        if (executedAs) {
+          return await Promise.race([this.runAssignedDelivery(hookId,
+              { deliveryId, commitId: delivery.commitId, credentialRef: executedAs.credentialRef }, method, args),
+            timedOut]);
+        }
         // The manager's (a): from the pinned commit, in a run-scoped worker over the gadget's own
         // connections, naming the run, never the gadget's live hook code.
         let requester = await requireRunRequester(this, hookId, deliveryId);
         requester.revalidate();
-        returned = await Promise.race([runGadgetBindingsDelivery(this.#systemRunHost(), hookId,
+        return await Promise.race([runGadgetBindingsDelivery(this.#systemRunHost(), hookId,
             { deliveryId, commitId: delivery.commitId }, method, args, requester), timedOut]);
-      }
+      });
     } catch (thrown) {
       error = thrown ?? new Error("The run failed.");
     } finally {
@@ -8679,6 +8822,7 @@ class OverseerImpl implements AgentHooks {
 
     this.storage.actions.put(record);
     this.#associateAction(caller, actionId);
+    this.#captureObservation(record, caller);
 
     if (sharing && baseline) {
       let affected = sharing.computeAffectedByOwnerInvitesOnly(baseline);
@@ -9525,8 +9669,33 @@ class OverseerImpl implements AgentHooks {
       // @ts-expect-error NativeRpcStub still has infinite recursion problems, fixed in Cap'n Web.
       return new NativeRpcStub(binding) as RpcStub<Session>;
     }
-    // @ts-expect-error TODO: Remove annotation when Cap'n Web fixes cyclic type issues
-    return await facet.startSession(new ApprovalQueueImpl(this, id, caller));
+    // Unknown until it is returned as the caller's session type: Cap'n Web's cyclic stub types are
+    // too deep to compare here.
+    let session: unknown = await facet.startSession(new ApprovalQueueImpl(this, id, caller));
+    // A gadget's or an agent's model binding (M6): each run is a model epoch of its caller's scope.
+    if (record?.creationSpec?.type === "aiModel" && workshopCapture(this.env)) {
+      let {modelName, provider} = record.creationSpec;
+      let targets = this.#callerCaptureTargets(caller);
+      let native = {...callerCaptureNative(caller), connection_id: String(id)};
+      // The session a model binding's gatekeeper starts (ai-models.ts).
+      let binding = new CapturedModelBinding(session as LanguageModelBindingImpl,
+          {id: modelName, provider},
+          () => this.#captureSourceFor(targets, undefined, "gadget.model-binding", native));
+      // @ts-expect-error NativeRpcStub still has infinite recursion problems, fixed in Cap'n Web.
+      return new NativeRpcStub(binding) as RpcStub<Session>;
+    }
+    return session as RpcStub<Session>;
+  }
+
+  // What the code behind `caller` can reach, for attributing its model calls (see
+  // #captureScopeFor). A person's own calls and the operate agent's attribute nothing.
+  #callerCaptureTargets(caller: GatekeeperCaller): WorkpieceId[] {
+    switch (caller.from) {
+      case "agent": return this.#chatCaptureTargets(caller.chatId);
+      case "gadget": return this.#gadgetCaptureTargets(caller.gadgetId, caller.chatId);
+      case "systemRun": return this.#gadgetCaptureTargets(this.storage.boundHooks.get(caller.hookId)?.gadgetId);
+      default: return [];
+    }
   }
 
   assertSpawnerCallScope(id: WorkpieceId, caller: GatekeeperCaller): AiChatAgentContext | undefined {
@@ -11100,9 +11269,12 @@ class OverseerImpl implements AgentHooks {
   // fall back to a deterministic name.
   async generateBindingName(
       subject: string, takenNames: Set<string>,
-      quick: {config: AiModelConfig, initiator: AiChatAuthorInfo}): Promise<string | undefined> {
+      quick: {config: AiModelConfig, initiator: AiChatAuthorInfo},
+      chatId?: number): Promise<string | undefined> {
     try {
-      let model = getModel(this.env, quick.config, quick.initiator);
+      let model = await this.#oneShotHandle(getModel(this.env, quick.config, quick.initiator),
+          chatId === undefined ? Object.values(this.defaultBindingList()) : this.#chatCaptureTargets(chatId),
+          "binding-name", chatId === undefined ? {} : {chat_id: String(chatId)});
       let result = await completeText(model, {
         signal: AbortSignal.timeout(10_000),
         prompt:
@@ -11342,7 +11514,7 @@ class OverseerImpl implements AgentHooks {
           let existing = nameByTarget.get(target);
           if (existing !== undefined) return existing;
         }
-        let name = quick ? await this.generateBindingName(subject, taken, quick) : undefined;
+        let name = quick ? await this.generateBindingName(subject, taken, quick, chatId) : undefined;
         if (name === undefined) {
           let suggested: string | undefined;
           if (target !== undefined && this.storage.gatekeepers.get(target)) {
@@ -11937,9 +12109,9 @@ class OverseerImpl implements AgentHooks {
                             modelConfig: AiModelConfig,
                             initiator: AiChatAuthorInfo): Promise<void> {
     try {
-      let model = getModel(this.env, modelConfig, initiator, {
+      let model = await this.#oneShotHandle(getModel(this.env, modelConfig, initiator, {
         metadata: { source: "thread-title", gadgetId: this.ctx.id.toString(), chatId },
-      });
+      }), this.#chatCaptureTargets(chatId), "thread-title", {chat_id: String(chatId)});
 
       let result = await completeText(model, {
         // TODO: Is there a better way to convince the LLM just to summarize and not to follow
@@ -11994,9 +12166,9 @@ class OverseerImpl implements AgentHooks {
         }
       }
 
-      let model = getModel(this.env, modelConfig, initiator, {
+      let model = await this.#oneShotHandle(getModel(this.env, modelConfig, initiator, {
         metadata: { source: "gadget-title", gadgetId: this.ctx.id.toString(), chatId },
-      });
+      }), this.#chatCaptureTargets(chatId), "gadget-title", {chat_id: String(chatId)});
 
       let gadgetTitle = await completeText(model, {
         prompt: "Below is the log of a chat session that led to a coding agent writing " +
@@ -14621,7 +14793,14 @@ class OverseerImpl implements AgentHooks {
     try {
       let store = this.personalWorkflowStore();
       for (let active of store.activeRuns()) {
-        if (active.state === "running") await this.#advancePersonalWorkflowRun(store, active);
+        if (active.state === "running") {
+          // One capture attempt per advance (H4); each step's approval is captured where it is
+          // requested, in its console's workspace, linked to this run (#captureActionRequest).
+          await this.captureAttempt(Object.values(this.defaultBindingList()), "overseer.personal-workflow",
+              {runId: active.runId, jobId: String(active.actionId)}, {personal_workflow_run_id: active.runId},
+              () => this.#advancePersonalWorkflowRun(store, active),
+              () => store.getRun(active.runId)?.state ?? "unknown");
+        }
         let run = store.getRun(active.runId);
         if (run?.reportDue !== undefined && run.reportDue <= now) await this.#reportPersonalWorkflowRun(store, run, now);
       }
@@ -15223,7 +15402,8 @@ class OverseerImpl implements AgentHooks {
 
     attempt.ran = true;
     let requester: GatekeeperCaller = {from: "operateAgent", userId: caller.userId, profileId: caller.profileId,
-      sessionWorkspaceId: caller.sessionWorkspaceId, name: personName};
+      sessionWorkspaceId: caller.sessionWorkspaceId, name: personName,
+      ...(request.captureOrigin ? {captureOrigin: request.captureOrigin} : {})};
     let payload = {widgetId: entry.gadgetId, tool: command.name};
     let receipt;
     try {
@@ -15406,7 +15586,8 @@ class OverseerImpl implements AgentHooks {
    * before calling. The 10 s deadline starts here; the console and revision come from the owner's
    * page; `input` must be plain JSON of at most 512 bytes.
    */
-  async callSessionConsoleTool(widgetId: WorkpieceId, tool: string, input: unknown): Promise<ConsoleToolOutcome> {
+  async callSessionConsoleTool(widgetId: WorkpieceId, tool: string, input: unknown, chatId?: number)
+      : Promise<ConsoleToolOutcome> {
     let deadlineAt = Date.now() + CONSOLE_TOOL_DEADLINE_MS;
     try {
       let session = await this.#sessionConsole();
@@ -15414,8 +15595,10 @@ class OverseerImpl implements AgentHooks {
       let problem = plainJsonProblem(input, WIDGET_TOOL_LIMITS.inputBytes);
       if (problem !== null) return consoleToolFailure(`The tool input is not valid: ${problem}.`);
       let {owner, open, caller, workspace} = session;
+      let turn = chatId === undefined ? undefined : this.#turnCaptures.get(chatId);
+      let captureOrigin = turn && {runId: turn.run.runId, ...(turn.currentCallId ? {callId: turn.currentCallId} : {})};
       let outcome = await workspace.invokeConsoleTool(caller, {consoleId: open.consoleId, revision: open.revision,
-        gadgetId: widgetId, tool, inputJson: JSON.stringify(input), deadlineAt});
+        gadgetId: widgetId, tool, inputJson: JSON.stringify(input), deadlineAt, ...(captureOrigin ? {captureOrigin} : {})});
       return await this.#sessionConsoleStillOpen(owner, open)
           ? outcome : consoleToolFailure(CONSOLE_CHANGED_DURING_CALL);
     } catch {
@@ -16661,6 +16844,8 @@ type GatekeeperCaller = {
    * where it came from, never authority; it is still decided by the console's builders.
    */
   personalWorkflowStep?: { runId: string; index: number };
+  /** The operate agent's captured turn and call that asked (FAC-451): evidence only. */
+  captureOrigin?: CaptureOriginLink;
 };
 
 type GatekeeperLoopbackProps = {
@@ -18307,7 +18492,7 @@ class OverseerClientInterface extends RpcTarget implements Overseer {
           () => this.#clientUser.getChatContext(null), this.impl.logger);
       if (userMeta.quickModel) {
         bindingName = await this.impl.generateBindingName(
-            title, taken, {config: userMeta.quickModel, initiator: userMeta.profile});
+            title, taken, {config: userMeta.quickModel, initiator: userMeta.profile}, chatId);
       }
       bindingName ??= fallbackBindingName("GADGET", name => taken.has(name));
     } else if (chatNames?.has(bindingName)) {
@@ -22144,6 +22329,19 @@ function makeQueuedRunCallback(impl: OverseerImpl, hookId: number, deliveryId: n
   }));
 }
 
+// The native ids a capture names for `caller`: never a person's id.
+function callerCaptureNative(caller: GatekeeperCaller): Record<string, string> {
+  switch (caller.from) {
+    case "agent": return {chat_id: String(caller.chatId)};
+    case "gadget": return {
+      ...(caller.gadgetId !== undefined ? {gadget_id: String(caller.gadgetId)} : {}),
+      ...(caller.run ? {hook_id: String(caller.run.hookId), delivery_id: String(caller.run.deliveryId)} : {}),
+    };
+    case "systemRun": return {hook_id: String(caller.hookId), delivery_id: String(caller.deliveryId)};
+    default: return {};
+  }
+}
+
 // A firing no person asked for; a requested run takes makeQueuedRunCallback instead (FAC-112).
 function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcStub<RpcTarget> {
   // The proxy target must be callable for the `apply` trap to ever fire (a Proxy over a
@@ -22161,7 +22359,8 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
       // Paused once its lifecycle says so (FAC-117), before the gatekeeper's disable lands.
       impl.requireTriggerStarts(hookId);
       impl.requireHookBound(hookId);
-      return Reflect.apply(record.callback as any, undefined, args);
+      return impl.captureHookFiring(record, null,
+          async () => Reflect.apply(record.callback as any, undefined, args));
     },
     get(_target, prop) {
       // All wildcard properties of a stub appear as functions, so `then` must come back
@@ -22172,7 +22371,8 @@ function makeHookFiringCallback(impl: OverseerImpl, hookId: number): NativeRpcSt
         let record = requireLiveHook(impl, hookId);
         impl.requireTriggerStarts(hookId);
         impl.requireHookBound(hookId);
-        return Reflect.apply((record.callback as any)[prop], record.callback, args);
+        return impl.captureHookFiring(record, prop,
+            async () => Reflect.apply((record.callback as any)[prop], record.callback, args));
       };
     },
     getPrototypeOf() {

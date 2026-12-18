@@ -20,7 +20,9 @@ import { AiChatAuthorInfo, AiModelConfig, SUGGESTED_MODELS, WORKERS_AI_OUTPUT_LI
   from "@gadgets/workshop-shared/api";
 import { traceChat } from "./agent-tracing.js";
 import { AiGatewayConfig, getAiGatewayConfig, type AiGatewayLogRoute } from "./ai-gateway.js";
-import { completeText } from "./ai-invoke.js";
+import { completeMessage, completeText, messageText } from "./ai-invoke.js";
+import type { ModelCompletion } from "@inferlab/infereval-capture";
+import { piCompletion } from "./infereval-capture.js";
 import { modelBindingRefusal, modelNotOfferedMessage } from "./model-allowlist.js";
 import { bridgePdfAttachments } from "./chat-attachment-pdf.js";
 import { openAiBridgeRequest } from './openai-plugin.js';
@@ -815,7 +817,8 @@ export class LanguageModelGatekeeper
 }
 
 @validateRpc()
-class LanguageModelBindingImpl extends RpcTarget implements LanguageModelBinding {
+/** A model binding's session: the gadget-facing `run`, plus what the Overseer measures it by. */
+export class LanguageModelBindingImpl extends RpcTarget implements LanguageModelBinding {
   constructor(private model: ModelHandle) {
     super();
   }
@@ -828,5 +831,16 @@ class LanguageModelBindingImpl extends RpcTarget implements LanguageModelBinding
       prompt: options.prompt,
       systemPrompt: options.systemPrompt,
     });
+  }
+
+  /**
+   * `run`, with what the request measured (InferEval capture, FAC-451): pi's completion, the
+   * answering model and price included. The Overseer calls it in place of `run` when it captures the
+   * binding; the gadget's own binding then offers only `run`.
+   */
+  async runMeasured(options: {prompt: string, systemPrompt?: string})
+      : Promise<{text: string, completion: ModelCompletion}> {
+    let message = await completeMessage(this.model, {prompt: options.prompt, systemPrompt: options.systemPrompt});
+    return {text: messageText(message), completion: piCompletion(this.model, this.model.model, message)};
   }
 }

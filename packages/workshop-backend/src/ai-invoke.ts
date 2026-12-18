@@ -1,4 +1,4 @@
-import type { Message, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, Usage } from "@earendil-works/pi-ai";
 import type { ModelHandle } from "./ai-models.js";
 import type { OpenAiPluginError } from '@gadgets/workshop-shared/openai-plugin';
 
@@ -50,14 +50,29 @@ export function httpStatusFromError(errorMessage: string, response: ModelHandle[
  * of them benefit from extended thinking; pre-pi, these calls never configured thinking either).
  * Throws AgentTurnError on provider failure, or the abort reason when `signal` fired.
  */
-export async function completeText(handle: ModelHandle, args: {
+export async function completeText(handle: ModelHandle, args: CompleteArgs): Promise<string> {
+  return messageText(await completeMessage(handle, args));
+}
+
+type CompleteArgs = {
   systemPrompt?: string;
   /** Convenience: wraps into a single user message. Exactly one of `prompt`/`messages` required. */
   prompt?: string;
   messages?: Message[];
   maxTokens?: number;
   signal?: AbortSignal;
-}): Promise<string> {
+};
+
+/** The text of an assistant message's text blocks, joined. */
+export function messageText(message: AssistantMessage): string {
+  return message.content
+      .filter(block => block.type === "text")
+      .map(block => block.text)
+      .join("");
+}
+
+/** `completeText`, keeping the whole answered message (its usage, cost and answering model). */
+export async function completeMessage(handle: ModelHandle, args: CompleteArgs): Promise<AssistantMessage> {
   const messages: Message[] = args.messages ??
       [{ role: "user", content: args.prompt ?? "", timestamp: Date.now() }];
   const stream = await handle.stream(handle.model, {
@@ -76,8 +91,5 @@ export async function completeText(handle: ModelHandle, args: {
     throw new AgentTurnError(handle.planError?.message ?? errorMessage,
       httpStatusFromError(errorMessage, handle.lastResponse), handle.planError);
   }
-  return message.content
-      .filter(block => block.type === "text")
-      .map(block => block.text)
-      .join("");
+  return message;
 }

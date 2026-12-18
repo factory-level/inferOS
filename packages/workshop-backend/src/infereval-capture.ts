@@ -11,10 +11,14 @@
 
 import { type AssistantMessage, calculateCost, type Context, type Message, type Model, type ModelCostRates,
   type Usage } from "@earendil-works/pi-ai";
+import { RpcTarget } from "cloudflare:workers";
+import { validateRpc } from "capnweb-validate";
 import {
   type Capture,
   type CaptureCollectorConfig,
+  type CaptureAttempt,
   type CaptureRun,
+  type ModelCompletion,
   type CaptureSink,
   type CaptureSinkHost,
   createCapture,
@@ -24,10 +28,14 @@ import {
 import type { PriceReceipt } from "@inferlab/infereval-capture/shared";
 import type { GatekeeperCaptureScope } from "@gadgets/workshop-shared/gatekeeper";
 import { z } from "zod";
-import type { ModelHandle } from "./ai-models";
+import type { LanguageModelBinding } from "./ai-model-binding";
+import type { LanguageModelBindingImpl, ModelHandle } from "./ai-models";
 import { createWorkshopLogger } from "./observability";
 
 const logger = createWorkshopLogger("workshop.infereval-capture");
+
+/** A prepared capture source: who a run is attributed to and under which policy. */
+export type CaptureSource = Awaited<ReturnType<Capture["source"]>>;
 
 /** The app and runtime every Workshop source names. */
 export const CAPTURE_APP = "inferos";
@@ -86,14 +94,16 @@ export type ScopedConnection = {
 /**
  * The single company and Space among a run's verified connections, or undefined when there is
  * none or more than one (then nothing is captured: a run is never attributed by guesswork). The
- * principal is the one a connection made by the run's own initiator reports; without one, none.
+ * principal is the one a connection made by the run's own initiator reports; without one (or for a
+ * run no person started), none.
  */
-export function resolveRunScope(connections: readonly ScopedConnection[], initiatorUserId: string)
+export function resolveRunScope(connections: readonly ScopedConnection[],
+    initiatorUserId: string | undefined)
     : RunCaptureScope | undefined {
   let spaces = new Set(connections.map(({captureScope: {companyId, spaceId}}) =>
       JSON.stringify([companyId, spaceId])));
   if (spaces.size !== 1) return undefined;
-  let own = connections.find(connection =>
+  let own = initiatorUserId === undefined ? undefined : connections.find(connection =>
       connection.connectedBy.userId === initiatorUserId && connection.captureScope.principalId);
   let chosen = own ?? connections[0]!;
   return {
@@ -223,6 +233,13 @@ export type TurnCapture = {
   currentCallId?: string;
 };
 
+/**
+ * The agent turn and call a request another workspace serves came from (an Operate agent's console
+ * command, a personal workflow's step): a link for its evidence, never authority, and never its
+ * scope, which the serving workspace resolves from its own verified connections.
+ */
+export type CaptureOriginLink = {runId: string; callId?: string};
+
 /** What an action submitted during a turn records, so its later decision joins the same run. */
 export type ActionCaptureOrigin = {
   runId: string;
@@ -293,35 +310,127 @@ export function piPrice(handle: ModelHandle, model: Model<any>, message: Assista
 
 
 /**
+ * What one answered pi request measured, as the package records it: its output, usage, finish
+ * reason, the model that answered and pi's price (`piPrice`).
+ */
+export function piCompletion(handle: ModelHandle, model: Model<any>, message: AssistantMessage): ModelCompletion {
+  return {
+    output: assistantOutput(message),
+    usage: message.usage,
+    finish_reason: message.stopReason,
+    answered: {provider: message.provider, model: message.model},
+    price: piPrice(handle, model, message),
+  };
+}
+
+/**
  * Wraps a handle's `stream` so each request it makes is recorded on `run` as one model call. The
  * wrapper inherits the handle (so `lastResponse` and `planError`, which the handle sets on itself,
  * read through), and observes `result()` without consuming the stream the caller reads.
  */
+// What a model request records: never the system prompt itself, only its size.
+function modelRequest(model: {id: string, provider: string}, context: Context, purpose?: string) {
+  return {
+    model: model.id,
+    provider: model.provider,
+    ...(purpose ? {purpose} : {}),
+    ...(context.systemPrompt !== undefined ? {system_prompt_chars: context.systemPrompt.length} : {}),
+    message_count: context.messages.length,
+    input: newInput(context.messages),
+  };
+}
+
+/**
+ * A one-shot product helper's model handle (a title, a binding name): each request it makes is its
+ * own canonical model epoch under `source` (`Capture.model`). The request itself is unchanged, and
+ * a capture failure never fails it.
+ */
+export function oneShotHandle(handle: ModelHandle, capture: Capture, source: CaptureSource,
+    purpose: string): ModelHandle {
+  if (!capture.allowed(source) || source.capture_policy?.mode === "off") return handle;
+  let wrapped: ModelHandle = Object.create(handle);
+  wrapped.stream = (model, context: Context, options) => {
+    let stream = handle.stream(model, context, options);
+    void capture.model(source, "chat", () => modelRequest(model, context, purpose), async () => {
+      let message = await stream.result();
+      if (message.stopReason === "error" || message.stopReason === "aborted") throw modelFailure(message);
+      return message;
+    }, {
+      requested: {provider: model.provider, model: model.id},
+      completion: message => piCompletion(handle, model, message),
+    }).catch(() => {});
+    return stream;
+  };
+  return wrapped;
+}
+
+/**
+ * A gadget's AI model binding (`LanguageModelBinding`), each `run` observed as one canonical model
+ * epoch under the source `sourceFor` resolves for its caller, when it resolves one, with the model
+ * session's own measurement (`runMeasured`: models, usage and pi's price). The gadget still sees
+ * only the text. A capture failure never fails the call.
+ */
+@validateRpc()
+export class CapturedModelBinding extends RpcTarget implements LanguageModelBinding {
+  constructor(private inner: Pick<LanguageModelBindingImpl, "run" | "runMeasured">,
+      private model: {id: string, provider: string},
+      private sourceFor: () => Promise<{capture: Capture, source: CaptureSource} | undefined>) {
+    super();
+  }
+
+  [Symbol.dispose](): void {
+    (this.inner as Partial<Disposable>)[Symbol.dispose]?.();
+  }
+
+  async run(options: {prompt: string, systemPrompt?: string}): Promise<string> {
+    let observed = await this.sourceFor().catch(() => undefined);
+    if (!observed) return await this.inner.run(options);
+    let context: Context = {
+      ...(options.systemPrompt !== undefined ? {systemPrompt: options.systemPrompt} : {}),
+      messages: [{role: "user", content: options.prompt, timestamp: Date.now()}],
+    };
+    return await observed.capture.model(observed.source, "chat",
+        () => modelRequest(this.model, context, "gadget-binding"),
+        () => this.inner.runMeasured(options),
+        {requested: {provider: this.model.provider, model: this.model.id}, completion: measured => measured.completion})
+        .then(measured => measured.text);
+  }
+}
+
+/**
+ * Runs `invoke` as one worker attempt (a hook firing, a workflow run): `native.event` `started`,
+ * then exactly one terminal, `statusOf` its result (default `completed`) or `failed`, and the seal.
+ * Without an attempt it only invokes. The result is `invoke`'s own; capture never changes it.
+ */
+export async function inAttempt<T>(attempt: CaptureAttempt | undefined, started: Record<string, unknown>,
+    invoke: () => Promise<T>, statusOf: (result: T) => string = () => "completed"): Promise<T> {
+  if (!attempt) return await invoke();
+  attempt.emit("native.event", started);
+  try {
+    let result = await invoke();
+    attempt.finish(statusOf(result));
+    return result;
+  } catch (error) {
+    attempt.fail(error, "failed");
+    throw error;
+  } finally {
+    attempt.seal();
+  }
+}
+
 export function capturedHandle(handle: ModelHandle, run: CaptureRun,
     operation: "agent-step" | "chat", purpose?: string): ModelHandle {
   if (!run.recording) return handle;
   let wrapped: ModelHandle = Object.create(handle);
   wrapped.stream = (model, context: Context, options) => {
-    let observation = run.model(operation, {
-      model: model.id,
-      provider: model.provider,
-      ...(purpose ? {purpose} : {}),
-      ...(context.systemPrompt !== undefined ? {system_prompt_chars: context.systemPrompt.length} : {}),
-      message_count: context.messages.length,
-      input: newInput(context.messages),
-    }, {requested: {provider: model.provider, model: model.id}});
+    let observation = run.model(operation, modelRequest(model, context, purpose),
+        {requested: {provider: model.provider, model: model.id}});
     let stream = handle.stream(model, context, options);
     void stream.result().then(message => {
       if (message.stopReason === "error" || message.stopReason === "aborted") {
         observation.failed(modelFailure(message));
       } else {
-        observation.completed({
-          output: assistantOutput(message),
-          usage: message.usage,
-          finish_reason: message.stopReason,
-          answered: {provider: message.provider, model: message.model},
-          price: piPrice(handle, model, message),
-        });
+        observation.completed(piCompletion(handle, model, message));
       }
     }, error => observation.failed(error));
     return stream;

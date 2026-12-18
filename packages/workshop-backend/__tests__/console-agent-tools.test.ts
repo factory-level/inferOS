@@ -164,7 +164,7 @@ describe("calling the console tools", () => {
       ]);
       expect(h.sessionCalls).toEqual([
         { method: "list", args: [], taintedAtEntry: true },
-        { method: "call", args: [7, "count", { status: "open" }], taintedAtEntry: true },
+        { method: "call", args: [7, "count", { status: "open" }, CHAT], taintedAtEntry: true },
       ]);
       if (consoleRead) for (const tools of offered) expect(tools).toEqual([...CONSOLE_TOOLS, "operatePage"]);
       expect(toolResults(contexts[2]!)).toEqual([
@@ -180,7 +180,7 @@ describe("calling the console tools", () => {
   it("marks the chat even when the call is refused, and passes no input as {}", () => withOperateChat(async h => {
     h.answers.call = () => ({ status: "failed", reason: "No published console is open in this operate session." });
     await runScriptedTurn(h.impl, [step(fauxToolCall("callConsoleTool", { widgetId: 7, tool: "count" })), done()]);
-    expect(h.sessionCalls).toEqual([{ method: "call", args: [7, "count", {}], taintedAtEntry: true }]);
+    expect(h.sessionCalls).toEqual([{ method: "call", args: [7, "count", {}, CHAT], taintedAtEntry: true }]);
     expect(isConsoleToolTainted(h.impl.storage, CHAT)).toBe(true);
   }));
 
