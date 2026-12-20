@@ -28,5 +28,6 @@ Everything else is the same as `packages/gatekeeper-*`:
 | Package | Purpose |
 | --- | --- |
 | `gatekeeper-inferops` | InferOps project boards and approved issue transitions. Demo data by default; a live InferOps through `INFEROPS_*` vars for local development only. Status `reference`. |
+| `gatekeeper-infercrm` | A company's InferCRM in one InferOps Space at a time, read as the person through an `infercrm` Space connection and five-minute delegations (inferops ADR 0052). Reads only so far. Status `scaffold`: local only, never released. |
 | `gatekeeper-inferlab-kit` | A library, not a Worker: what this fork's InferLab gatekeepers share. The InferLab edge header, the deployment's company, the Space connection client (inferops ADR 0047 and 0052) and the InferCRM delegation mint. |
 | `gatekeeper-tickets` | A synthetic support-ticket service built through the scaffolder: read a queue, propose status changes. Status `conformant`: local only, never released. |
