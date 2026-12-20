@@ -2,7 +2,7 @@
 // INFEROPS_EDGE_SECRET, never otherwise and never anywhere else, through every request path.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { INFEROPS_EDGE_HEADER, inferLabFetch } from "../src/edge-header";
+import { INFEROPS_EDGE_HEADER, inferLabFetch } from "@inferos/gatekeeper-inferlab-kit/edge";
 import { fetchBoardSnapshot, listWorkspaceSlugs, openHttpInferOpsClient } from "../src/http-inferops";
 import { logoutInferLabSession, refreshInferLabSession } from "../src/inferops-credentials";
 
@@ -116,10 +116,10 @@ describe("every InferLab request path carries it", () => {
 describe("source guard", () => {
   const sources = import.meta.glob("../src/**/*.ts", { query: "?raw", import: "default", eager: true });
 
-  it("only edge-header.ts calls the global fetch", () => {
+  // `inferLabFetch` lives in `@inferos/gatekeeper-inferlab-kit/edge`, shared with gatekeeper-infercrm.
+  it("no source here calls the global fetch", () => {
     expect(Object.keys(sources).length).toBeGreaterThan(5);
     const offenders = Object.entries(sources)
-      .filter(([path]) => !path.endsWith("/edge-header.ts"))
       // A call, `globalThis.fetch`, or `fetch` as a default; not a `fetch()` handler declaration.
       .filter(([, text]) => /(?<![.\w]|async )fetch\s*\(|globalThis\.fetch|=\s*fetch\b/m.test(text))
       .map(([path]) => path);

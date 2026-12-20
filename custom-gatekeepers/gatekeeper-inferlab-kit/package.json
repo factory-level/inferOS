@@ -1,0 +1,25 @@
+{
+  "name": "@inferos/gatekeeper-inferlab-kit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "What this fork's InferLab gatekeepers share: the InferLab edge header, the deployment's company, the Space connection client and InferCRM delegations. Not a deployable Worker.",
+  "type": "module",
+  "exports": {
+    "./deployment-company": "./src/deployment-company.ts",
+    "./delegation": "./src/delegation.ts",
+    "./edge": "./src/edge.ts",
+    "./space-connection": "./src/space-connection.ts"
+  },
+  "scripts": {
+    "test:run": "vitest run"
+  },
+  "dependencies": {
+    "@gadgets/gatekeeper-kit": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@gadgets/scripts": "workspace:*",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

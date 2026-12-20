@@ -14,6 +14,8 @@ Everything else is the same as `packages/gatekeeper-*`:
   dev server is given the wrapper (`--consumer-root`), for local development only, and rejects a
   name already used in `packages/` or here (see
   `docs/architecture/local-development.md#wrapper-topology`).
+- A child with no `wrangler.jsonc` or `cloudflare.config.ts` is a library, never deployed
+  (`gatekeeper-inferlab-kit`). `scripts/release/manifest-lib.test.ts` fails if one gains a config.
 - `wrangler.jsonc` is generated from `cloudflare.config.ts` by `pnpm configs:generate`.
 - A connection package carries a `connection.json` (see `docs/architecture/connection-extensions.md`).
   `pnpm gatekeepers:scaffold <slug>` generates a new one here with `status: "scaffold"`. Until a
@@ -26,4 +28,5 @@ Everything else is the same as `packages/gatekeeper-*`:
 | Package | Purpose |
 | --- | --- |
 | `gatekeeper-inferops` | InferOps project boards and approved issue transitions. Demo data by default; a live InferOps through `INFEROPS_*` vars for local development only. Status `reference`. |
+| `gatekeeper-inferlab-kit` | A library, not a Worker: what this fork's InferLab gatekeepers share. The InferLab edge header, the deployment's company, the Space connection client (inferops ADR 0047 and 0052) and the InferCRM delegation mint. |
 | `gatekeeper-tickets` | A synthetic support-ticket service built through the scaffolder: read a queue, propose status changes. Status `conformant`: local only, never released. |

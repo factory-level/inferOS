@@ -34,9 +34,9 @@ import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
 import { createLogger } from "@gadgets/observability/logger";
 import type { GatekeeperConnectCallback } from "@gadgets/workshop-shared/gatekeeper";
 import type { InferOpsAuthority } from "./http-inferops";
-import { inferLabFetch } from "./edge-header";
+import { inferLabFetch } from "@inferos/gatekeeper-inferlab-kit/edge";
 import { InferOpsError } from "./inferops-client";
-import { COMPANY_MISCONFIGURED, OTHER_COMPANY, companyAdmits, deploymentCompany } from "./deployment-company";
+import { COMPANY_MISCONFIGURED, OTHER_COMPANY, companyAdmits, deploymentCompany } from "@inferos/gatekeeper-inferlab-kit/deployment-company";
 
 const VENDOR_ID = "inferops";
 type LogFields = { vendorId: string; status: number };

@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ESNext"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["@cloudflare/workers-types/experimental"],
+    "paths": {
+      "@gadgets/gatekeeper-kit/*": ["../../packages/gatekeeper-kit/src/*"],
+      "@gadgets/observability/*": ["../../packages/observability/src/*"],
+      "@gadgets/workshop-shared/*": ["../../packages/workshop-shared/src/*"]
+    }
+  },
+  "include": ["src", "__tests__"],
+  "exclude": ["dist", "node_modules"]
+}

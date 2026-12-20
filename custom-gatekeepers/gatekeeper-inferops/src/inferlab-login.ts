@@ -33,7 +33,7 @@
 //   Before either stores a session, the slugs of the person's workspaces are read from InferOps
 //   (`GET /workspaces`) and kept beside the memberships InferLab reported, since a resource URL
 //   names its workspace by slug. A failure there ends the attempt and signs the session out.
-// - The deployment belongs to one company (`INFEROPS_COMPANY`, deployment-company.ts). InferOps
+// - The deployment belongs to one company (`INFEROPS_COMPANY`, `@inferos/gatekeeper-inferlab-kit/deployment-company`). InferOps
 //   refuses the exchange for a session in another company; with a tenant id named here, a session
 //   in another company is also refused and signed out before any purpose uses it.
 
@@ -56,11 +56,11 @@ import {
   type InferOpsWorkspace,
 } from "./inferops-credentials";
 import { endpointFromEnv, listWorkspaceSlugs, type InferOpsEndpoint } from "./http-inferops";
-import { inferLabFetch } from "./edge-header";
+import { inferLabFetch } from "@inferos/gatekeeper-inferlab-kit/edge";
 import { handleInferLabAuthProxy } from "./auth-proxy";
 import {
   COMPANY_MISCONFIGURED, OTHER_COMPANY, companyAdmits, deploymentCompany,
-} from "./deployment-company";
+} from "@inferos/gatekeeper-inferlab-kit/deployment-company";
 
 const logger = createLogger<{ vendorId: string }>({
   component: "gatekeeper.inferops.login", vendorId: "inferops",
@@ -342,7 +342,7 @@ export class InferLabLogin extends DurableObject<Cloudflare.Env> {
   /**
    * Exchanges the authorization code and finishes the attempt for its purpose. Returns null when the
    * state is unknown, used or expired, and `{ error }` with a message safe to show the user when the
-   * flow fails. `companySetting` is the worker's `INFEROPS_COMPANY` (deployment-company.ts).
+   * flow fails. `companySetting` is the worker's `INFEROPS_COMPANY` (`@inferos/gatekeeper-inferlab-kit/deployment-company`).
    */
   async complete(code: string, oauthNonce: string, companySetting?: string)
       : Promise<{ handoff: ConnectHandoff } | { error: string } | null> {

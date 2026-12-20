@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTHORIZE_ORIGIN_HEADER, handleInferLabAuthProxy } from "../src/auth-proxy";
-import { INFEROPS_EDGE_HEADER } from "../src/edge-header";
+import { INFEROPS_EDGE_HEADER } from "@inferos/gatekeeper-inferlab-kit/edge";
 import { inferLabAuthorizeOrigin } from "../src/inferlab-login";
 
 const SECRET = "edge_secret-0123456789abcdefABCDEF0123";

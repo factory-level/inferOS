@@ -3,6 +3,7 @@ title: InferOps gatekeeper
 design: https://github.com/factory-level/inferops/blob/develop/docs/human/architecture/inferos/inferops-gatekeeper.md
 covers:
   - custom-gatekeepers/gatekeeper-inferops
+  - custom-gatekeepers/gatekeeper-inferlab-kit
   - packages/bundled-blueprints/blueprints/inferops-kanban
   - packages/bundled-blueprints/blueprints/inferops-records
   - packages/bundled-blueprints/libraries/service-dashboard
@@ -40,7 +41,7 @@ covers:
   - packages/workshop-frontend/src/features/auth/SignOutWarning.tsx
   - packages/workshop-frontend/src/useAuth.ts
   - packages/integration-tests/__tests__/inferlab-sign-in.test.ts
-updated: 2026-12-17
+updated: 2026-12-20
 ---
 
 # InferOps gatekeeper
@@ -109,7 +110,9 @@ gatekeeper-kit's shared conformance suite against a `project/board` binding.
 | --- | --- |
 | `custom-gatekeepers/gatekeeper-inferops/src/inferops.ts` | Vendor (connected accounts with an InferLab origin, auto-provisioned demo accounts without), account (`GatekeeperUser`: bind, configurator, revoke, reconnect), verifier, project-board gatekeeper facet, sessions, `clientFor` (which data source and whose authority), HTTP entry for the sign-in legs. |
 | `custom-gatekeepers/gatekeeper-inferops/src/auth-proxy.ts` | The sign-in proxy: on `INFERLAB_AUTHORIZE_ORIGIN`, forwards central-auth's `/authorize`, `/authorize/persona`, `/logout` and the Google edge's `/auth/oauth/sign-in/social` and `/auth/oauth/callback/google` to `INFERLAB_AUTH_ORIGIN` with the edge header and `x-inferos-authorize-origin`. See [sign-in proxy](#sign-in-proxy). |
-| `custom-gatekeepers/gatekeeper-inferops/src/deployment-company.ts` | `INFEROPS_COMPANY`: the one company the deployment belongs to (a tenant id, `internal`, unset or malformed), `companyAdmits`, and the refusal messages, which name no company. |
+| `custom-gatekeepers/gatekeeper-inferlab-kit/src/deployment-company.ts` | Shared with `gatekeeper-infercrm` through the `@inferos/gatekeeper-inferlab-kit` library. `INFEROPS_COMPANY`: the one company the deployment belongs to (a tenant id, `internal`, unset or malformed), `companyAdmits`, and the refusal messages, which name no company. |
+| `custom-gatekeepers/gatekeeper-inferlab-kit/src/edge.ts` | `inferLabFetch`, the one `fetch` every InferLab request goes through. Shared; see [edge header](#edge-header). |
+| `custom-gatekeepers/gatekeeper-inferlab-kit/src/space-connection.ts`, `src/delegation.ts` | Not used by this gatekeeper. The Space connection client (inferops ADR 0047 and 0052) and the InferCRM delegation mint, for `gatekeeper-infercrm`. |
 | `custom-gatekeepers/gatekeeper-inferops/src/inferlab-login.ts` | InferLab PKCE flows: `INFERLAB_AUTH_ORIGIN` and `INFERLAB_AUTHORIZE_ORIGIN` validation, `inferOpsApiEndpoint` (the one place the API base URL comes from), `InferLabLogin` Durable Object per attempt (sign-in, connect or reconnect), `/authorize` redirect (to the authorize origin when set), `/oauth` callback, the sign-in proxy's dispatch, server-side code exchange, the workspace-slug read, and what each purpose does with the session. |
 | `custom-gatekeepers/gatekeeper-inferops/src/inferops-credentials.ts` | `InferOpsCredentials` Durable Object per connected account: the InferLab session (access and refresh token) under gatekeeper-kit's `CredentialCoordinator`, the identity and the InferOps and InferMind workspaces InferLab reported with each one's slug (an InferMind one marked `product: "infermind"`), slug resolution per product (`resolveWorkspace(slug, product)`, InferOps by default), refresh (`POST /auth/refresh`), logout (`POST /auth/logout`), staged reconnects, and the once-only expiry notice. |
 | `custom-gatekeepers/gatekeeper-inferops/src/inferops-client.ts` | `InferOpsClient` data-source contract (board, issues, the coding calls `listRepos`, `listRuns`, `readRun`, `dispatchIssue`, `cancelRun`, and the Wiki calls, among them `readDocument` with the page's body, version and Master role, `readStructure`, `updateDocument`, `searchWiki` (`knowledge.search`, returning `WikiSearchRecord`s without `score`), `listDocumentRefs` (FAC-68: each page's InferOps reference by id, from `document.company_list`; empty when InferOps can't answer) and the proposal calls `listProposals`, `readProposal` and `approveProposal`, whose refusals read as `PROPOSAL_APPROVE_REFUSED` in both implementations) and `InferOpsError` codes (`NOT_FOUND`, `STALE_REVISION`, `WORKFLOW_MISMATCH`, `INVALID_STATE`, `IDEMPOTENCY_CONFLICT`, `INVALID_REQUEST`, `CONFLICT`, `RUN_ACTIVE`, `UNAUTHORIZED`, `FORBIDDEN`, `UNAVAILABLE`, `DISABLED`), with the facts a failure proves: its `WriteStage` (`unsent`, or `refused` by InferOps in answer to the write: a 401, or a 400, 403, 404 or 409 carrying InferOps' error envelope) and whether a `FORBIDDEN` is a workflow-policy refusal. They hold only in the isolate that raised the error; `atStage` restores a stage across the mock's RPC boundary. |
@@ -171,7 +174,7 @@ gatekeeper-kit's shared conformance suite against a `project/board` binding.
   ignored, and a failed or malformed list fails the attempt and signs the new session out.
   - **Company (FAC-160, inferops ADR 0009 T6).** A deployment belongs to one company:
     `INFEROPS_COMPANY` is a tenant id or `internal` (InferLab's own, reserved tenants only), and
-    `deployment-company.ts` reads it. InferOps is the authority: its token exchange refuses a
+    `@inferos/gatekeeper-inferlab-kit/deployment-company` reads it. InferOps is the authority: its token exchange refuses a
     session in any other company, or for an origin it has no company for, with
     `company_not_this_deployment` (403), which the flow shows as "This InferOS belongs to another
     company…", naming neither. With a tenant id set, the gatekeeper checks again: a session from
@@ -687,7 +690,7 @@ of these vars, so a deployed instance cannot be given them through the deploy wi
 
 ### Edge header
 
-A hosted Worker reaches InferLab from Cloudflare's shared egress IPs, so an IP-allowlisting edge refuses it. `src/edge-header.ts` builds the one `fetch` that every outgoing request uses: `inferLabFetch(env)`.
+A hosted Worker reaches InferLab from Cloudflare's shared egress IPs, so an IP-allowlisting edge refuses it. `inferLabFetch(env)`, in the shared library `custom-gatekeepers/gatekeeper-inferlab-kit/src/edge.ts`, builds the one `fetch` that every outgoing request uses.
 
 - When `INFEROPS_EDGE_SECRET` is set, a request whose exact origin is `INFERLAB_AUTH_ORIGIN` or `INFEROPS_BASE_URL` carries `x-inferos-edge: <secret>`. The secret is trimmed first, and its redirect is forced to `manual`. Any other URL is fetched untouched. When the secret is unset, the function is plain `fetch`.
 - It is threaded through every caller as a required `fetcher`. The callers are:
@@ -702,7 +705,7 @@ A hosted Worker reaches InferLab from Cloudflare's shared egress IPs, so an IP-a
   - it is absent when the secret is unset or blank;
   - it is never sent to a foreign or look-alike origin;
   - each request path above carries it;
-  - a source guard fails if any `src/` file other than `edge-header.ts` calls the global `fetch`.
+  - a source guard fails if any file in this gatekeeper's `src/` calls the global `fetch`; the library's own guard allows only `edge.ts` to.
 - Stages upload the secret with the gatekeeper's version ([stage deploys](stage-deploy.md)). The release manifest offers no input for it.
 
 ### Integration switch

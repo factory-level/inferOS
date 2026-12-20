@@ -12,7 +12,7 @@ import type {
 } from "@gadgets/workshop-shared/gatekeeper";
 import { dotBindingOver } from "../src/inferops.js";
 import { openHttpInferOpsClient } from "../src/http-inferops.js";
-import { OTHER_COMPANY } from "../src/deployment-company.js";
+import { OTHER_COMPANY } from "@inferos/gatekeeper-inferlab-kit/deployment-company";
 import {
   InferOpsAccountGatekeeper, InferOpsCredentials as BaseInferOpsCredentials, InferOpsDispatchGatekeeper, InferOpsDotGatekeeper, InferOpsMembersGatekeeper,
   InferOpsProjectGatekeeper, InferOpsTableGatekeeper, InferOpsWikiGatekeeper, InferOpsWorkflowPolicyGatekeeper,

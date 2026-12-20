@@ -101,7 +101,7 @@ import { GovernedRequestError, listGoverned, parseGovernedListRequest } from "@g
 // connection for a URL naming the stopgap's workspace slug.
 
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
-import { COMPANY_MISCONFIGURED, OTHER_COMPANY, companyAdmits, deploymentCompany } from "./deployment-company";
+import { COMPANY_MISCONFIGURED, OTHER_COMPANY, companyAdmits, deploymentCompany } from "@inferos/gatekeeper-inferlab-kit/deployment-company";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
 import { buildDescription, plainInline, sanitizeTitle } from "@gadgets/gatekeeper-kit/action-description";
 import { ObserverTracker, asVerifier, isObservationRefused } from "@gadgets/gatekeeper-kit/observers";
@@ -139,7 +139,7 @@ import {
   type BoardSnapshotAnswer, type InferOpsAuthority, type InferOpsEndpoint,
 } from "./http-inferops";
 import { CREDENTIAL_REF, InferOpsSystemCredentials } from "./system-credentials";
-import { inferLabFetch } from "./edge-header";
+import { inferLabFetch } from "@inferos/gatekeeper-inferlab-kit/edge";
 import { readTextCapped } from "@gadgets/gatekeeper-kit/response-body";
 import type {
   HostBoardConnectionFence, HostBoardFence, HostBoardRead, HostBoardReader,
