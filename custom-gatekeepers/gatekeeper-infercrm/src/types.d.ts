@@ -27,6 +27,33 @@ export interface InferCrmSession {
   /** The deal pipelines and their stages, in order. */
   listPipelines(): Promise<CrmPipeline[]>;
 
+  // ── Changes ──────────────────────────────────────────────────────────────────────────────
+  // Each change is proposed, not made: it waits for approval in InferOS and is then applied as you,
+  // with your own CRM role at that moment. A read never shows a change that is waiting or was
+  // refused; it shows one once it has been applied. Read the outcome with `getActionResult`.
+  // Pass `expectedRevision` (a record's `revision` from its read) so a record changed since you read
+  // it is never overwritten: the change then fails with `CONFLICT`.
+
+  createCompany(input: CompanyCreate): Promise<CrmChange>;
+  updateCompany(id: string, changes: CompanyChanges, expectedRevision?: string): Promise<CrmChange>;
+  /** Only a person can approve this: never a rule. */
+  archiveCompany(id: string): Promise<CrmChange>;
+
+  createContact(input: ContactCreate): Promise<CrmChange>;
+  updateContact(id: string, changes: ContactChanges, expectedRevision?: string): Promise<CrmChange>;
+  /** Only a person can approve this: never a rule. */
+  archiveContact(id: string): Promise<CrmChange>;
+
+  createDeal(input: DealCreate): Promise<CrmChange>;
+  updateDeal(id: string, changes: DealChanges, expectedRevision?: string): Promise<CrmChange>;
+  /** Moves a deal to a stage of its pipeline; `closedReason` for a won or lost stage. */
+  moveDealToStage(id: string, stageId: string, closedReason?: string, expectedRevision?: string): Promise<CrmChange>;
+  /** Only a person can approve this: never a rule. */
+  archiveDeal(id: string): Promise<CrmChange>;
+
+  /** Logs a note, or adds a task, on a company, contact or deal. */
+  createActivity(input: ActivityCreate): Promise<CrmChange>;
+
   /**
    * The same operations as generic tools, one per method above, named by the CRM's operation id
    * (for example `contacts.byId`). For a caller that works from a tool list rather than these types.
@@ -34,9 +61,101 @@ export interface InferCrmSession {
   listTools(): Promise<CrmToolInfo[]>;
   /** Calls one tool from `listTools()` with its JSON input. A read answers `ok` with its result. */
   callTool(name: string, input: unknown): Promise<CrmCallResult>;
-  /** The current outcome of a change an earlier `callTool` answered `pending` for. */
+  /**
+   * The current outcome of a change: `pending` while it waits, `ok` once applied (a created record's
+   * `{ id }` as its result), `rejected` once a person refused it, `failed` with a code otherwise.
+   */
   getActionResult(actionId: number): Promise<CrmCallResult>;
 }
+
+/** A proposed change: read its outcome with `getActionResult(actionId)`. */
+export type CrmChange = { actionId: number; message: string };
+
+/** A custom field value to write, by field key; `null` clears it. */
+export type CrmFieldValues = Record<string, CrmFieldValue>;
+
+export type CompanyCreate = {
+  name: string;
+  domain?: string;
+  description?: string;
+  city?: string;
+  ownerId?: string | null;
+};
+
+/** Only the values named change; an empty string clears a text value. */
+export type CompanyChanges = {
+  name?: string;
+  domain?: string;
+  website?: string;
+  description?: string;
+  industry?: string;
+  phone?: string;
+  email?: string;
+  linkedinUrl?: string;
+  city?: string;
+  region?: string;
+  country?: string;
+  ownerId?: string | null;
+  fields?: CrmFieldValues;
+};
+
+export type ContactCreate = {
+  firstName: string;
+  lastName?: string;
+  email?: string;
+  phone?: string;
+  title?: string;
+  companyId?: string | null;
+  ownerId?: string | null;
+};
+
+/** Only the values named change; an empty string clears a text value. */
+export type ContactChanges = {
+  firstName?: string;
+  lastName?: string;
+  email?: string;
+  phone?: string;
+  title?: string;
+  linkedinUrl?: string;
+  twitterUrl?: string;
+  githubUrl?: string;
+  companyId?: string | null;
+  ownerId?: string | null;
+  fields?: CrmFieldValues;
+};
+
+export type DealCreate = {
+  name: string;
+  companyId: string;
+  ownerId: string;
+  /** A stage of the default pipeline when absent. */
+  stageId?: string;
+  amount?: CrmMoney | null;
+  /** `YYYY-MM-DD`. */
+  expectedCloseDate?: string | null;
+};
+
+/** Only the values named change. */
+export type DealChanges = {
+  name?: string;
+  description?: string | null;
+  companyId?: string;
+  ownerId?: string;
+  amount?: CrmMoney | null;
+  /** `YYYY-MM-DD`. */
+  expectedCloseDate?: string | null;
+  fields?: CrmFieldValues;
+};
+
+export type ActivityCreate = {
+  kind: "NOTE" | "TASK";
+  /** Required for a task: the thing to do. */
+  subject?: string;
+  body?: string;
+  /** A task's due day, `YYYY-MM-DD`. */
+  dueAt?: string;
+  about: { entity: CrmEntity; id: string };
+};
 
 /** A kind of CRM record. */
 export type CrmEntity = "company" | "contact" | "deal";
@@ -108,6 +227,8 @@ export type CompanySummary = {
 };
 
 export type Company = CompanySummary & {
+  /** Pass as `expectedRevision` to change this company only if nobody changed it since; null from a CRM that has none. */
+  revision: string | null;
   website: string | null;
   description: string | null;
   phone: string | null;
@@ -138,6 +259,8 @@ export type ContactSummary = {
 };
 
 export type Contact = ContactSummary & {
+  /** Pass as `expectedRevision` to change this contact only if nobody changed it since; null from a CRM that has none. */
+  revision: string | null;
   phone: string | null;
   linkedinUrl: string | null;
   twitterUrl: string | null;
@@ -165,6 +288,8 @@ export type DealSummary = {
 };
 
 export type Deal = DealSummary & {
+  /** Pass as `expectedRevision` to change this deal only if nobody changed it since; null from a CRM that has none. */
+  revision: string | null;
   description: string | null;
   closedReason: string | null;
   stageChangedAt: string;
@@ -239,9 +364,11 @@ export type CrmCallResult =
  * - `NOT_FOUND`: no such record, or one you can't read.
  * - `FORBIDDEN`: your CRM role doesn't allow this.
  * - `INVALID_REQUEST`: the input is malformed.
+ * - `CONFLICT`: the record changed since you read it; read it again before proposing the change.
  * - `UNAUTHORIZED`: this connection has ended; reconnect it in Connections.
  * - `UNAVAILABLE`: the CRM or InferLab didn't answer, or this Space has no CRM connected. Retry later.
  * - `DISABLED`: this deployment has turned the CRM connection off.
  */
-export type CrmErrorCode = "NOT_FOUND" | "FORBIDDEN" | "INVALID_REQUEST" | "UNAUTHORIZED" | "UNAVAILABLE" | "DISABLED";
+export type CrmErrorCode =
+  | "NOT_FOUND" | "FORBIDDEN" | "INVALID_REQUEST" | "CONFLICT" | "UNAUTHORIZED" | "UNAVAILABLE" | "DISABLED";
 

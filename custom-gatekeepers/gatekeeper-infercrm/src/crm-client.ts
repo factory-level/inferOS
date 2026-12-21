@@ -21,7 +21,7 @@ export class InferCrmError extends Error {
 }
 
 const CODES: ReadonlySet<string> = new Set<CrmErrorCode>(
-  ["NOT_FOUND", "FORBIDDEN", "INVALID_REQUEST", "UNAUTHORIZED", "UNAVAILABLE", "DISABLED"]);
+  ["NOT_FOUND", "FORBIDDEN", "INVALID_REQUEST", "CONFLICT", "UNAUTHORIZED", "UNAVAILABLE", "DISABLED"]);
 
 /** The code a caught error carries, or null for any other failure. */
 export function errorCode(error: unknown): CrmErrorCode | null {
@@ -88,6 +88,55 @@ async function call(fetcher: typeof fetch, delegation: CrmDelegation, method: "G
 }
 
 const unexpected = () => new InferCrmError("UNAVAILABLE", "InferCRM returned an unexpected response.");
+
+/** How InferCRM answered one change: its body, or the HTTP status of a refusal, or no answer at all. */
+export type Sent = { ok: true; body: unknown } | { ok: false; status: number | "unanswered" };
+
+/** A change exactly as applying it sends it: a route the connection's scope lists, and its JSON body. */
+export type CrmRequest = { method: "POST" | "PATCH"; path: string; body: Record<string, unknown> };
+
+/**
+ * Sends one change with `Idempotency-Key`, so a repeated send applies it at most once. Never throws
+ * for a status: the caller decides what each means for the action. A refused delegation throws, for
+ * `withDelegation` to retry with a fresh one.
+ */
+export async function send(crm: Crm, request: CrmRequest, idempotencyKey: string): Promise<Sent> {
+  let response: Response;
+  try {
+    response = await crm.fetcher(`${crm.delegation.crmOrigin}/rest${request.path}`, {
+      method: request.method,
+      headers: {
+        Authorization: `Bearer ${crm.delegation.token}`,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      },
+      body: JSON.stringify(request.body),
+      redirect: "manual",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    return { ok: false, status: "unanswered" };
+  }
+  if (response.status === 401) {
+    await response.body?.cancel();
+    throw new DelegationRefused();
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    return { ok: false, status: response.status };
+  }
+  try {
+    return { ok: true, body: await response.json() };
+  } catch {
+    return { ok: true, body: null };
+  }
+}
+
+/** The id a create answered with, or null when its answer names none. */
+export function createdId(body: unknown): string | null {
+  return body && typeof body === "object" && typeof (body as Obj).id === "string" ? (body as Obj).id as string : null;
+}
 
 // ── Readers: each throws `unexpected()` on a shape it doesn't name ─────────────────────────────
 
@@ -198,7 +247,7 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:\d{2})$/;
 
 /** A record id, refused before any call when it couldn't be one. */
-function recordId(id: unknown): string {
+export function recordId(id: unknown): string {
   if (typeof id !== "string" || !ID.test(id)) throw new InferCrmError("INVALID_REQUEST", "That isn't a record id.");
   return id;
 }
@@ -277,6 +326,7 @@ export async function getCompany(crm: Crm, id: string): Promise<Company> {
   const o = obj(detail);
   const pipeline = obj(o.openPipeline);
   return {
+    revision: strOrNull(o.revision),
     id: str(o.id), name: str(o.name), domain: strOrNull(o.domain), industry: strOrNull(o.industry), owner: user(o.owner),
     contactCount: contacts.total, openDealCount: num(pipeline.count), lastActivityAt: strOrNull(o.lastActivityAt),
     createdAt: str(o.createdAt),
@@ -302,6 +352,7 @@ export async function getContact(crm: Crm, id: string): Promise<Contact> {
   const relationship = obj(o.relationship);
   const deals = arr(o.deals).map(contactDeal);
   return {
+    revision: strOrNull(o.revision),
     id: str(o.id), firstName: str(o.firstName), lastName: strOrNull(o.lastName), email: strOrNull(o.email),
     title: strOrNull(o.title), company: ref(o.company), owner: user(o.owner),
     // The contact detail has no last activity; searchContacts' rows do.
@@ -345,6 +396,7 @@ export async function getDeal(crm: Crm, id: string): Promise<Deal> {
     };
   });
   return {
+    revision: strOrNull(o.revision),
     id: str(o.id), name: str(o.name), stage: stage(o.stage), amount: money(o.amountCents, o.currency),
     company: ref(o.company), owner: user(o.owner), expectedCloseDate: strOrNull(o.expectedCloseDate),
     closedAt: strOrNull(o.closedAt), createdAt: str(o.createdAt), archivedAt: strOrNull(o.archivedAt),

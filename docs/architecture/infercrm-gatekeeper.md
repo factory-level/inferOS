@@ -12,7 +12,8 @@ updated: 2026-12-21
 
 `custom-gatekeepers/gatekeeper-infercrm` gives agents and Gadgets a company's InferCRM in one InferOps
 Space at a time. It reaches the CRM the way inferops ADR 0052 specifies: through an `infercrm` Space
-connection and short-lived delegations, never a CRM key. This is Wave A, reads only. Its
+connection and short-lived delegations, never a CRM key. It reads (Wave A) and proposes changes
+for approval in InferOS (Wave B). Its
 `connection.json` status is `scaffold`, so releases and the default custom-gatekeeper selection
 leave it out.
 
@@ -22,7 +23,8 @@ leave it out.
 | --- | --- |
 | `src/infercrm.ts` | The two HTTP legs of a connect, the vendor, the account, the verifier, the Space facet (`InferCrmSpaceGatekeeper`) and the session |
 | `src/connections.ts` | `InferCrmConnections`, one per account: connect attempts, Space connections sealed at rest, staged Spaces, delegations and revocation |
-| `src/crm-client.ts` | InferCRM's REST reads under `/rest`, one function per route, each response read field by field into the agent's types |
+| `src/crm-client.ts` | InferCRM's REST reads under `/rest`, one function per route, each response read field by field into the agent's types; `send`, which sends one approved change with its idempotency key |
+| `src/writes.ts` | The changes an agent can propose: each input checked into the exact request it sends, the kit action set (`defineActions`) that describes, applies and rejects them, and what each CRM answer means for the action |
 | `src/config.ts` | The deployment's settings; a missing or malformed required one turns the connection off |
 | `src/types.d.ts` | The agent-facing contract, `InferCrmSession` |
 | `custom-gatekeepers/gatekeeper-inferlab-kit` | The Space connection client, the delegation mint, the edge header and the deployment-company check it shares |
@@ -47,8 +49,26 @@ leave it out.
   the last. Each read is an observation titled by InferCRM's REST operation id (its tRPC procedure
   path, such as `deals.byId`) and record id, giving counts, never a field value or a query.
   Responses are mapped onto the agent's types: nested lists capped at 50 with a truncation flag,
-  amounts as minor units with a currency, no message bodies, facts or briefs. Reads show only what
-  the CRM holds.
+  amounts as minor units with a currency, no message bodies, facts or briefs. A company, contact or
+  deal carries its `revision` (InferCRM's `updatedAt`). Reads show only what the CRM holds: a change
+  that is waiting or was refused never appears in one.
+- **Propose.** The session's eleven changes (create, update and archive a company, contact or deal;
+  move a deal to a stage; add a note or task) match the routes the `infercrm` connection's scope
+  lists. Each input is checked into the exact request it will send, then staged in the binding's
+  kit action journal and submitted with `delivery: "await-decision"`: nothing is simulated, and the
+  agent reads the outcome with `getActionResult`. The description shows every value sent and the
+  revision it was read at, so it is complete. Every kind but archiving is `autoApprovable`; the
+  three archive kinds never set it and are left out of `getAutoApprovableActions`, so a stored rule
+  for one never fires: they are person-only by design. The generic tools list each change as
+  not read-only and answer it `pending`.
+- **Apply.** On approval the change is sent on a fresh delegation as the person, with
+  `Idempotency-Key: <binding id>:<action id>`, so InferCRM applies it at most once however often it
+  is sent. An update carries `expectedRevision` when the agent passed one, and InferCRM's `412` is a
+  `CONFLICT` known not applied. `400`/`422`, `403` and `404` are terminal refusals. No answer, a
+  `5xx` or `429` leaves the change pending, and a resend is safe under the same key. InferCRM's
+  `409` for a key whose first attempt hasn't finished is an unknown outcome. A created record's id
+  is the action's result. A rejected change is recorded and never sent. Changes aren't reverted;
+  the agent proposes the change that undoes one.
 - **Share.** Strategy A: `addObserver` always refuses.
 - **Revoke.** Signs every Space connection, staged ones included, out at InferLab, then forgets the
   account.
@@ -69,8 +89,13 @@ is sent to `INFERLAB_AUTH_ORIGIN` only. `INFERCRM_ENABLED="false"` turns the con
   company filter and company `lastActivityAt` (A6).
 - A contact's `lastActivityAt` is always null from `getContact`: InferCRM's contact detail has none.
 - The design's example tool name is `contacts.get`; InferCRM's operation id is `contacts.byId`.
-- The shared conformance suite's write cases and the admitted-collaborator case are skipped:
-  Wave A has no writes, and it shares nothing (strategy A).
+- The shared conformance suite's admitted-collaborator case is skipped: the connector shares
+  nothing (strategy A).
+- The design's change receipt has a `status()` function. The session returns `{ actionId, message }`
+  and the agent reads the outcome with `getActionResult(actionId)`, the same call the generic tools
+  use, so one receipt shape serves both and survives a new session.
+- The design names field archiving as person-only. No field-archiving change exists yet, so only the
+  three record archives are; a later field-archiving kind joins them.
 
 ## Open Questions
 

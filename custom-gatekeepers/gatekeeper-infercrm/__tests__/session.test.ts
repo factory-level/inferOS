@@ -203,11 +203,10 @@ describe("tools", () => {
     using session = await hooks().session(await bound());
     // `inputSchema` is `unknown`, which the stub's types can't carry; only names and hints are read here.
     const tools = await session.listTools() as unknown as Array<{ name: string; readOnlyHint: boolean }>;
-    expect(tools.map(t => t.name)).toEqual([
+    expect(tools.filter(t => t.readOnlyHint).map(t => t.name)).toEqual([
       "workspace.identity", "companies.list", "companies.byId", "contacts.list", "contacts.byId", "deals.list",
       "deals.byId", "fields.list", "pipelines.list",
     ]);
-    expect(tools.every(t => t.readOnlyHint)).toBe(true);
   });
 
   it("runs a read as its method does, and answers a refusal as failed", async () => {

@@ -24,8 +24,10 @@ CRM key:
 - **Measure.** The binding reports its verified capture scope (company, Space, person), so an agent
   run's InferEval evidence is attributed to the Space, and joins on the same operation ids.
 
-Wave A is reads only. Wave B adds writes behind InferOS approval, applied as the approving person;
-archives and field archiving are person-only.
+- **Change.** Each change is proposed, never simulated: it waits for approval in InferOS and is
+  then applied as the person, once, under an idempotency key. Archiving a company, contact or deal
+  is person-only by design: no auto-approval rule applies it. A change made with `expectedRevision`
+  never overwrites a record that changed since it was read.
 
 ## Layout
 
@@ -35,6 +37,7 @@ archives and field archiving are person-only.
 | `src/infercrm.ts` | The connect legs, vendor, account, verifier, the Space facet and the session |
 | `src/connections.ts` | `InferCrmConnections`: one account's Space connections, sealed at rest, and its delegations |
 | `src/crm-client.ts` | InferCRM's REST reads, one named function per route, and the mapping onto the agent's types |
+| `src/writes.ts` | The changes an agent can propose, checked into the requests they send, and how each is applied |
 | `src/config.ts` | The deployment's settings; any required one missing turns the connection off |
 | `__tests__/` | The workerd suite against a fake InferLab and a fake InferCRM, plus the shared conformance suite |
 

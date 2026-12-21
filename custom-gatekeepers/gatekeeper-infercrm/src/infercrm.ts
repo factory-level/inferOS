@@ -6,12 +6,14 @@
 // connection, which InferCRM checks with InferOps and runs as the person's own CRM account. The
 // account is the person; it holds one connection per Space they connected.
 //
-// Wave A is reads only: every read is an observation titled by its CRM operation and record id,
-// carrying no field value, and reads show only what the CRM holds. The private-only sharing
+// Every read is an observation titled by its CRM operation and record id, carrying no field value,
+// and reads show only what the CRM holds. Every change is an action (writes.ts): proposed, approved
+// in InferOS, then applied as the person; archiving is person-only. The private-only sharing
 // strategy (A) applies: a CRM read under one person's own role is never shown to a collaborator.
 
 import { DurableObject, RpcStub, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { skipRpcValidation, validateRpc } from "capnweb-validate";
+import { ActionJournal, applyActionOutcome, type TaggedAction } from "@gadgets/gatekeeper-kit/actions";
 import { INVALID_LINK_HTML, connectHandoffPageHtml, errorPageHtml, htmlResponse } from "@gadgets/gatekeeper-kit/connect-pages";
 import { createLogger } from "@gadgets/observability/logger";
 import type {
@@ -26,9 +28,11 @@ import { InferCrmConnections, type ConnectionSummary } from "./connections";
 import * as crm from "./crm-client";
 import { DelegationRefused, InferCrmError, errorCode, type Crm } from "./crm-client";
 import type {
-  Company, CompanySummary, Contact, ContactSummary, CrmCallResult, CrmContext, CrmEntity, CrmField, CrmPage,
-  CrmPipeline, CrmSearch, CrmToolInfo, Deal, DealSearch, DealSummary, InferCrmSession,
+  ActivityCreate, Company, CompanyChanges, CompanyCreate, CompanySummary, Contact, ContactChanges, ContactCreate,
+  ContactSummary, CrmCallResult, CrmChange, CrmContext, CrmEntity, CrmField, CrmPage, CrmPipeline, CrmSearch,
+  CrmToolInfo, Deal, DealChanges, DealCreate, DealSearch, DealSummary, InferCrmSession,
 } from "./types";
+import { failureKind, proposals, writes, type CrmWrite, type WriteHost, type WriteKind, type WriteKinds } from "./writes";
 import TYPES_CODE from "./types.txt";
 
 export { InferCrmConnections };
@@ -303,14 +307,63 @@ async function withDelegation<T>(exports: Cloudflare.Exports, env: Cloudflare.En
 // ---------------------------------------------------------------------------
 // The Space facet (one per binding, a facet of the overseer)
 
+/** How many decided changes' outcomes `getActionResult` keeps, newest first. */
+const KEPT_RESULTS = 1000;
+const WAITING = "Waiting for approval in InferOS. Read its outcome with getActionResult(actionId).";
+
 @validateRpc()
 export class InferCrmSpaceGatekeeper extends DurableObject<Cloudflare.Env, BindingProps> implements Gatekeeper<InferCrmSession> {
+  readonly #journal = new ActionJournal<TaggedAction<WriteKinds>>(this.ctx.storage.kv, { namespace: "changes" });
+
+  // One host per journal: the action set refuses to be rebound to a different one.
+  readonly #host: WriteHost = {
+    send: (request, key) => withDelegation(this.ctx.exports, this.env, this.ctx.props.accountId, this.ctx.props.id,
+      c => crm.send(c, request, key)),
+    idempotencyKey: actionId => `${this.#bindingId()}:${actionId}`,
+    applied: (actionId, createdId) => this.#keep(actionId, { status: "ok", result: createdId ? { id: createdId } : {} }),
+    rejected: actionId => this.#keep(actionId, { status: "rejected", message: "A person rejected this change." }),
+  };
+
+  /** A random id for this binding, so two bindings of one person never share an idempotency key. */
+  #bindingId(): string {
+    let id = this.ctx.storage.kv.get<string>("binding-id");
+    if (!id) this.ctx.storage.kv.put("binding-id", id = crypto.randomUUID());
+    return id;
+  }
+
+  #changes() {
+    return writes.bind(this.#journal, this.#host);
+  }
+
+  /** Keeps a decided change's outcome, forgetting the one `KEPT_RESULTS` older. */
+  #keep(actionId: number, result: CrmCallResult): void {
+    this.ctx.storage.kv.put(`result:${actionId}`, result);
+    this.ctx.storage.kv.delete(`result:${actionId - KEPT_RESULTS}`);
+  }
+
+  /** Where a change stands now. */
+  #result(actionId: number): CrmCallResult {
+    if (!Number.isInteger(actionId) || actionId < 1) {
+      return { status: "failed", code: "INVALID_REQUEST", message: "INVALID_REQUEST: That isn't a change's id." };
+    }
+    const kept = this.ctx.storage.kv.get<CrmCallResult>(`result:${actionId}`);
+    if (kept) return kept;
+    const record = this.#journal.get(actionId);
+    if (record?.state === "failed") {
+      return { status: "failed", code: errorCode(new Error(record.error)) ?? "UNAVAILABLE", message: record.error };
+    }
+    if (record) return { status: "pending", actionId, message: WAITING };
+    if (this.#journal.wasApplied(actionId)) return { status: "ok", result: {} };
+    return { status: "failed", code: "NOT_FOUND", message: "NOT_FOUND: No such InferCRM change, or one decided long ago." };
+  }
+
   async describe(): Promise<ResourceDescription> {
     const { spaceName } = this.ctx.props;
     return {
       url: crmUrl(this.ctx.props),
       title: `InferCRM: ${spaceName}`,
-      snippet: `Your company's CRM in the ${spaceName} Space: search and read companies, contacts and deals.`,
+      snippet: `Your company's CRM in the ${spaceName} Space: search and read companies, contacts and deals, ` +
+        "and propose changes to them for approval.",
       suggestedBindingName: "INFERCRM",
       tsType: "InferCrmSession",
     };
@@ -320,15 +373,20 @@ export class InferCrmSpaceGatekeeper extends DurableObject<Cloudflare.Env, Bindi
     return TYPES_CODE;
   }
 
-  /** Wave A has no writes. */
+  /** Every kind but archiving, which only a person approves. */
   async getAutoApprovableActions(): Promise<ActionKind[]> {
-    return [];
+    return this.#changes().autoApprovableKinds();
   }
 
   async startSession(approvalQueue: RpcStub<ApprovalQueue>): Promise<InferCrmSession> {
     const { accountId, id } = this.ctx.props;
-    return new CrmSessionImpl(this.ctx.props, approvalQueue.dup(),
-      run => withDelegation(this.ctx.exports, this.env, accountId, id, run));
+    const queue = approvalQueue.dup();
+    return new CrmSessionImpl(this.ctx.props, queue,
+      run => withDelegation(this.ctx.exports, this.env, accountId, id, run),
+      {
+        submit: (kind, write) => this.#changes().submit(queue, kind, write),
+        result: actionId => this.#result(actionId),
+      });
   }
 
   /** Strategy A: a CRM read under one person's role is never shared. */
@@ -339,14 +397,31 @@ export class InferCrmSpaceGatekeeper extends DurableObject<Cloudflare.Env, Bindi
 
   async removeObserver(_id: string): Promise<void> {}
 
-  async applyAction(_actionId: number, _cache: RpcStub<GitCache>): Promise<void | { failed: ActionApplyFailure } | ActionApplied> {
-    return { failed: { outcome: "notApplied", retryable: false, message: "InferCRM proposes no changes yet." } };
+  /**
+   * Applies once: the journal answers a repeated apply of an applied change as a no-op, and the CRM
+   * answers a repeated send by its idempotency key. A terminal failure reaches the overseer with the
+   * kind of reason it was; any other error is rethrown and stays retryable.
+   */
+  async applyAction(actionId: number, _cache: RpcStub<GitCache>): Promise<void | { failed: ActionApplyFailure } | ActionApplied> {
+    const outcome = await applyActionOutcome(async () => {
+      await this.#changes().apply(actionId);
+      const kept = this.ctx.storage.kv.get<CrmCallResult>(`result:${actionId}`);
+      const created = kept?.status === "ok" ? (kept.result as { id?: string }).id : undefined;
+      return created ? { id: created } : undefined;
+    });
+    if (outcome && "failed" in outcome) {
+      return { failed: { ...outcome.failed, kind: failureKind(errorCode(new Error(outcome.failed.message))) } };
+    }
+    return outcome;
   }
 
-  async rejectAction(_actionId: number): Promise<void> {}
+  async rejectAction(actionId: number): Promise<void> {
+    await this.#changes().reject(actionId);
+  }
 
+  /** Submitted as not revertible. */
   async revertAction(_actionId: number): Promise<void | { message?: string; canRetry?: boolean; restart?: boolean }> {
-    return { message: "InferCRM proposes no changes yet.", canRetry: false };
+    return { message: "InferCRM changes aren't undone automatically; propose the change that undoes it.", canRetry: false };
   }
 }
 
@@ -373,6 +448,41 @@ const EMPTY_SCHEMA = { type: "object", additionalProperties: false, properties: 
 
 const read = (name: string, description: string, inputSchema: unknown,
               run: Tool["run"]): [string, Tool] => [name, { info: { name, description, inputSchema, readOnlyHint: true }, run }];
+const change = (name: string, description: string, inputSchema: unknown,
+                run: (session: InferCrmSession, input: Record<string, unknown>) => Promise<CrmChange>): [string, Tool] =>
+  [name, { info: { name, description, inputSchema, readOnlyHint: false }, run }];
+
+const TEXT = { type: "string", maxLength: 10000 } as const;
+const ID = { type: "string", maxLength: 64 } as const;
+const ID_OR_NULL = { type: ["string", "null"], maxLength: 64 } as const;
+const DAY_OR_NULL = { type: ["string", "null"], pattern: "^\\d{4}-\\d{2}-\\d{2}$" } as const;
+const MONEY = {
+  type: ["object", "null"], additionalProperties: false, required: ["cents", "currency"],
+  properties: { cents: { type: "integer", minimum: 0 }, currency: { type: "string", pattern: "^[A-Z]{3}$" } },
+} as const;
+const FIELD_VALUES = {
+  type: "object", maxProperties: 50, additionalProperties: { type: ["string", "number", "boolean", "null"] },
+} as const;
+const REVISION = { type: "string", description: "The record's revision from its read." } as const;
+const object = (properties: Record<string, unknown>, required: string[] = []) =>
+  ({ type: "object", additionalProperties: false, required, properties }) as const;
+const update = (changes: Record<string, unknown>) =>
+  object({ id: ID, changes: object(changes), expectedRevision: REVISION }, ["id", "changes"]);
+
+const COMPANY_VALUES = {
+  name: TEXT, domain: TEXT, website: TEXT, description: TEXT, industry: TEXT, phone: TEXT, email: TEXT, linkedinUrl: TEXT,
+  city: TEXT, region: TEXT, country: TEXT, ownerId: ID_OR_NULL, fields: FIELD_VALUES,
+};
+const CONTACT_VALUES = {
+  firstName: TEXT, lastName: TEXT, email: TEXT, phone: TEXT, title: TEXT, linkedinUrl: TEXT, twitterUrl: TEXT,
+  githubUrl: TEXT, companyId: ID_OR_NULL, ownerId: ID_OR_NULL, fields: FIELD_VALUES,
+};
+const DEAL_VALUES = {
+  name: TEXT, description: { type: ["string", "null"], maxLength: 10000 }, companyId: ID, ownerId: ID, amount: MONEY,
+  expectedCloseDate: DAY_OR_NULL, fields: FIELD_VALUES,
+};
+
+const ID_OF = (i: Record<string, unknown>) => i.id as string;
 
 /** The tools, named by InferCRM's REST operation ids (its tRPC procedure paths) so evidence joins on them. */
 export const TOOLS: ReadonlyMap<string, Tool> = new Map([
@@ -399,21 +509,56 @@ export const TOOLS: ReadonlyMap<string, Tool> = new Map([
     type: "object", additionalProperties: false, properties: { entity: { enum: ["company", "contact", "deal"] } },
   }, (s, i) => s.listFields(i.entity as CrmEntity | undefined)),
   read("pipelines.list", "The deal pipelines and their stages, in order.", EMPTY_SCHEMA, s => s.listPipelines()),
+
+  change("companies.create", "Propose a new company.", object({
+    name: TEXT, domain: TEXT, description: TEXT, city: TEXT, ownerId: ID_OR_NULL,
+  }, ["name"]), (s, i) => s.createCompany(i as CompanyCreate)),
+  change("companies.update", "Propose changes to a company.", update(COMPANY_VALUES),
+    (s, i) => s.updateCompany(ID_OF(i), i.changes as CompanyChanges, i.expectedRevision as string | undefined)),
+  change("companies.archive", "Propose archiving a company. Only a person can approve it.", ID_SCHEMA,
+    (s, i) => s.archiveCompany(ID_OF(i))),
+  change("contacts.create", "Propose a new contact.", object({
+    firstName: TEXT, lastName: TEXT, email: TEXT, phone: TEXT, title: TEXT, companyId: ID_OR_NULL, ownerId: ID_OR_NULL,
+  }, ["firstName"]), (s, i) => s.createContact(i as ContactCreate)),
+  change("contacts.update", "Propose changes to a contact.", update(CONTACT_VALUES),
+    (s, i) => s.updateContact(ID_OF(i), i.changes as ContactChanges, i.expectedRevision as string | undefined)),
+  change("contacts.archive", "Propose archiving a contact. Only a person can approve it.", ID_SCHEMA,
+    (s, i) => s.archiveContact(ID_OF(i))),
+  change("deals.create", "Propose a new deal.", object({
+    name: TEXT, companyId: ID, ownerId: ID, stageId: ID, amount: MONEY, expectedCloseDate: DAY_OR_NULL,
+  }, ["name", "companyId", "ownerId"]), (s, i) => s.createDeal(i as DealCreate)),
+  change("deals.update", "Propose changes to a deal.", update(DEAL_VALUES),
+    (s, i) => s.updateDeal(ID_OF(i), i.changes as DealChanges, i.expectedRevision as string | undefined)),
+  change("deals.setStage", "Propose moving a deal to another stage.", object({
+    id: ID, stageId: ID, closedReason: TEXT, expectedRevision: REVISION,
+  }, ["id", "stageId"]), (s, i) => s.moveDealToStage(ID_OF(i), i.stageId as string, i.closedReason as string | undefined,
+    i.expectedRevision as string | undefined)),
+  change("deals.archive", "Propose archiving a deal. Only a person can approve it.", ID_SCHEMA,
+    (s, i) => s.archiveDeal(ID_OF(i))),
+  change("activities.create", "Propose a note, or a task, on a company, contact or deal.", object({
+    kind: { enum: ["NOTE", "TASK"] }, subject: TEXT, body: TEXT, dueAt: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+    about: object({ entity: { enum: ["company", "contact", "deal"] }, id: ID }, ["entity", "id"]),
+  }, ["kind", "about"]), (s, i) => s.createActivity(i as ActivityCreate)),
 ]);
 
 type Run = <T>(call: (crm: Crm) => Promise<T>) => Promise<T>;
+
+/** What a session reaches of its binding's changes. */
+type Changes = { submit(kind: WriteKind, write: CrmWrite): Promise<number>; result(actionId: number): CrmCallResult };
 
 @validateRpc()
 class CrmSessionImpl extends RpcTarget implements InferCrmSession {
   readonly #props: BindingProps;
   readonly #queue: RpcStub<ApprovalQueue>;
   readonly #run: Run;
+  readonly #changes: Changes;
 
-  constructor(props: BindingProps, queue: RpcStub<ApprovalQueue>, run: Run) {
+  constructor(props: BindingProps, queue: RpcStub<ApprovalQueue>, run: Run, changes: Changes) {
     super();
     this.#props = props;
     this.#queue = queue;
     this.#run = run;
+    this.#changes = changes;
   }
 
   [Symbol.dispose]() {
@@ -481,6 +626,56 @@ class CrmSessionImpl extends RpcTarget implements InferCrmSession {
     return this.#observe("pipelines.list", null, crm.listPipelines, r => `Listed ${r.length} pipelines.`);
   }
 
+  /** Checks a change into its request and proposes it; nothing reaches the CRM until it is approved. */
+  async #propose(kind: WriteKind, build: () => CrmWrite): Promise<CrmChange> {
+    const write = build();
+    return { actionId: await this.#changes.submit(kind, write), message: WAITING };
+  }
+
+  async createCompany(input: CompanyCreate): Promise<CrmChange> {
+    return this.#propose("companyCreate", () => proposals.companyCreate(input));
+  }
+
+  async updateCompany(id: string, changes: CompanyChanges, expectedRevision?: string): Promise<CrmChange> {
+    return this.#propose("companyUpdate", () => proposals.companyUpdate(id, changes, expectedRevision));
+  }
+
+  async archiveCompany(id: string): Promise<CrmChange> {
+    return this.#propose("companyArchive", () => proposals.archive("company", id));
+  }
+
+  async createContact(input: ContactCreate): Promise<CrmChange> {
+    return this.#propose("contactCreate", () => proposals.contactCreate(input));
+  }
+
+  async updateContact(id: string, changes: ContactChanges, expectedRevision?: string): Promise<CrmChange> {
+    return this.#propose("contactUpdate", () => proposals.contactUpdate(id, changes, expectedRevision));
+  }
+
+  async archiveContact(id: string): Promise<CrmChange> {
+    return this.#propose("contactArchive", () => proposals.archive("contact", id));
+  }
+
+  async createDeal(input: DealCreate): Promise<CrmChange> {
+    return this.#propose("dealCreate", () => proposals.dealCreate(input));
+  }
+
+  async updateDeal(id: string, changes: DealChanges, expectedRevision?: string): Promise<CrmChange> {
+    return this.#propose("dealUpdate", () => proposals.dealUpdate(id, changes, expectedRevision));
+  }
+
+  async moveDealToStage(id: string, stageId: string, closedReason?: string, expectedRevision?: string): Promise<CrmChange> {
+    return this.#propose("dealStage", () => proposals.dealStage(id, stageId, closedReason, expectedRevision));
+  }
+
+  async archiveDeal(id: string): Promise<CrmChange> {
+    return this.#propose("dealArchive", () => proposals.archive("deal", id));
+  }
+
+  async createActivity(input: ActivityCreate): Promise<CrmChange> {
+    return this.#propose("activityCreate", () => proposals.activityCreate(input));
+  }
+
   async listTools(): Promise<CrmToolInfo[]> {
     return [...TOOLS.values()].map(t => t.info);
   }
@@ -493,7 +688,10 @@ class CrmSessionImpl extends RpcTarget implements InferCrmSession {
       return { status: "failed", code: "INVALID_REQUEST", message: "INVALID_REQUEST: A tool's input is an object." };
     }
     try {
-      return { status: "ok", result: await tool.run(this, (input ?? {}) as Record<string, unknown>) };
+      const result = await tool.run(this, (input ?? {}) as Record<string, unknown>);
+      if (tool.info.readOnlyHint) return { status: "ok", result };
+      const proposed = result as CrmChange;
+      return { status: "pending", actionId: proposed.actionId, message: proposed.message };
     } catch (error) {
       const code = errorCode(error);
       if (!code) throw error;
@@ -501,8 +699,8 @@ class CrmSessionImpl extends RpcTarget implements InferCrmSession {
     }
   }
 
-  async getActionResult(_actionId: number): Promise<CrmCallResult> {
-    return { status: "failed", code: "NOT_FOUND", message: "NOT_FOUND: No such InferCRM change." };
+  async getActionResult(actionId: number): Promise<CrmCallResult> {
+    return this.#changes.result(actionId);
   }
 }
 
