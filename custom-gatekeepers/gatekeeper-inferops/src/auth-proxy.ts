@@ -32,7 +32,7 @@
 // - Code exchange, refresh and logout of a stored session never come through here: the gatekeeper
 //   calls `INFERLAB_AUTH_ORIGIN` directly.
 
-import { inferLabFetch } from "./edge-header";
+import { inferLabFetch } from "@inferos/gatekeeper-inferlab-kit/edge";
 import { inferLabAuthOrigin, inferLabAuthorizeOrigin, type InferLabLoginEnv } from "./inferlab-login";
 
 /** The central-auth paths the proxy forwards, each with the one method it accepts. */

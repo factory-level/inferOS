@@ -1361,7 +1361,7 @@ class BodyTooLarge extends InferOpsError {
 
 /**
  * The InferOps HTTP data source for one connection: a fixed credential, or an endpoint whose
- * authority is fetched per request. `fetcher` is `inferLabFetch(env)` (edge-header.ts) in the
+ * authority is fetched per request. `fetcher` is `inferLabFetch(env)` (`@inferos/gatekeeper-inferlab-kit/edge`) in the
  * worker and a fake in tests. Project keys are resolved to ids through the project list on every
  * use, so scope always follows what the connection can see now.
  */

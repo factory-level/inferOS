@@ -1,4 +1,5 @@
-// The shared-secret edge header InferLab's WAF lets through.
+// The shared-secret edge header InferLab's WAF lets through, for every gatekeeper of this fork that
+// calls InferLab (`gatekeeper-inferops`, `gatekeeper-infercrm`).
 //
 // A hosted InferOS Worker reaches InferLab from Cloudflare's shared egress addresses, which an
 // IP-allowlisting edge (dev InferLab's Cloud Armor policy) cannot tell apart from anyone else's.
@@ -23,7 +24,8 @@ export type InferOpsEdgeEnv = {
   INFEROPS_BASE_URL?: string;
 };
 
-function originOf(raw: string | undefined): string | null {
+/** The origin of a configured URL, or null when it is unset or not a URL. */
+export function originOf(raw: string | undefined): string | null {
   if (!raw?.trim()) return null;
   try {
     return new URL(raw.trim()).origin;

@@ -13,7 +13,7 @@ import {
   exchangeFromTokenResponse, handleInferLabLogin, inferLabAuthOrigin, startInferLabLogin,
   verifiedEmail, type LoginPurpose,
 } from "../src/inferlab-login.js";
-import { companyAdmits, deploymentCompany } from "../src/deployment-company.js";
+import { companyAdmits, deploymentCompany } from "@inferos/gatekeeper-inferlab-kit/deployment-company";
 import { signIns, signInSubjects, type InferLabLogin, type SignInExports } from "./worker.js";
 
 const LOGIN_ENV = {

@@ -16,6 +16,7 @@
     "@gadgets/gatekeeper-kit": "workspace:*",
     "@gadgets/observability": "workspace:*",
     "@gadgets/workshop-shared": "workspace:*",
+    "@inferos/gatekeeper-inferlab-kit": "workspace:*",
     "capnweb": "catalog:",
     "capnweb-validate": "catalog:"
   },
