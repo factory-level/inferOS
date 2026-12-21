@@ -641,7 +641,7 @@ describe("durable agent calls", () => {
     expect(impl.storage.chatMeta.get(meta.id).activeAgent).toBeUndefined();
   }));
 
-  it("calls recorded before a restart are delivered when the DO is next constructed", async () => {
+  it("calls recorded before a restart are delivered on the next ordinary wake", async () => {
     let name = `agent-calls-restart-${++doCounter}`;
     let userId!: string;
     await withImpl(name, async impl => {
@@ -660,7 +660,8 @@ describe("durable agent calls", () => {
 
     await abortAllDurableObjects();
 
-    await withImpl(name, async impl => {
+    await withImpl(name, async (impl, instance) => {
+      await instance.getOutputsForOwnerBackfill(userId);
       // #resumeInterruptedAgents found the record with no turn running and kicked the drain.
       await waitFor(() => pendingCalls(impl).length === 0);
       let [msg] = messages(impl);
@@ -694,7 +695,8 @@ describe("durable agent calls", () => {
 
     await abortAllDurableObjects();
 
-    await withImpl(name, async impl => {
+    await withImpl(name, async (impl, instance) => {
+      await instance.getOutputsForOwnerBackfill(impl.storage.ownerId.get());
       // The resume fails on the model lookup and tears the turn down; that path hands off to the
       // drain like a completed turn does, rather than leaving the call recorded until the next
       // event happens to arrive.

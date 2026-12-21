@@ -77,6 +77,7 @@ const EXPECTED: Record<string, ExpectedArea> = {
   // those exports, and `pnpm test:watch` is a script, so it keeps the ambient value.
   "packages/integration-tests": {
     injected: ["WORKSHOP_INTEGRATION_PREBUILT"],
+    external: ["INFEROS_DISCOVERY_CHAT_SCREENSHOT"],
     watch: ["BUNDLED_BLUEPRINTS_DIR"],
   },
   // `cache: { env: ['VITE_*'] }` — vite's `define` inlines any VITE_-prefixed variable, so the set

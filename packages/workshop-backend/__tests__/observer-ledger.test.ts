@@ -388,6 +388,7 @@ describe("hook observations", () => {
     seedConnection(impl);
     seedGadget(impl);
     impl.defaultGadgetId = defaultGadget;
+    if (defaultGadget !== undefined) impl.storage.defaultGadgetId.put(defaultGadget);
     addRows(impl, gadget(GADGET), CONN, ["gadget-only"]);
     for (let [profileId, role] of [["bob", "build"], ["carol", "use"]] as const) {
       world.roles.set(profileId, role);
