@@ -7,6 +7,9 @@ export const APP = "http://app.inferlab.test";
 export const CRM = "http://crm.acme.test";
 export const BASE = "http://localhost:8787/gatekeeper/infercrm";
 
+/** The revision every record the fake CRM holds starts at. */
+export const REVISION = "2026-12-20T10:00:00.000Z";
+
 export const TENANT = "1b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9";
 export const OTHER_TENANT = "9b2c3d4e-5f60-4718-8293-a4b5c6d7e8f9";
 export const PERSON = "3d4e5f60-7182-4930-a4b5-c6d7e8f90123";
@@ -28,7 +31,7 @@ export type CodePlan = { space: SpaceKey; person?: string; tenant?: string; targ
 type Connection = { id: string; space: SpaceKey; person: string; tenant: string; refresh: string; access: string; live: boolean };
 
 export class FakeInferLab {
-  readonly calls: Array<{ method: string; url: string; auth: string | null; body: string }> = [];
+  readonly calls: Array<{ method: string; url: string; auth: string | null; body: string; key: string | null }> = [];
   readonly signedOut: string[] = [];
   /** The code each exchange redeems, and how it answers. */
   readonly codes = new Map<string, CodePlan>();
@@ -37,6 +40,22 @@ export class FakeInferLab {
   readonly mints: Array<"refused" | "crm_not_connected" | "unavailable"> = [];
   /** How the next CRM calls answer, consumed in order; then normally. */
   readonly crm: number[] = [];
+  /** How the next changes fail: refused before committing, or committed with the answer lost. */
+  readonly writeFaults: Array<"fail" | "lose"> = [];
+  /** Every change the CRM committed, in order; a replayed key commits nothing. */
+  readonly committed: Array<{ method: string; path: string; body: Record<string, unknown> }> = [];
+  /** Each record's current revision. */
+  readonly revisions = new Map<string, string>([["c1", REVISION], ["d1", REVISION]]);
+  readonly #replies = new Map<string, unknown>();
+  /** What InferCRM's evidence rules answer to the next found value, by route. */
+  readonly answers: Record<"facts" | "brief" | "job-change", unknown> = {
+    facts: {
+      stored: true, applied: false, score: 0.8, band: "PROBABLE", rationale: "A signature block names them.",
+      reason: "The record already carries a value here, so this is kept as a proposal for a rep.",
+    },
+    brief: { written: true, score: 0.85 },
+    "job-change": { raised: true, from: "Acme", to: "Globex", noteId: "n1", moved: false },
+  };
   /** What the CRM's identity says about itself. */
   identity: { tenantId: string; spaceId: string; role: string | null } = { tenantId: TENANT, spaceId: SPACES.ops.id, role: "MEMBER" };
   #delegations = 0;
@@ -45,9 +64,12 @@ export class FakeInferLab {
     const request = new Request(input, init);
     const url = new URL(request.url);
     const body = request.method === "GET" ? "" : await request.text();
-    this.calls.push({ method: request.method, url: request.url, auth: request.headers.get("Authorization"), body });
+    this.calls.push({
+      method: request.method, url: request.url, auth: request.headers.get("Authorization"), body,
+      key: request.headers.get("Idempotency-Key"),
+    });
     if (url.origin === AUTH) return this.#auth(url.pathname, request, body);
-    if (url.origin === CRM) return this.#crm(url, request);
+    if (url.origin === CRM) return this.#crm(url, request, body);
     return new Response("unexpected host", { status: 599 });
   };
 
@@ -58,6 +80,11 @@ export class FakeInferLab {
 
   crmCalls() {
     return this.calls.filter(c => c.url.startsWith(CRM));
+  }
+
+  /** The CRM calls that change something. */
+  crmWrites() {
+    return this.crmCalls().filter(c => c.method !== "GET" && !c.url.endsWith("/search"));
   }
 
   #auth(path: string, request: Request, body: string): Response {
@@ -113,11 +140,12 @@ export class FakeInferLab {
     return new Response("not found", { status: 404 });
   }
 
-  #crm(url: URL, request: Request): Response {
+  #crm(url: URL, request: Request, body: string): Response {
     const status = this.crm.shift();
     if (status !== undefined && status !== 200) return new Response("no", { status });
     if (!request.headers.get("Authorization")?.startsWith("Bearer delegation-")) return new Response("no", { status: 401 });
     const path = url.pathname.replace(/^\/rest/, "");
+    if (request.method !== "GET" && !path.endsWith("/search")) return this.#change(request, path, body);
     if (path === "/workspace/identity") {
       return Response.json({
         spaceId: this.identity.spaceId, tenantId: this.identity.tenantId, environmentId: null,
@@ -125,14 +153,35 @@ export class FakeInferLab {
       });
     }
     if (path === "/companies/search") return Response.json({ rows: [COMPANY_ROW], total: 7, facetCounts: {} });
-    if (path === "/companies/c1") return Response.json(COMPANY_DETAIL);
+    if (path === "/companies/c1") return Response.json({ ...COMPANY_DETAIL, revision: this.revisions.get("c1") });
     if (path === "/contacts/search") return Response.json({ rows: [CONTACT_ROW], total: 1, facetCounts: {} });
     if (path === "/contacts/p1") return Response.json(CONTACT_DETAIL);
     if (path === "/deals/search") return Response.json({ rows: [DEAL_ROW], total: 1, facetCounts: {}, openValueCents: 0, reportingCurrency: "USD", unconverted: 0 });
-    if (path === "/deals/d1") return Response.json(DEAL_DETAIL);
+    if (path === "/deals/d1") return Response.json({ ...DEAL_DETAIL, revision: this.revisions.get("d1") });
     if (path === "/fields") return Response.json(url.searchParams.get("entity") === "DEAL" ? [FIELD, ARCHIVED_FIELD] : []);
     if (path === "/pipelines") return Response.json(PIPELINES);
     return new Response("not found", { status: 404 });
+  }
+
+  /** A change, as InferCRM's REST bridge applies one: at most once per idempotency key, refused when stale. */
+  #change(request: Request, path: string, body: string): Response {
+    const key = request.headers.get("Idempotency-Key");
+    if (key && this.#replies.has(key)) return Response.json(this.#replies.get(key));
+    const fault = this.writeFaults.shift();
+    if (fault === "fail") return new Response("down", { status: 503 });
+    const json = (body ? JSON.parse(body) : {}) as Record<string, unknown>;
+    const id = path.split("/")[2];
+    if (id && json.expectedRevision !== undefined && json.expectedRevision !== this.revisions.get(id)) {
+      return new Response("stale", { status: 412 });
+    }
+    this.committed.push({ method: request.method, path, body: json });
+    if (id && request.method === "PATCH") this.revisions.set(id, new Date(Date.UTC(2027, 0, this.committed.length)).toISOString());
+    const route = path.split("/")[3];
+    const reply = route === "facts" || route === "brief" || route === "job-change" ? this.answers[route]
+      : id ? { id, name: "changed" } : { id: `${path.slice(1, 3)}-new`, name: "created" };
+    if (key) this.#replies.set(key, reply);
+    if (fault === "lose") return new Response("lost", { status: 503 });
+    return Response.json(reply);
   }
 }
 

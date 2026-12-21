@@ -1,21 +1,17 @@
 // The shared connection conformance suite, over the real connect flow against the fake InferLab and
-// InferCRM. Wave A is read-only and private-only (strategy A), so the cases that need a write or an
-// admitted collaborator can't be expressed yet: they are registered as skipped, each naming why, so
-// the gap shows in every run. Wave B's writes register the approval and apply cases.
+// InferCRM. The connector is private-only (strategy A), so the case that needs an admitted
+// collaborator is registered as skipped, naming why, so the gap shows in every run. Its proposed
+// write is a deal's archive: person-only, so never auto-approvable, as the suite requires.
 
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
 import { defineConformanceSuite, type ConformanceAdapter, type ConformanceHarness } from "@gadgets/gatekeeper-kit/conformance";
 import { FakeInferLab } from "./fakes.js";
 import { connect, hooks } from "./helpers.js";
 
-const NO_WRITES = "Wave A proposes no writes; Wave B registers this case";
 const PRIVATE_ONLY = "strategy A: no collaborator is admitted to a CRM read";
 
-/** Cases the suite registers that Wave A can't express, by name, with the reason shown. */
+/** Cases the suite registers that this connector can't express, by name, with the reason shown. */
 const INEXPRESSIBLE: Record<string, string> = {
-  "submits a write for approval and changes nothing until it is applied": NO_WRITES,
-  "applies a write once when its approval is delivered twice": NO_WRITES,
-  "does not apply a write approved before the account was revoked": NO_WRITES,
   "shares a read with a collaborator who can see its target": PRIVATE_ONLY,
 };
 
@@ -54,26 +50,48 @@ const adapter: ConformanceAdapter<Fixture> = {
   async share(f) {
     return { id: "observer-1", admitted: (await hooks(f.hooks).addObserver("crm")) === null };
   },
-  async proposeWrite() {
-    throw new Error(NO_WRITES);
+  async proposeWrite(f) {
+    using session = await hooks(f.hooks).session("crm");
+    return (await session.archiveDeal("d1")).actionId;
   },
-  async submittedActions() {
-    return [];
+  async submittedActions(f) {
+    return (await hooks(f.hooks).submitted("crm")).map(s => s.actionId);
   },
-  async apply() {
-    return NO_WRITES;
+  async apply(f, actionId) {
+    const answer = await hooks(f.hooks).approve("crm", actionId) as null | { threw: string } | { failed: { message: string } };
+    if (answer === null) return null;
+    return "threw" in answer ? answer.threw : "failed" in answer ? answer.failed.message : null;
   },
   async effects() {
-    return 0;
+    return inferlab.committed.length;
   },
   async revoke(f) {
     const refused = await hooks(f.hooks).revoke(f.accountId);
     if (refused) throw new Error(refused);
   },
+  staleRevision: {
+    async propose(f) {
+      using session = await hooks(f.hooks).session("crm");
+      const deal = await session.getDeal("d1");
+      return (await session.updateDeal("d1", { name: "Renewal 2027" }, deal.revision ?? undefined)).actionId;
+    },
+    async advanceBehind() {
+      inferlab.revisions.set("d1", "2026-12-21T09:00:00.000Z");
+    },
+    async landed() {
+      return inferlab.committed.some(c => c.method === "PATCH");
+    },
+  },
+  faults: {
+    async failNextWrite() {
+      inferlab.writeFaults.push("fail");
+    },
+    async loseNextResponse() {
+      inferlab.writeFaults.push("lose");
+    },
+  },
   notExpressed: {
     scope: "a binding is one Space's own CRM instance, which holds no record of any other Space",
-    staleRevision: NO_WRITES,
-    faults: NO_WRITES,
   },
 };
 
