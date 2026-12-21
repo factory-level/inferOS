@@ -387,6 +387,7 @@ export const TOOLS: ReadonlyMap<string, Tool> = new Map([
     ...SEARCH_SCHEMA,
     properties: {
       ...SEARCH_SCHEMA.properties,
+      companyIds: { type: "array", items: { type: "string" }, maxItems: 50 },
       status: { enum: ["open", "closed", "all"] },
       stageIds: { type: "array", items: { type: "string" } },
       createdFrom: { type: "string", format: "date-time" },

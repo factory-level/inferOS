@@ -95,12 +95,14 @@ describe("reads", () => {
       id: "c1", contactCount: 1, openDealCount: 1, fields: { tier: "gold" }, primaryContactId: "p1",
       location: { city: "Springfield", region: "IL", country: "United States" },
       contacts: [{ id: "p1", company: { id: "c1", name: "Globex" } }], contactsTruncated: false,
-      deals: [{ id: "d1", amount: { cents: 125000, currency: "USD" }, stage: { outcome: "OPEN" } }], dealsTruncated: false,
+      lastActivityAt: "2026-12-02T00:00:00.000Z",
+      deals: [{ id: "d1", company: { id: "c1", name: "Globex" }, stage: { outcome: "OPEN" } }], dealsTruncated: false,
     });
-    expect(company).not.toHaveProperty("lastActivityAt");
     expect(company.fields).not.toHaveProperty("old");
     const search = inferlab.crmCalls().find(c => c.url.endsWith("/contacts/search"))!;
     expect(JSON.parse(search.body)).toMatchObject({ company: ["c1"], pageSize: 50 });
+    const deals = inferlab.crmCalls().find(c => c.url.endsWith("/deals/search"))!;
+    expect(JSON.parse(deals.body)).toMatchObject({ company: ["c1"], status: "open", pageSize: 50 });
     expect(await observed()).toEqual({
       title: "InferCRM companies.byId c1",
       description: "Read company c1 with 1 contacts and 1 open deals. In the Field Ops Space.",
@@ -119,9 +121,13 @@ describe("reads", () => {
 
   it("searches and reads deals", async () => {
     using session = await hooks().session(await bound());
-    const deals = await session.searchDeals({ status: "open", stageIds: ["s1"], createdFrom: "2026-01-01T00:00:00Z" });
+    const deals = await session.searchDeals({
+      status: "open", stageIds: ["s1"], companyIds: ["c1"], createdFrom: "2026-01-01T00:00:00Z",
+    });
     expect(deals.rows[0]).toMatchObject({ id: "d1", company: { id: "c1", name: "Globex" }, fields: { probability: 40 } });
-    expect(JSON.parse(inferlab.crmCalls().at(-1)!.body)).toMatchObject({ status: "open", stage: ["s1"], createdFrom: "2026-01-01T00:00:00Z" });
+    expect(JSON.parse(inferlab.crmCalls().at(-1)!.body)).toMatchObject({
+      status: "open", stage: ["s1"], company: ["c1"], createdFrom: "2026-01-01T00:00:00Z",
+    });
     const deal = await session.getDeal("d1");
     expect(deal).toMatchObject({ stageChangedAt: "2026-03-01T00:00:00.000Z", contacts: [{ id: "p1", role: "Champion" }] });
     expect(deal.contacts[0]).toEqual({ id: "p1", firstName: "Hank", lastName: "Scorpio", email: "hank@globex.test", title: "CEO", role: "Champion" });
@@ -150,6 +156,8 @@ describe("reads", () => {
     expect(await failure(session.getCompany("../companies"))).toMatch(/^INVALID_REQUEST/);
     expect(await failure(session.searchDeals({ pageSize: 101 }))).toMatch(/^INVALID_REQUEST/);
     expect(await failure(session.searchDeals({ createdFrom: "yesterday" }))).toMatch(/^INVALID_REQUEST/);
+    const many = Array.from({ length: 51 }, (_, i) => `c${i}`);
+    expect(await failure(session.searchDeals({ companyIds: many }))).toMatch(/^INVALID_REQUEST/);
     expect(inferlab.crmCalls().length).toBe(before);
   });
 });
