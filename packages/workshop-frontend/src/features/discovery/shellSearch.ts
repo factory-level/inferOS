@@ -66,6 +66,7 @@ export type ShellSearchResult =
 
 /** What a selected hit opens now. */
 export type ShellOpening =
+  | ShellTemplate
   /** A path on this InferOS origin; its own route checks access again. */
   | { kind: 'route'; path: string }
   /** A link on another origin this deployment trusts. */
@@ -78,6 +79,15 @@ export type ShellOpening =
   | { kind: 'denied' }
   /** Could not be answered now; retryable. */
   | { kind: 'error' }
+
+export type ShellTemplate = {
+  kind: 'template'
+  source: 'builtin' | 'inferwork.widget'
+  widget: string
+  title: string
+  purpose: string
+  version: number | null
+}
 
 /** Whether the shell should offer search here, from InferOps' cheap probe. */
 export type ShellAvailability = 'available' | 'unavailable' | 'error'
@@ -94,11 +104,15 @@ export type ShellSearchOptions = {
   fetcher?: typeof fetch
 }
 
+export type ShellPreview = { kind: 'image'; src: string } | { kind: 'html'; html: string } | { kind: 'summary'; summary?: { purpose: string; inputs: string[]; capabilities: string[] } }
+
 export type ShellSearch = {
   availability(): Promise<ShellAvailability>
   /** The answer for `query`, or null when superseded or disposed: show nothing from it. */
   search(query: string): Promise<ShellSearchResult | null>
   open(target: ShellHitTarget): Promise<ShellOpening>
+  /** Read an authorized publisher image or inert example markup; never a model-supplied URL. */
+  preview(target: ShellHitTarget, signal: AbortSignal): Promise<ShellPreview | null>
   /** Abort the request in flight and answer nothing more. */
   dispose(): void
 }
@@ -208,6 +222,17 @@ const answerOf = (v: unknown): ShellSearchResult => {
   return { kind: 'answer', hits, keyword: m.mode === 'keyword_fallback', partial }
 }
 
+/** Read a bounded discovery result copied into an agent answer; malformed data stays text. */
+export const parseDiscoveryAnswer = (raw: string): Extract<ShellSearchResult, { kind: 'answer' }> | null => {
+  if (raw.length > 64 * 1024) return null
+  try {
+    const result = answerOf(JSON.parse(raw))
+    return result.kind === 'answer' ? result : null
+  } catch {
+    return null
+  }
+}
+
 const errorCode = async (response: Response): Promise<string | null> => {
   try {
     const body = (await response.json()) as { error?: { code?: unknown } } | null
@@ -225,9 +250,11 @@ export const createShellSearch = ({
   trusted,
   fetcher = fetch,
 }: ShellSearchOptions): ShellSearch => {
+  const lifetime = new AbortController()
   let inFlight: AbortController | null = null
   let disposed = false
-  const get = (path: string, params: Record<string, string>, signal?: AbortSignal) => {
+  const get = (path: string, params: Record<string, string>, signal: AbortSignal = lifetime.signal) => {
+    if (disposed) throw new Error('Discovery session ended')
     const url = new URL(path, origin)
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value)
     return fetcher(url, {
@@ -280,12 +307,73 @@ export const createShellSearch = ({
       }
     },
 
+    async preview(target, signal) {
+      try {
+        const response = await get('/knowledge/discovery-preview', { type: target.type, id: target.id },
+          AbortSignal.any([signal, lifetime.signal]))
+        if (!response.ok) return null
+        const raw = await response.json()
+        if (disposed || signal.aborted) return null
+        const variant = record(raw, ['kind'], ['label', 'html', 'mimeType', 'base64', 'reason', 'summary'])
+        if (variant.kind === 'unavailable') {
+          const body = record(raw, ['kind', 'reason'], ['summary'])
+          if (body.reason !== 'not_supported' && body.reason !== 'not_published') return null
+          if (body.summary === undefined) return { kind: 'summary' }
+          const summary = record(body.summary, ['purpose', 'inputs', 'capabilities'])
+          const labels = (value: unknown, max: number, length: number) => {
+            if (!Array.isArray(value) || value.length > max) throw new Malformed()
+            return value.map(item => text(item, length))
+          }
+          return { kind: 'summary', summary: {
+            purpose: text(summary.purpose, 2000, true),
+            inputs: labels(summary.inputs, 16, 80),
+            capabilities: labels(summary.capabilities, 12, 120),
+          } }
+        }
+        if (variant.kind === 'html') {
+          const body = record(raw, ['kind', 'html', 'label'])
+          if (body.label !== 'Template preview · example data') return null
+          return { kind: 'html', html: text(body.html, 524288) }
+        }
+        const body = record(raw, ['kind', 'mimeType', 'base64', 'label'])
+        if (body.kind !== 'image' || body.label !== 'Published template preview') return null
+        const mime = member(body.mimeType, new Set(['image/png', 'image/jpeg']))
+        const bytes = text(body.base64, 1398104)
+        if (bytes.length < 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(bytes)) return null
+        return { kind: 'image', src: `data:${mime};base64,${bytes}` }
+      } catch {
+        return null
+      }
+    },
+
     async open(target) {
       try {
         const opened = await get(OPEN_PATH, { type: target.type, id: target.id })
         if (opened.status === 404 || opened.status === 403) return { kind: 'gone' }
         if (!opened.ok) return { kind: 'error' }
         const answer = (await opened.json()) as Record<string, unknown>
+        if (disposed) return { kind: 'error' }
+        if (answer?.kind === 'template') {
+          const template = record(answer, ['kind', 'source', 'widget', 'title', 'purpose', 'version'], ['page'])
+          const widget = text(template.widget, 300)
+          if (!/^[a-z0-9-]+\/[a-z0-9-]+$/.test(widget)) return { kind: 'error' }
+          const details: ShellTemplate = {
+            kind: 'template',
+            source: member(template.source, new Set(['builtin', 'inferwork.widget'])),
+            widget,
+            title: text(template.title, 120),
+            purpose: text(template.purpose, 2000, true),
+            version: template.version === null ? null : whole(template.version, 0),
+          }
+          if (template.page === undefined) return details
+          const page = new URL(text(template.page, 2048))
+          if (!['http:', 'https:'].includes(page.protocol) || page.username || page.password || !allowed.has(page.origin)) return { kind: 'denied' }
+          if (page.pathname !== '/mind/widgets/template' || page.hash || page.searchParams.size !== 3 || page.searchParams.get('type') !== target.type || page.searchParams.get('id') !== target.id || !/^[0-9a-f-]{36}$/i.test(page.searchParams.get('spaceId') ?? '')) return { kind: 'error' }
+          return page.origin === new URL(here).origin
+            ? { kind: 'route', path: `${page.pathname}${page.search}` }
+            : { kind: 'external', href: page.href }
+
+        }
         if (answer?.kind === 'widget') {
           record(answer, ['kind', 'widget'])
           return { kind: 'widget' }
@@ -300,6 +388,7 @@ export const createShellSearch = ({
         if (resolved.status === 404 || resolved.status === 403) return { kind: 'gone' }
         if (!resolved.ok) return { kind: 'error' }
         const resolution = record(await resolved.json(), ['v', 'descriptor', 'destination', 'href'], ['back'])
+        if (disposed) return { kind: 'error' }
         if (resolution.v !== 1) return { kind: 'error' }
         let href: URL
         try {
@@ -319,6 +408,7 @@ export const createShellSearch = ({
 
     dispose() {
       disposed = true
+      lifetime.abort()
       inFlight?.abort()
       inFlight = null
     },

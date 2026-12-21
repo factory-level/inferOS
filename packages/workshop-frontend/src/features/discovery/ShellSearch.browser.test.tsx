@@ -9,6 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cdp, page, userEvent } from 'vitest/browser'
 import { Toasty } from '@cloudflare/kumo'
+import { MarkdownMessage } from '../../ChatInterface'
 import CommandPalette from '../../components/AppShell/CommandPalette'
 import '../../styles.css'
 
@@ -40,18 +41,21 @@ const push = vi.hoisted(() => vi.fn<(path: string) => void>())
 const handOff = vi.hoisted(() => vi.fn<(href: string) => void>())
 const rpc = vi.hoisted(() => [] as string[])
 
-vi.mock('@tanstack/react-router', () => ({
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@tanstack/react-router')>(),
   useNavigate: () => vi.fn<() => void>(),
   useRouter: () => ({ history: { push } }),
 }))
 vi.mock('./handOff', () => ({ handOff }))
-vi.mock('../../ServerConfigContext', () => ({
+vi.mock('../../ServerConfigContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../ServerConfigContext')>(),
   useServerConfig: () => ({
     customerApps: { name: 'Acme', pod: { inferlab: INFERLAB, inferos: window.location.origin, work: WORK } },
   }),
 }))
 const listed = vi.hoisted(() => (name: string, value: unknown) => async () => (rpc.push(name), value))
-vi.mock('../../AuthContext', () => {
+vi.mock('../../AuthContext', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../AuthContext')>()
   const authenticatedApi = {
     listWorkspaces: listed('listWorkspaces', [
       { id: 'w'.repeat(64), title: 'Handover notes', lastActive: new Date() },
@@ -61,6 +65,7 @@ vi.mock('../../AuthContext', () => {
     listOutputFormats: listed('listOutputFormats', []),
   }
   return {
+    ...original,
     useAuthenticatedApi: () => ({ authenticatedApi }),
     useOptionalAuthenticatedApi: () => {
       const { userId } = useSyncExternalStore(shell.subscribe, shell.get)
@@ -107,6 +112,7 @@ beforeEach(() => {
   handOff.mockReset()
   shell.set({ userId: 'parker', space: ELECTRICAL })
   routes = {
+    '/knowledge/discovery-preview': () => Response.json({ kind: 'unavailable', reason: 'not_published' }),
     '/knowledge/discovery-availability': () => Response.json({ available: true }),
     '/knowledge/discovery-search': () => Response.json({
       mode: 'keyword_fallback', reason: 'not_configured', partial: false, k: 10, preview: false,
@@ -285,4 +291,124 @@ it('without an active Space, or where the probe says search is off, keeps local 
   await new Promise((r) => setTimeout(r, 400))
   expect(page.getByText('In Electrical').query()).toBeNull()
   expect(calls.map((c) => c.path)).toEqual(['/knowledge/discovery-availability'])
+})
+
+
+const renderReference = (discoveryReferences = true, extra: Record<string, unknown> = {}) => {
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
+  const result = { mode: 'semantic', partial: false, availability: [], k: 10, preview: false, hits: [hit(extra)] }
+  const message = '```discovery\n' + JSON.stringify(result) + '\n```'
+  flushSync(() => root!.render(<Toasty><MarkdownMessage message={message} discoveryReferences={discoveryReferences} /></Toasty>))
+}
+
+it('opens an agent chat reference only through the current Space opener and trusted resolver', async () => {
+  renderReference()
+  await expect.element(page.getByRole('button', { name: 'Open', exact: true })).toBeVisible()
+  expect(searchPaths()).toEqual([])
+  expect(calls.filter(c => c.path === '/knowledge/discovery-open')).toEqual([])
+  await userEvent.click(page.getByRole('button', { name: 'Open', exact: true }))
+  await expect.poll(() => push.mock.calls.length).toBe(1)
+  expect(push.mock.calls[0]![0]).toContain('/open/gadget?ref=')
+  expect(calls.filter(c => c.path !== '/knowledge/discovery-availability' && c.path !== '/knowledge/discovery-preview').map(c => c.path))
+    .toEqual(['/knowledge/discovery-open', '/resources/resolve'])
+  expect(calls.every(c => c.space === ELECTRICAL.spaceId)).toBe(true)
+})
+
+it('does not turn user text or malformed agent references into actionable cards', async () => {
+  renderReference(false)
+  expect(container!.querySelector('pre')).not.toBeNull()
+  expect(page.getByRole('button', { name: 'Open', exact: true }).query()).toBeNull()
+  expect(calls).toEqual([])
+  root!.unmount()
+  container!.remove()
+  renderReference(true, { url: 'https://untrusted.test/run', action: 'execute' })
+  expect(container!.querySelector('pre')).not.toBeNull()
+  expect(calls).toEqual([])
+})
+
+it('reports revoked chat references without resolving or navigating', async () => {
+  routes['/knowledge/discovery-open'] = () => new Response('gone', { status: 404 })
+  renderReference()
+  await expect.element(page.getByRole('button', { name: 'Open', exact: true })).toBeVisible()
+  await userEvent.click(page.getByRole('button', { name: 'Open', exact: true }))
+  await expect.element(page.getByRole('alert')).toBeVisible()
+  expect(calls.some(c => c.path === '/resources/resolve')).toBe(false)
+  expect(push).not.toHaveBeenCalled()
+  expect(handOff).not.toHaveBeenCalled()
+})
+
+it('suppresses duplicate chat opens and ignores a late answer after sign-out', async () => {
+  let finish: ((response: Response) => void) | undefined
+  routes['/knowledge/discovery-open'] = () => new Promise(resolve => { finish = resolve })
+  renderReference()
+  await expect.element(page.getByRole('button', { name: 'Open', exact: true })).toBeVisible()
+  const button = container!.querySelector<HTMLButtonElement>('button')!
+  button.click()
+  button.click()
+  await expect.poll(() => calls.filter(c => c.path === '/knowledge/discovery-open').length).toBe(1)
+  const pending = calls.find(c => c.path === '/knowledge/discovery-open')!
+  shell.set({ userId: undefined })
+  await expect.poll(() => pending.signal?.aborted).toBe(true)
+  finish!(Response.json({ kind: 'address', address: REF, destination: 'gadget', revision: 1 }))
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(push).not.toHaveBeenCalled()
+  expect(handOff).not.toHaveBeenCalled()
+  expect(calls.some(c => c.path === '/resources/resolve')).toBe(false)
+})
+
+it('shows an authorized publisher image in the agent reference card', async () => {
+  const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nUwAAAAASUVORK5CYII='
+  routes['/knowledge/discovery-preview'] = () => Response.json({ kind: 'image', mimeType: 'image/png', base64, label: 'Published template preview' })
+  renderReference()
+  await expect.element(page.getByRole('img', { name: 'Preview of Site handover checklist' })).toBeVisible()
+  expect(container!.querySelector('img')!.getAttribute('src')).toBe(`data:image/png;base64,${base64}`)
+  shell.set({ userId: undefined, space: ELECTRICAL })
+  await expect.poll(() => container!.querySelector('img')).toBeNull()
+})
+
+it('isolates static template previews from scripts, focus and the chat origin', async () => {
+  routes['/knowledge/discovery-preview'] = () => Response.json({ kind: 'html', html: '<div inert>Example board</div><script>parent.document.body.dataset.previewEscaped="yes"</script>', label: 'Template preview · example data' })
+  renderReference()
+  await expect.poll(() => container!.querySelector('iframe')).not.toBeNull()
+  const frame = container!.querySelector('iframe')!
+  expect(frame.getAttribute('sandbox')).toBe('')
+  expect(frame.tabIndex).toBe(-1)
+  expect(frame.hasAttribute('inert')).toBe(true)
+  expect(frame.srcdoc).toContain("default-src 'none'")
+  expect(frame.srcdoc).toContain("script-src 'none'")
+  await new Promise(resolve => setTimeout(resolve, 100))
+  expect(document.body.dataset.previewEscaped).toBeUndefined()
+  shell.set({ userId: undefined, space: ELECTRICAL })
+  await expect.poll(() => container!.querySelector('iframe')).toBeNull()
+})
+
+it('opens current template details from chat and clears them on Space change', async () => {
+  routes['/knowledge/discovery-open'] = () => Response.json({
+    kind: 'template', source: 'inferwork.widget', widget: 'work/site-inspection',
+    title: 'Current inspection template', purpose: 'Inspect a site before work.', version: 2,
+  })
+  renderReference(true, { kind: 'widget_definition', origin: 'inferwork',
+    target: { type: 'widget_definition', id: 'inferwork.widget:work/site-inspection', revision: 1 },
+  })
+  await userEvent.click(page.getByRole('button', { name: 'Open template', exact: true }))
+  await expect.element(page.getByRole('dialog', { name: 'Current inspection template' })).toBeVisible()
+  await page.getByRole('dialog', { name: 'Current inspection template' }).screenshot()
+  expect(calls.some(c => c.path === '/resources/resolve')).toBe(false)
+  expect(push).not.toHaveBeenCalled()
+  expect(handOff).not.toHaveBeenCalled()
+  shell.set({ space: DRONE })
+  await expect.element(page.getByRole('dialog', { name: 'Current inspection template' })).not.toBeInTheDocument()
+})
+
+
+it('labels an absent publisher image as a reference summary and clears it with the viewing scope', async () => {
+  routes['/knowledge/discovery-preview'] = () => Response.json({ kind: 'unavailable', reason: 'not_published' })
+  renderReference(true, { excerpt: 'Coordinate the crew handover.' })
+  await expect.element(page.getByText('Reference summary · no published image')).toBeVisible()
+  expect(container!.querySelector('figure')?.textContent).toContain('Coordinate the crew handover.')
+  expect(container!.querySelector('figure button')).toBeNull()
+  expect(calls.some(c => c.path === '/knowledge/discovery-open')).toBe(false)
+  shell.set({ userId: undefined, space: ELECTRICAL })
+  await expect.element(page.getByText('Reference summary · no published image')).not.toBeInTheDocument()
 })

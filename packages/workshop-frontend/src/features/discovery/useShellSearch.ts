@@ -103,5 +103,5 @@ export const useShellSearch = (open: boolean, query: string) => {
   const openHit = async (hit: ShellHit): Promise<ShellOpening> =>
     current ? current.search.open(hit.target) : { kind: 'error' }
 
-  return { view, openHit }
+  return { view, openHit, preview: current?.search.preview, scope: current?.scope ?? null }
 }

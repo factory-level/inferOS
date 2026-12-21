@@ -72,3 +72,41 @@ Private UI state is keyed by API, confirmed principal, anchor, editor mode and e
 No arbitrary routes, parameters, source enumeration, delegated editor identity, ownership transfer, model-authored metadata or business execution are introduced. Template arrival navigates to its native landing page; it never installs automatically. Semantic readiness is not a claim about semantic search quality. Deployed wake behavior, the previously recorded paused native RPC runtime limitation, full builder ceremony, live-model relevance/cost/latency, pilot and production release remain separate evidence requirements. See [discovery authority](discovery-authority.md) and [lifecycle](discovery-authority-lifecycle.md).
 
 The native management list requests two complete entries per page, keeping full draft/requested/indexed metadata plus authorized procedure labels under a 1 MiB response ceiling; oversized responses fail closed. Next-page cursors preserve access to later matches; there is no fixed prefix scan or hidden total count.
+
+## References in agent chat
+
+Agent answers can include a fenced `discovery` JSON block containing the shared search response.
+The agent instructions direct it to an already-permitted InferLab MCP binding's `search_discovery`
+tool; they do not provision a connection or grant a tool. The chat renderer validates the complete
+bounded response using the shell search contract. Malformed blocks, executable fields and URL
+fields remain code. This presentation is enabled only for agent answers, not ordinary user text.
+Stored answers render the same references after reload.
+
+Cards show title, purpose, source, fallback/partial-search status and an Open action. Blueprint
+widget definitions say Open template. The viewer's confirmed session and current Space supply the
+opener; the response never supplies a URL. Clicking rechecks `discovery.open` and `resource.resolve`
+through the existing trusted-origin policy. A pending click is deduplicated. Changing identity or
+Space disposes the session, aborts pending reads and prevents late navigation. No card executes a
+program, installs a template or approves an action.
+
+Unbound widget references open their preview/details page, with record selection when needed.
+Native published templates retain their native destination. Headless programs open their trusted
+application destination; a separately requested write uses the existing native approval queue.
+Discovery itself does not request or approve execution. Canonical cross-product implementation
+notes are in InferOps `docs/agent/architecture/discovery-palette.md`.
+
+Agent reference cards request published Blueprint screenshots through the current Space's
+`GET /knowledge/discovery-preview` read, using only the opaque target type and ID. InferOps
+checks current discovery and native visibility before and after reading the registered screenshot.
+Cards label these raster images **Published template preview**; they are not live app state.
+When the authorized preview response confirms no published image, cards show a labelled visual
+summary of purpose, inputs and capabilities. Unpublished details say **Not published**; declared
+capabilities do not grant permission. Access refusals and service failures remain unavailable rather
+than being presented as a summary. Registered widget examples are static previews, not live records.
+Removing the card, switching Space or signing out aborts pending preview reads and drops late
+answers. Preview data cannot authorize opening or execution.
+
+The native integration fixture verifies an authenticated MCP discovery read, a persisted chat
+reference, and a subsequent explicit program request held until native approval. Its central service
+and model are scripted. It does not establish live-model tool selection or a complete connected
+cross-product deployment journey.

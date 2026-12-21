@@ -422,6 +422,10 @@ async function seed(body: any, env: FixtureEnv, ctx: ExecutionContext, origin: s
   const sourceBlueprintKey = randomHex(16);
   const source = overseers.get(overseers.idFromString(sourceWorkspaceId));
   await source.fixturePublish(sourceBlueprintKey, metadataFor(ownerName, "Published discovery Blueprint"));
+  const screenshot = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nUwAAAAASUVORK5CYII="), c => c.charCodeAt(0));
+  await env.BLUEPRINT_CONTENT.put(`screenshots/${sourceBlueprintKey}`, screenshot,
+    { httpMetadata: { contentType: "image/png" } });
+
 
   seeded = {
     ownerName, ownerUserId, currentOwnerName: ownerName, workspaceId, gadgetId: gadget.id, blueprintKey,

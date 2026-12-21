@@ -81,7 +81,8 @@ and `secret` its `DISCOVERY_AUTHORITY_SECRET`. Each seed replaces both and creat
   marked active, so both appear in the person's Outputs.
 - An independent uploaded Blueprint (`User.importBlueprint`), in no workspace.
 - A second workspace that publishes a Blueprint (`propagateBlueprint`), as a gadget's Publish
-  does.
+  does. The fixture seeds a synthetic PNG in its screenshot R2 key, for the production screenshot
+  route and authorized chat preview tests; it is not evidence of a live app UI.
 
 Both gatekeepers are configured with `config.viewerIssuer` as `INFERLAB_AUTH_ORIGIN` and
 `config.tenantId` as `INFEROPS_COMPANY`. The operations gatekeeper also gets `config.ownerKey` as
@@ -179,3 +180,34 @@ Holding or failing a KV write or delete is the same isolation the unit suites us
   gatekeeper-inferlabops's `__tests__/connection.test.ts`.
 - These files are not in this package's `tsc` project. Wrangler bundles the three entries, and
   Node strips the launcher's types.
+
+### Saved chat references and native approval
+
+The native chat integration can launch the real Workshop frontend and Chromium against its
+workerd harness. From the InferOS repository root, after the integration worker prerequisites:
+
+```sh
+INFEROS_DISCOVERY_CHAT_BROWSER=1 pnpm exec vitest run --root packages/integration-tests __tests__/workshop-discovery-reference.test.ts
+```
+
+Set `INFEROS_DISCOVERY_CHAT_SCREENSHOT` to an absolute `.png` path to retain the final view,
+its `-pending.png` approval view, and a `-failure.png` view if the browser fails. The fixture starts
+and stops Vite on a free loopback port. Session credentials travel over the child process's stdin.
+
+The scripted model reads discovery through the actual InferLab MCP gatekeeper and saves the
+reference in native chat. The browser loads that saved chat, renders its labelled summary,
+uses Open through the resolver, and approves a separately requested program action through the
+native approval tray. The parent asserts that the exact program call runs once after approval.
+
+The central MCP service, browser preview/resolver responses and model are synthetic. Browser
+bootstrap receives the already-completed native test login; central browser SSO is not exercised.
+The real frontend, native chat persistence, gatekeeper and approval queue run unchanged. External
+browser requests are blocked. This check is distinct from connected InferOps search acceptance.
+
+The optional connected widget test is orchestrated by InferOps's `chat` suite with
+`FAC486_INFEROS_CHECKOUT=<this checkout>` and its Work browser build. It supplies
+`INFEROS_DISCOVERY_CENTRAL_ORIGIN`, `INFEROS_DISCOVERY_CENTRAL_QUERY` and synthetic
+`INFEROS_DISCOVERY_FIXTURE_SCOPE` IDs. The central origin must be loopback. The test reads the real
+central MCP search result and preview/open APIs, then opens the actual template details page and
+selects a live synthetic record. Native OAuth/bootstrap and model/catalog data remain fixtures.
+See the canonical InferOps `docs/agent/architecture/discovery-native-fixture.md` for the command.

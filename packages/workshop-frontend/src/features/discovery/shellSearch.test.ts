@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createShellSearch, type ShellSearchOptions } from './shellSearch'
+import { parseDiscoveryAnswer, createShellSearch, type ShellSearchOptions } from './shellSearch'
 
 const INFERLAB = 'http://localhost:3400'
 const HERE = 'http://localhost:9187'
@@ -54,6 +54,35 @@ const options = (fetcher: typeof fetch): ShellSearchOptions => ({
 })
 
 describe('shell search transport', () => {
+  it('opens published Work template pages only on a trusted origin with the same target', async () => {
+    const target = {type: 'widget_definition' as const, id: 'inferwork.widget:work/site'}
+    const page = `${INFERLAB}/mind/widgets/template?${new URLSearchParams({...target, spaceId: SPACE})}`
+    let next = page
+    const fake = owner({'/knowledge/discovery-open': () => Response.json({kind: 'template', source: 'inferwork.widget', widget: 'work/site', title: 'Site', purpose: 'Inspect a site.', version: 1, page: next})})
+    const search = createShellSearch(options(fake.fetcher))
+    expect(await search.open(target)).toEqual({kind: 'external', href: page})
+    next = page.replace(INFERLAB, 'https://untrusted.invalid')
+    expect(await search.open(target)).toEqual({kind: 'denied'})
+    next = page.replace('/mind/widgets/template', '/settings')
+    expect(await search.open(target)).toEqual({kind: 'error'})
+    next = page + '&id=other'
+    expect(await search.open(target)).toEqual({kind: 'error'})
+    search.dispose()
+  })
+
+  it('accepts bounded template metadata but refuses executable fields', async () => {
+    const template = { kind: 'template', source: 'builtin', widget: 'project/board',
+      title: 'Board', purpose: 'Review progress.', version: null }
+    let opened: unknown = template
+    const fake = owner({ '/knowledge/discovery-open': () => Response.json(opened) })
+    const search = createShellSearch(options(fake.fetcher))
+    const target = { type: 'widget' as const, id: 'project/board' }
+    expect(await search.open(target)).toEqual(template)
+    opened = { ...template, action: 'execute' }
+    expect(await search.open(target)).toEqual({ kind: 'error' })
+    expect(fake.calls.every(c => c.url.pathname === '/knowledge/discovery-open')).toBe(true)
+    search.dispose()
+  })
   it("searches the person's active Space with their own session, as InferOS, every kind", async () => {
     const fake = owner({ '/knowledge/discovery-search': () => Response.json(answer()) })
     const search = createShellSearch(options(fake.fetcher))
@@ -249,5 +278,92 @@ describe('opening a shell search hit', () => {
     })
     expect(await createShellSearch(options(fake.fetcher)).open({ type: 'widget', id: 'knowledge/handbook' }))
       .toEqual({ kind: 'widget' })
+  })
+})
+
+
+describe('chat discovery results', () => {
+  it('keeps opaque references and fallback status, never a URL or executable action', () => {
+    expect(parseDiscoveryAnswer(JSON.stringify(answer()))).toMatchObject({
+      kind: 'answer', keyword: true, hits: [{ target: { type: 'discovery_entry', id: ENTRY } }],
+    })
+    for (const extra of [{ url: 'https://example.test' }, { action: { tool: 'run' } }, { approval: 'approved' }]) {
+      expect(parseDiscoveryAnswer(JSON.stringify(answer({ hits: [hit(extra)] })))).toBeNull()
+    }
+    expect(parseDiscoveryAnswer(JSON.stringify(answer({ preview: true })))).toBeNull()
+    expect(parseDiscoveryAnswer('{"hits":')).toBeNull()
+    expect(parseDiscoveryAnswer(' '.repeat(65537))).toBeNull()
+  })
+})
+
+ describe('authorized template previews', () => {
+  it('uses the current session and rejects unsafe image content', async () => {
+    let mimeType = 'image/png'
+    const fake = owner({ '/knowledge/discovery-preview': () => Response.json({
+      kind: 'image', mimeType, base64: 'aGVsbG8=', label: 'Published template preview',
+    }) })
+    const search = createShellSearch(options(fake.fetcher))
+    const target = { type: 'widget_definition' as const, id: 'inferos.blueprint:test' }
+    expect(await search.preview(target, new AbortController().signal)).toEqual({kind: 'image', src: 'data:image/png;base64,aGVsbG8='})
+    expect(fake.calls[0].init.credentials).toBe('include')
+    expect(new Headers(fake.calls[0].init.headers).get('x-space-id')).toBe(SPACE)
+    expect(Object.fromEntries(fake.calls[0].url.searchParams)).toEqual(target)
+    mimeType = 'image/svg+xml'
+    expect(await search.preview(target, new AbortController().signal)).toBeNull()
+    search.dispose()
+    expect(await search.preview(target, new AbortController().signal)).toBeNull()
+  })
+  it('accepts bounded example markup and rejects mixed or oversized responses', async () => {
+    let body: unknown = { kind: 'html', html: '<div inert>Example</div>', label: 'Template preview · example data' }
+    const fake = owner({ '/knowledge/discovery-preview': () => Response.json(body) })
+    const search = createShellSearch(options(fake.fetcher))
+    const target = { type: 'widget' as const, id: 'project/board-summary' }
+    expect(await search.preview(target, new AbortController().signal)).toEqual({ kind: 'html', html: '<div inert>Example</div>' })
+    body = { kind: 'html', html: 'x'.repeat(524289), label: 'Template preview · example data' }
+    expect(await search.preview(target, new AbortController().signal)).toBeNull()
+    body = { kind: 'html', html: '<div>Example</div>', label: 'Template preview · example data', mimeType: 'text/html' }
+    expect(await search.preview(target, new AbortController().signal)).toBeNull()
+    search.dispose()
+  })
+  it('permits a summary only for an authorized absent preview, never an outage or malformed response', async () => {
+    let body: unknown = { kind: 'unavailable', reason: 'not_published' }
+    let status = 200
+    const fake = owner({ '/knowledge/discovery-preview': () => Response.json(body, { status }) })
+    const search = createShellSearch(options(fake.fetcher))
+    const summaryTarget = { type: 'widget' as const, id: 'project/board' }
+    for (const reason of ['not_published', 'not_supported']) {
+      body = { kind: 'unavailable', reason }
+      expect(await search.preview(summaryTarget, new AbortController().signal)).toEqual({ kind: 'summary' })
+    }
+    for (const value of [
+      { kind: 'unavailable', reason: 'source_unavailable' },
+      { kind: 'unavailable', reason: 'not_published', html: '<script>private()</script>' },
+      { kind: 'unavailable', reason: 'unknown' },
+    ]) {
+      body = value
+      expect(await search.preview(summaryTarget, new AbortController().signal)).toBeNull()
+    }
+    const summary = { purpose: 'Inspect a site', inputs: ['Location'], capabilities: ['Read a location'] }
+    body = { kind: 'unavailable', reason: 'not_published', summary }
+    expect(await search.preview(summaryTarget, new AbortController().signal)).toEqual({ kind: 'summary', summary })
+    for (const invalid of [{ ...summary, inputs: ['x'.repeat(81)] }, { ...summary, capabilities: 'execute' }, { ...summary, url: 'https://untrusted.test' }]) {
+      body = { kind: 'unavailable', reason: 'not_published', summary: invalid }
+      expect(await search.preview(summaryTarget, new AbortController().signal)).toBeNull()
+    }
+    body = { kind: 'unavailable', reason: 'not_published' }
+    status = 403
+    expect(await search.preview(summaryTarget, new AbortController().signal)).toBeNull()
+    search.dispose()
+  })
+  it('discards an image arriving after its card is removed', async () => {
+    let finish!: (response: Response) => void
+    const fake = owner({ '/knowledge/discovery-preview': () => new Promise(resolve => { finish = resolve }) })
+    const search = createShellSearch(options(fake.fetcher))
+    const controller = new AbortController()
+    const pending = search.preview({ type: 'widget', id: 'test' }, controller.signal)
+    controller.abort()
+    finish(Response.json({ kind: 'image', mimeType: 'image/png', base64: 'aGVsbG8=', label: 'Published template preview' }))
+    expect(await pending).toBeNull()
+    expect(fake.calls[0].init.signal?.aborted).toBe(true)
   })
 })

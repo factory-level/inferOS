@@ -18,7 +18,8 @@ import { FormatGlyph } from '../format/FormatVisuals'
 import { createFromFormat } from '../format/useOutputFormats'
 import { isImeComposing } from '../../keyboardEvent'
 import { useShellSearch, type ShellSearchView } from '../../features/discovery/useShellSearch'
-import type { ShellHit, ShellHitKind, ShellOpening } from '../../features/discovery/shellSearch'
+import type { ShellHit, ShellHitKind, ShellOpening, ShellTemplate } from '../../features/discovery/shellSearch'
+import { DiscoveryTemplateDialog } from '../../features/discovery/DiscoveryTemplateDialog'
 import { handOff } from '../../features/discovery/handOff'
 
 // A ⌘K command palette: jump to a workspace or a primary destination. Because it's keyboard-driven
@@ -216,16 +217,19 @@ export default function CommandPalette({
 
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
-  const { view: spaceSearch, openHit } = useShellSearch(open, query)
+  const { view: spaceSearch, openHit, scope } = useShellSearch(open, query)
   // Which Space result is being opened, and what an open that did not navigate said, for this query.
   const [opening, setOpening] = useState<string | null>(null)
   const [refusal, setRefusal] = useState<{ query: string; text: string } | null>(null)
+  const [template, setTemplate] = useState<ShellTemplate | null>(null)
+  useEffect(() => { setTemplate(null) }, [scope])
 
   // Reset transient state and focus the input each time the palette opens. Serve cached results
   // instantly, then refetch in the background only when the cache is missing or stale. Nothing runs
   // while the palette is closed.
   useEffect(() => {
     if (!open) return
+    setTemplate(null)
     setQuery('')
     setActiveIndex(0)
     // Defer focus until after the element is painted.
@@ -289,6 +293,8 @@ export default function CommandPalette({
       } else if (result.kind === 'external') {
         onClose()
         handOff(result.href)
+      } else if (result.kind === 'template') {
+        setTemplate(result)
       } else setRefusal({ query, text: OPEN_REFUSALS[result.kind] ?? OPEN_REFUSALS.error! })
     },
     [openHit, onClose, router, query],
@@ -438,6 +444,7 @@ export default function CommandPalette({
   }, [activeIndex])
 
   if (!open) return null
+  if (template) return <DiscoveryTemplateDialog template={template} onClose={() => setTemplate(null)} />
 
   return (
     <div

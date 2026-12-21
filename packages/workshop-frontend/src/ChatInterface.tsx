@@ -148,6 +148,8 @@ import {
 } from "./features/chat/mergeConflicts";
 import { UnresolvedConflictsDialog } from "./features/chat/UnresolvedConflictsDialog";
 import { UiBlockCard, type UiBlockCardProps } from "./features/chat/UiBlockCard";
+import { DiscoveryReferenceCards } from "./features/discovery/DiscoveryReferenceCards";
+import { parseDiscoveryAnswer } from "./features/discovery/shellSearch";
 import { parseInlineHtmlBlocks } from "@gadgets/workshop-shared/inline-html-blocks";
 import { BlueprintProposalNotice } from "./features/blueprint-updates/BlueprintProposalNotice";
 import { appliedBlueprintMerges } from "./features/blueprint-updates/blueprintProposal";
@@ -1207,9 +1209,18 @@ function CodeBlock({ children, ...props }: ComponentPropsWithoutRef<"pre">) {
 
 function getMarkdownComponents(
   mentionsByToken?: Map<string, Mention>,
+  discoveryReferences = false,
 ): Components {
   return {
-    pre: ({ node: _node, ...props }) => <CodeBlock {...props} />,
+    pre: ({ node: _node, ...props }) => {
+      const child = props.children;
+      if (discoveryReferences && isValidElement<{ className?: string; children?: ReactNode }>(child) &&
+          child.props.className === "language-discovery" && typeof child.props.children === "string") {
+        const answer = parseDiscoveryAnswer(child.props.children);
+        if (answer) return <DiscoveryReferenceCards answer={answer} />;
+      }
+      return <CodeBlock {...props} />;
+    },
     table: ({ node: _node, children, ...props }) => (
       <div className={styles.markdownTableWrapper}>
         <table {...props}>{children}</table>
@@ -1252,11 +1263,12 @@ const MARKDOWN_COMPONENTS_NO_CAPSULES = getMarkdownComponents();
  * single newlines as hard breaks, for text people typed rather than Markdown a model wrote.
  */
 export const MarkdownMessage = memo(function MarkdownMessage(
-  { message, capsules, formats, preserveLineBreaks }: {
+  { message, capsules, formats, preserveLineBreaks, discoveryReferences }: {
     message: string;
     capsules?: CapsuleSpecifier[];
     formats?: MessageFormatRef[];
     preserveLineBreaks?: boolean;
+    discoveryReferences?: boolean;
   },
 ): ReactNode {
   const tokenizedMessage = useMemo(
@@ -1266,10 +1278,10 @@ export const MarkdownMessage = memo(function MarkdownMessage(
     [capsules, formats, message],
   );
   const components = useMemo(
-    () => tokenizedMessage
-      ? getMarkdownComponents(tokenizedMessage.mentionsByToken)
+    () => tokenizedMessage || discoveryReferences
+      ? getMarkdownComponents(tokenizedMessage?.mentionsByToken, discoveryReferences)
       : MARKDOWN_COMPONENTS_NO_CAPSULES,
-    [tokenizedMessage],
+    [tokenizedMessage, discoveryReferences],
   );
   const remarkPlugins = useMemo(
     () => [
@@ -1314,7 +1326,7 @@ const AgentAnswer = (
   return parts.map((part, i) => {
     switch (part.kind) {
       case "text":
-        return <MarkdownMessage key={i} message={part.text} />;
+        return <MarkdownMessage key={i} message={part.text} discoveryReferences />;
       case "block":
       case "open":
         // An open block's view stays the closed block's: the same component, at the same place.

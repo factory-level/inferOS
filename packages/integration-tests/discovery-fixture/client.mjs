@@ -36,12 +36,13 @@ class Workpieces extends RpcTarget {
  * Use an app as a person does: open its workspace and the app itself, with the session `token`.
  * Resolves "<title> ready"; rejects when the person may not open it.
  */
-export async function useNativeApp(origin, token, workspaceId, gadgetId) {
+export async function useNativeApp(origin, token, workspaceId, gadgetId, { requireNoUi = false } = {}) {
   const api = connect(origin);
   try {
     const workspace = api.authenticate(token).openWorkspace(workspaceId);
     const gadget = workspace.getGadget(gadgetId);
-    await gadget.getUiBundle();
+    const bundle = await gadget.getUiBundle();
+    if (requireNoUi && bundle !== null) throw new Error("Expected an app without a UI bundle.");
     const workpieces = new Workpieces();
     const subscription = await workspace.subscribeToWorkpieces(workpieces);
     try {
