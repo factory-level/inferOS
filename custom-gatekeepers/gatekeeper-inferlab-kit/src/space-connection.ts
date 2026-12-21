@@ -46,6 +46,13 @@ export type SpaceConnectionInfo = {
   scopeVersion: number;
   reads: string[];
   writes: string[];
+  /**
+   * The company's and the Space's slugs and the Space's name, as InferOps named them at the
+   * exchange (inferops ADR 0052 D1b). Absent from an InferOps that predates them.
+   */
+  tenantSlug?: string;
+  spaceSlug?: string;
+  spaceName?: string;
 };
 
 /**
@@ -67,9 +74,12 @@ export class SpaceConnectionUnavailable extends Error {
   }
 }
 
-/** Where the configurator sends the person to confirm a connection for `spaceId`. */
+/**
+ * Where the configurator sends the person to confirm a connection for `spaceId`. With no `spaceId`
+ * (an `infercrm` connection only, inferops ADR 0052 D1b), InferLab asks the person to pick one.
+ */
 export function spaceConnectionRequestUrl(input: {
-  appOrigin: string; redirectUri: string; codeChallenge: string; state: string; spaceId: string;
+  appOrigin: string; redirectUri: string; codeChallenge: string; state: string; spaceId?: string;
 }): string {
   const url = new URL(CONNECTED_APPS_PATH, input.appOrigin);
   url.searchParams.set("client_id", SPACE_CONNECTION_CLIENT);
@@ -77,7 +87,7 @@ export function spaceConnectionRequestUrl(input: {
   url.searchParams.set("code_challenge", input.codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("state", input.state);
-  url.searchParams.set("space", input.spaceId);
+  if (input.spaceId) url.searchParams.set("space", input.spaceId);
   return url.toString();
 }
 
@@ -165,7 +175,20 @@ export async function exchangeSpaceCode(fetcher: typeof fetch, authOrigin: strin
       id: c.id.toLowerCase(), tenantId: c.tenantId.toLowerCase(), spaceId: c.spaceId.toLowerCase(),
       principalId: c.principalId.toLowerCase(), target: expected, scopeVersion: c.scopeVersion,
       reads: [...c.reads], writes: [...c.writes],
+      ...naming(c),
     },
+  };
+}
+
+const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** The slugs and Space name InferOps named, each only when well formed. */
+function naming(c: Record<string, unknown>): Pick<SpaceConnectionInfo, "tenantSlug" | "spaceSlug" | "spaceName"> {
+  return {
+    ...(typeof c.tenantSlug === "string" && SLUG.test(c.tenantSlug) ? { tenantSlug: c.tenantSlug } : {}),
+    ...(typeof c.spaceSlug === "string" && SLUG.test(c.spaceSlug) ? { spaceSlug: c.spaceSlug } : {}),
+    ...(typeof c.spaceName === "string" && c.spaceName.length > 0 && c.spaceName.length <= 200
+      ? { spaceName: c.spaceName } : {}),
   };
 }
 

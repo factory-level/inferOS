@@ -53,6 +53,15 @@ describe("exchangeSpaceCode", () => {
     });
   });
 
+  it("keeps the slugs and Space name InferOps named, and drops a malformed one", async () => {
+    const { fetcher } = recorder(() => Response.json(answer({
+      tenantSlug: "acme", spaceSlug: "Not A Slug", spaceName: "Field Ops",
+    })));
+    const { connection } = await exchangeSpaceCode(fetcher, AUTH, "infercrm", INPUT);
+    expect(connection).toMatchObject({ tenantSlug: "acme", spaceName: "Field Ops" });
+    expect(connection).not.toHaveProperty("spaceSlug");
+  });
+
   it("refuses a connection made for another target, and hands back its session to end", async () => {
     const { fetcher } = recorder(() => Response.json(answer({ target: "inferops" })));
     const failure = await exchangeSpaceCode(fetcher, AUTH, "infercrm", INPUT).catch((e: unknown) => e);
@@ -129,6 +138,13 @@ describe("spaceConnectionRequestUrl", () => {
       client_id: "inferos", redirect_uri: INPUT.redirectUri, code_challenge: "c", code_challenge_method: "S256",
       state: "s", space: SPACE,
     });
+  });
+
+  it("leaves the Space out when none is named, so InferLab asks the person to pick one", () => {
+    const url = new URL(spaceConnectionRequestUrl({
+      appOrigin: "https://app.inferlab.example", redirectUri: INPUT.redirectUri, codeChallenge: "c", state: "s",
+    }));
+    expect(url.searchParams.has("space")).toBe(false);
   });
 });
 

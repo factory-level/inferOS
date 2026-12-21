@@ -1,0 +1,86 @@
+{
+  "$schema": "../../scripts/connection-package.schema.json",
+  "schemaVersion": 1,
+  "id": "infercrm",
+  "package": "@inferos/gatekeeper-infercrm",
+  "status": "scaffold",
+  "summary": "A company's InferCRM, reached through an InferOps Space connection (inferops ADR 0052) and never a CRM key: the account is the person, with one connection per Space they picked in InferLab, and every read runs as them on a five-minute delegation InferCRM checks with InferOps. Wave A: reads only, each an observation; private-only sharing. Not yet reviewed past scaffold.",
+  "entrypoints": {
+    "main": "src/infercrm.ts",
+    "vendor": "GatekeeperVendor",
+    "account": "InferCrmAccount",
+    "verifier": "InferCrmVerifier",
+    "durableObjects": ["InferCrmConnections", "InferCrmSpaceGatekeeper"]
+  },
+  "resources": [
+    {
+      "kind": "crm",
+      "urlPattern": "infercrm://*/crm",
+      "gatekeeper": "InferCrmSpaceGatekeeper",
+      "session": "InferCrmSession",
+      "scope": "The CRM of one InferOps Space the account connected, named by company and Space slug (infercrm://<company>.<space>/crm) and matched against the account's own connections when the Workshop mints the binding; a Space it hasn't connected is refused with 'Connect this Space first'. Minting also checks the CRM's own identity names that company and Space. Every read runs as the person with their CRM role at that moment: a record they can't read is answered exactly like an unknown one (NOT_FOUND).",
+      "observers": "none",
+      "reads": [
+        { "method": "getContext" },
+        { "method": "searchCompanies", "notes": "Observed by count only; the query is never recorded." },
+        { "method": "getCompany", "notes": "Its contacts (at most 50, by a contacts search) and open deals (at most 50), flagged when truncated." },
+        { "method": "searchContacts" },
+        { "method": "getContact", "notes": "Relationship counts only; no message bodies, facts or brief." },
+        { "method": "searchDeals" },
+        { "method": "getDeal" },
+        { "method": "listFields" },
+        { "method": "listPipelines" },
+        { "method": "listTools", "notes": "The reads as generic tools, named by InferCRM's REST operation ids." },
+        { "method": "callTool", "notes": "Runs one listed read exactly as its method does." },
+        { "method": "getActionResult", "notes": "Wave A has no changes, so every id is NOT_FOUND." }
+      ],
+      "writes": []
+    }
+  ],
+  "approval": {
+    "autoApprovable": [],
+    "fingerprint": false,
+    "rejection": "Wave A submits no actions.",
+    "notes": "Read-only. Wave B adds writes, each waiting for approval in InferOS and applied as the approving person; archives and field archiving are person-only."
+  },
+  "providerErrors": [
+    { "code": "NOT_FOUND", "meaning": "No such record, or one the person can't read; the two are indistinguishable.", "retryable": false },
+    { "code": "FORBIDDEN", "meaning": "The person's CRM role doesn't allow the read.", "retryable": false },
+    { "code": "INVALID_REQUEST", "meaning": "The input is malformed; refused before any CRM call.", "retryable": false },
+    { "code": "UNAUTHORIZED", "meaning": "The Space connection has ended (revoked in InferLab, or refused twice); connect the Space again.", "retryable": false },
+    { "code": "UNAVAILABLE", "meaning": "InferLab or the CRM didn't answer, or the Space has no CRM paired now.", "retryable": true },
+    { "code": "DISABLED", "meaning": "This deployment has the connection off.", "retryable": false }
+  ],
+  "simulation": {
+    "summary": "None: reads show only what the CRM holds.",
+    "limits": []
+  },
+  "credentials": [
+    { "name": "BASE_URL", "kind": "var", "purpose": "This gatekeeper's public URL, the Space connection's redirect." },
+    { "name": "INFERLAB_AUTH_ORIGIN", "kind": "var", "purpose": "InferOps' auth origin: the code exchange, refresh, sign-out and delegations." },
+    { "name": "INFERLAB_APP_ORIGIN", "kind": "var", "purpose": "InferLab's web origin, where Settings > Connected apps is." },
+    { "name": "INFERCRM_CONNECTION_KEY", "kind": "secret", "purpose": "Base64 of 32 random bytes, sealing each Space connection's tokens at rest." },
+    { "name": "INFEROPS_COMPANY", "kind": "var", "purpose": "The one company this deployment belongs to; a Space of another company is refused at connect.", "default": "Unset: InferOps alone decides." },
+    { "name": "INFEROPS_EDGE_SECRET", "kind": "secret", "purpose": "The value InferLab's edge lets through in x-inferos-edge, sent only to INFERLAB_AUTH_ORIGIN.", "default": "Unset: no header is sent." },
+    { "name": "INFERCRM_ENABLED", "kind": "var", "purpose": "\"false\" turns the connection off.", "default": "Unset counts as on, when the required settings are present." }
+  ],
+  "compatibility": {
+    "provider": {
+      "name": "InferCRM REST (/rest), with InferOps delegations",
+      "repository": "https://github.com/factory-level/inferCRM",
+      "revision": null,
+      "apiVersion": null,
+      "notes": "Needs InferCRM's delegation auth (inferCRM #38) and InferOps' infercrm Space connections and delegations (inferops #3125, #3126, #3128). Pin the revision when this is reviewed past scaffold."
+    },
+    "inferos": { "gatekeeperApi": [1] },
+    "contracts": []
+  },
+  "conformance": {
+    "suite": "@gadgets/gatekeeper-kit/conformance",
+    "tests": ["__tests__/conformance.test.ts"],
+    "covered": {
+      "crm": ["observation", "revocation"]
+    },
+    "perConnector": []
+  }
+}
