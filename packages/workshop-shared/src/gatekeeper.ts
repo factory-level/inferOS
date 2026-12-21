@@ -1872,7 +1872,25 @@ export type ObservationDescription = {
    * the observation.
    */
   excludeObservers?: string[];
+
+  /**
+   * The outside client's run and call this observation was made for, as a gadget relayed them
+   * (for example inferAgent calling a gatekeeper through a bridge gadget). Unverified labels, like
+   * a frontend report's `reportedUserId`: they only join this observation's InferEval evidence to
+   * the client's own, as `origin_run_id` and `origin_call_id`. Never authority: the capture scope
+   * and policy come from the gatekeeper's verified connection, never from these. Read only for a
+   * gadget's call made outside any run.
+   */
+  origin?: ObservationOrigin;
 }
+
+/** An outside client's run and call ids, as `ObservationDescription.origin` carries them. */
+export type ObservationOrigin = {
+  /** The client's own run id. */
+  runId: string;
+  /** The client's own id for the tool call that made the observation. */
+  callId: string;
+};
 
 /** The language a `text` action field is written in, named so the approver knows how it is read. */
 export type ActionFieldSyntax = "markdown" | "html" | "sql";

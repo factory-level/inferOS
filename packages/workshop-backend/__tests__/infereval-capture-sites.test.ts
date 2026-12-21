@@ -4,6 +4,7 @@
 //   - a gadget's or an agent's AI model binding: `Capture.model`, under its caller's scope;
 //   - hook firings and workflow runs: one `attempt()` each, with what their code observes;
 //   - an agent's observations: `tool.authorized` in its open turn;
+//   - an outside client's call through a gadget (F5): its own run, joined by the labels relayed;
 //   - an Operate console command: its approval in a run of the console's workspace, linked to the
 //     agent's turn and call, and its decision joining that run.
 // Each group also checks that work with no verified Space records nothing. The model provider is
@@ -253,6 +254,59 @@ describe("an agent's observation", () => {
       let { capture, events } = installCapture();
       expect(await impl.openTurnCapture(CHAT, [SCOPED])).toBeUndefined();
       await impl.authorizeObservation(SCOPED, OBSERVATION, { from: "agent", chatId: CHAT });
+      await capture.flush(2000);
+      expect(events).toEqual([]);
+    }));
+});
+
+describe("an outside client's call through a gadget", () => {
+  const relayed = (runId: string, callId: string) => ({ title: "InferCRM deals.byId d1", description: "", origin: { runId, callId } });
+  const authorized = async (events: any[], count: number) => {
+    await vi.waitFor(() => expect(events.filter(e => e.kind === "tool.authorized")).toHaveLength(count));
+    return events.filter(e => e.kind === "tool.authorized");
+  };
+
+  it("is a run of its own under the gatekeeper's verified scope, joined by the relayed labels", () =>
+    withWorkspace(true, async impl => {
+      let { events } = installCapture();
+      await impl.authorizeObservation(SCOPED, relayed("agent-run-1", "call-1"), { from: "gadget", gadgetId: GADGET });
+      let [event] = await authorized(events, 1);
+      expect(event.source.entrypoint).toBe("overseer.gadget_client");
+      expect(event.run_id).not.toBe("agent-run-1");
+      expect(event.correlation).toMatchObject({ origin_run_id: "agent-run-1", origin_call_id: "call-1" });
+      expect(event.payload).toMatchObject({ name: "testvendor", title: "InferCRM deals.byId d1" });
+      await vi.waitFor(() => expect(kinds(events.filter(e => e.run_id === event.run_id)))
+          .toEqual(["tool.authorized", "run.terminal", "capture.seal"]));
+    }));
+
+  it("gives two concurrent clients separate runs", () =>
+    withWorkspace(true, async impl => {
+      let { events } = installCapture();
+      await Promise.all([
+        impl.authorizeObservation(SCOPED, relayed("agent-run-a", "call-a"), { from: "gadget", gadgetId: GADGET }),
+        impl.authorizeObservation(SCOPED, relayed("agent-run-b", "call-b"), { from: "gadget", gadgetId: GADGET }),
+      ]);
+      let both = await authorized(events, 2);
+      expect(new Set(both.map(e => e.run_id)).size).toBe(2);
+      expect(both.map(e => e.correlation.origin_call_id).toSorted()).toEqual(["call-a", "call-b"]);
+    }));
+
+  it("can't gain a scope or a policy from its labels", () =>
+    withWorkspace(false, async impl => {
+      let { capture, events } = installCapture();
+      // Another run's ids, through a gatekeeper that verified no Space: nothing is recorded.
+      await impl.authorizeObservation(SCOPED, relayed("run-7", "call-3"), { from: "gadget", gadgetId: GADGET });
+      await capture.flush(2000);
+      expect(events).toEqual([]);
+    }));
+
+  it("records nothing for malformed labels, or for a call that is part of a run", () =>
+    withWorkspace(true, async impl => {
+      let { capture, events } = installCapture();
+      await impl.authorizeObservation(SCOPED, relayed("x".repeat(200), "call-1"), { from: "gadget", gadgetId: GADGET });
+      await impl.authorizeObservation(SCOPED, relayed("run 1", "call-1"), { from: "gadget", gadgetId: GADGET });
+      await impl.authorizeObservation(SCOPED, relayed("agent-run-1", "call-1"),
+          { from: "gadget", gadgetId: GADGET, run: { hookId: 5, deliveryId: 77 } });
       await capture.flush(2000);
       expect(events).toEqual([]);
     }));

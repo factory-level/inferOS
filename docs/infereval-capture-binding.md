@@ -334,12 +334,21 @@ The agent turn, its tools and its actions are PR #560; every other site is the s
 | H4 | personal workflow run | `attempt` per advance, terminal = the run's state | `overseer.personal-workflow` |
 | H5/H6 | restored callback stub, alarm bookkeeping | none | no model or tool decision of their own |
 | A1 | observation | `tool.authorized` in the agent's turn (with `parent_call_id`) or the run's attempt | `#captureObservation` |
+| A1b | an outside client's call through a gadget (F5), such as inferAgent's bridge | `session` of its own, `overseer.gadget_client`: `tool.authorized` with `origin_run_id`/`origin_call_id` from `ObservationDescription.origin` | `#captureClientCall` |
 | A2–A4 | an agent's action: request, decision, outcome | `approval.requested`/`answered` (`decided_by`), `action.committed`/`unknown`, `tool.error`/`tool.denied` | `#captureActionRequest`, `captureActionDecision` |
 | A5 | revert | none | nothing in the kernel calls a gatekeeper's `revertAction`, so there is no undo to record; `run.action.undone` waits for one |
 | A6/A7 | Operate console command and its decision | `approval.requested` in the console workspace, linked by `origin_run_id`/`origin_call_id` to the agent's turn (or the personal workflow run), then A3/A4 | `#captureCommandRequest` |
 
 - **Not captured:** observations by a person or a gadget's page, and actions queued by a person
-  or by gadget code outside a captured run: no agent decision is being measured there.
+  or by gadget code outside a captured run: no agent decision is being measured there. The
+  exception is an observation a gadget made outside any run that relays an outside client's run
+  and call (A1b).
+- **Relayed origins are labels, not authority.** A gatekeeper copies the client's
+  `{runId, callId}` into `ObservationDescription.origin`; the Overseer drops malformed labels
+  (`originLabels`) and records the call as a run of its own under the gatekeeper's verified
+  scope and policy, joined to the client only by `origin_run_id`/`origin_call_id`. A label can't
+  widen the scope, pick a policy or join an inferOS run, and each call is its own run, so
+  concurrent clients never share one.
 - **Decided by rule.** An auto-approved action's decision says `decided_by: {kind: "rule"}`; an
   expiry says `system`.
 - **Tests.** `__tests__/infereval-conformance.test.ts` runs `CANONICAL_WORKLOAD` through
@@ -348,5 +357,6 @@ The agent turn, its tools and its actions are PR #560; every other site is the s
   unchanged; it also covers the real `executeCode` path, action decisions and outcomes, and that
   two Spaces or none capture nothing. `__tests__/infereval-capture-sites.test.ts` covers each
   other site group on a real Overseer with a fake provider at `fetch`: the helpers, a model
-  binding, hook and workflow attempts, observations and an Operate console command, each with
-  its no-Space case.
+  binding, hook and workflow attempts, observations, an outside client's relayed call (including
+  concurrent clients and labels that can't change the scope) and an Operate console command, each
+  with its no-Space case.
