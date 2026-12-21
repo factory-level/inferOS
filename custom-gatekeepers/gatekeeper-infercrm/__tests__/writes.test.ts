@@ -176,7 +176,8 @@ describe("the generic tools", () => {
     const changes = tools.filter(t => !t.readOnlyHint).map(t => t.name);
     expect(changes).toEqual([
       "companies.create", "companies.update", "companies.archive", "contacts.create", "contacts.update",
-      "contacts.archive", "deals.create", "deals.update", "deals.setStage", "deals.archive", "activities.create",
+      "contacts.archive", "deals.create", "deals.update", "deals.setStage", "deals.archive", "contacts.recordFact",
+      "contacts.writeBrief", "contacts.jobChange", "activities.create",
     ]);
 
     const answer = await session.callTool("deals.update", { id: "d1", changes: { amount: { cents: 990000, currency: "EUR" } } });

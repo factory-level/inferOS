@@ -52,22 +52,31 @@ leave it out.
   amounts as minor units with a currency, no message bodies, facts or briefs. A company, contact or
   deal carries its `revision` (InferCRM's `updatedAt`). Reads show only what the CRM holds: a change
   that is waiting or was refused never appears in one.
-- **Propose.** The session's eleven changes (create, update and archive a company, contact or deal;
-  move a deal to a stage; add a note or task) match the routes the `infercrm` connection's scope
-  lists. Each input is checked into the exact request it will send, then staged in the binding's
+- **Propose.** The session's fourteen changes (create, update and archive a company, contact or
+  deal; move a deal to a stage; add a note or task; record a found value, write a brief and raise a
+  job change on a contact) match the routes the `infercrm` connection's scope lists. Each input is checked into the exact request it will send, then staged in the binding's
   kit action journal and submitted with `delivery: "await-decision"`: nothing is simulated, and the
   agent reads the outcome with `getActionResult`. The description shows every value sent and the
-  revision it was read at, so it is complete. Every kind but archiving is `autoApprovable`; the
-  three archive kinds never set it and are left out of `getAutoApprovableActions`, so a stored rule
-  for one never fires: they are person-only by design. The generic tools list each change as
+  revision it was read at, so it is complete. Every kind but archiving and a job change is
+  `autoApprovable`; the three archive kinds and `contactJobChange` never set it and are left out of
+  `getAutoApprovableActions`, so a stored rule for one never fires: they are person-only by design.
+- **Found values.** A fact (`POST /contacts/{id}/facts`) or a brief (`POST /contacts/{id}/brief`)
+  carries its evidence, 1 to 20 items of the kinds InferCRM weighs, and goes through InferCRM's own
+  evidence rules when applied: below the floor nothing is kept, a value a person entered is never
+  overridden, VERIFIED evidence or an empty field applies, and anything else stays a proposal for a
+  rep. So an applied change can have changed nothing: what InferCRM decided (`stored`, `applied`,
+  `band`, `reason`) is the action's result, never a failure. A job change
+  (`POST /contacts/{id}/job-change`) reports whether one was raised the same way. These routes take
+  no revision: the evidence rules, not a revision, protect a person's value. A tool input that the
+  session's RPC types refuse answers `INVALID_REQUEST` like one the gatekeeper's own checks refuse. The generic tools list each change as
   not read-only and answer it `pending`.
 - **Apply.** On approval the change is sent on a fresh delegation as the person, with
   `Idempotency-Key: <binding id>:<action id>`, so InferCRM applies it at most once however often it
   is sent. An update carries `expectedRevision` when the agent passed one, and InferCRM's `412` is a
   `CONFLICT` known not applied. `400`/`422`, `403` and `404` are terminal refusals. No answer, a
   `5xx` or `429` leaves the change pending, and a resend is safe under the same key. InferCRM's
-  `409` for a key whose first attempt hasn't finished is an unknown outcome. A created record's id
-  is the action's result. A rejected change is recorded and never sent. Changes aren't reverted;
+  `409` for a key whose first attempt hasn't finished is an unknown outcome. A created record's id,
+  or InferCRM's decision about a found value, is the action's result. A rejected change is recorded and never sent. Changes aren't reverted;
   the agent proposes the change that undoes one.
 - **Share.** Strategy A: `addObserver` always refuses.
 - **Revoke.** Signs every Space connection, staged ones included, out at InferLab, then forgets the

@@ -138,6 +138,33 @@ export function createdId(body: unknown): string | null {
   return body && typeof body === "object" && typeof (body as Obj).id === "string" ? (body as Obj).id as string : null;
 }
 
+/**
+ * What InferCRM decided about an applied found value, read field by field into the agent's
+ * outcome type. An answer of another shape still means the change applied, so it reads as `{}`
+ * rather than failing the action.
+ */
+export function answerOf(kind: "fact" | "brief" | "jobChange", body: unknown): Record<string, unknown> {
+  try {
+    const o = obj(body);
+    const reason = o.reason === undefined ? null : str(o.reason);
+    switch (kind) {
+      case "fact": {
+        const band = o.band === null ? null : str(o.band);
+        if (band !== null && !["VERIFIED", "PROBABLE", "POSSIBLE"].includes(band)) throw unexpected();
+        return { stored: bool(o.stored), applied: bool(o.applied), score: num(o.score), band, rationale: str(o.rationale), reason };
+      }
+      case "brief":
+        return { written: bool(o.written), score: num(o.score), reason };
+      case "jobChange":
+        return bool(o.raised)
+          ? { raised: true, from: str(o.from), to: str(o.to), noteId: str(o.noteId), moved: bool(o.moved) }
+          : { raised: false, reason: str(o.reason) };
+    }
+  } catch {
+    return {};
+  }
+}
+
 // ── Readers: each throws `unexpected()` on a shape it doesn't name ─────────────────────────────
 
 type Obj = Record<string, unknown>;

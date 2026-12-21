@@ -6,16 +6,20 @@
 // once however often it is sent; a lost answer is therefore retried, and InferCRM's own "this key's
 // first attempt hasn't finished" (409) is the one answer that leaves the outcome unknown.
 //
-// Archiving a record is person-only by design: those kinds never set `autoApprovable`, so a stored
-// auto-approval rule for one never fires, and `getAutoApprovableActions` doesn't offer them.
+// Archiving a record and raising a job change are person-only by design: those kinds never set
+// `autoApprovable`, so a stored auto-approval rule for one never fires, and
+// `getAutoApprovableActions` doesn't offer them.
+//
+// A found value (a fact, a brief) goes through InferCRM's own evidence rules, so an applied change
+// can still have changed nothing; what InferCRM decided is the action's result, not a failure.
 
 import { buildDescription } from "@gadgets/gatekeeper-kit/action-description";
 import { ActionApplyError, ActionOutcomeUnknownError, defineActions } from "@gadgets/gatekeeper-kit/actions";
 import type { ActionFailureKind } from "@gadgets/workshop-shared/gatekeeper";
-import { createdId, InferCrmError, recordId, type CrmRequest, type Sent } from "./crm-client";
+import { answerOf, createdId, InferCrmError, recordId, type CrmRequest, type Sent } from "./crm-client";
 import type {
-  ActivityCreate, CompanyChanges, CompanyCreate, ContactChanges, ContactCreate, CrmErrorCode, CrmFieldValue,
-  DealChanges, DealCreate,
+  ActivityCreate, CompanyChanges, CompanyCreate, ContactChanges, ContactCreate, CrmBrief, CrmErrorCode, CrmEvidence,
+  CrmEvidenceKind, CrmFact, CrmFactField, CrmFieldValue, DealChanges, DealCreate,
 } from "./types";
 
 /** A change as stored until it is decided: the request applying it sends, and what it is about. */
@@ -25,8 +29,8 @@ export type CrmWrite = CrmRequest & { recordId: string | null; noun: string };
 export type WriteHost = {
   send(request: CrmRequest, idempotencyKey: string): Promise<Sent>;
   idempotencyKey(actionId: number): string;
-  /** Keeps an applied change's result (a create's new id) for `getActionResult`. */
-  applied(actionId: number, createdId: string | null): void;
+  /** Keeps an applied change's result (a create's `{ id }`, or what InferCRM decided) for `getActionResult`. */
+  applied(actionId: number, result: Record<string, unknown>): void;
   /** Keeps that a person rejected the change, for `getActionResult`. */
   rejected(actionId: number): void;
 };
@@ -35,7 +39,8 @@ type Kind =
   | "companyCreate" | "companyUpdate" | "companyArchive"
   | "contactCreate" | "contactUpdate" | "contactArchive"
   | "dealCreate" | "dealUpdate" | "dealStage" | "dealArchive"
-  | "activityCreate";
+  | "activityCreate"
+  | "contactFact" | "contactBrief" | "contactJobChange";
 
 export type WriteKinds = Record<Kind, CrmWrite>;
 
@@ -140,6 +145,68 @@ const DEAL_CHANGES: Shape = {
 
 const path = (base: string, id: string, suffix = "") => `${base}/${encodeURIComponent(id)}${suffix}`;
 
+const FACT_FIELDS: readonly CrmFactField[] = [
+  "name", "title", "linkedinUrl", "twitterUrl", "githubUrl", "employer", "seniority", "function", "location", "tenure",
+];
+const EVIDENCE_KINDS: readonly CrmEvidenceKind[] = [
+  "profile.email-match", "linkedin.employer-and-name", "crm.thread-reply", "crm.signature-block",
+  "github.account-identity", "crm.meeting-attendance", "web.cited-claim", "handle.name-form", "search.cites-profile",
+  "employer-only", "contradiction",
+];
+
+/** A string of 1 to `max` characters once trimmed, as InferCRM accepts it. */
+function bounded(value: unknown, name: string, max: number): string {
+  if (typeof value !== "string" || value.trim() === "" || value.trim().length > max) {
+    throw invalid(`${name} must be text of 1 to ${max} characters.`);
+  }
+  return value.trim();
+}
+
+function webUrl(value: unknown, name: string): string {
+  if (typeof value !== "string" || value.length > 2000) throw invalid(`${name} must be an http or https URL.`);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalid(`${name} must be an http or https URL.`);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw invalid(`${name} must be an http or https URL.`);
+  return value;
+}
+
+function only(o: Record<string, unknown>, keys: readonly string[]): void {
+  for (const key of Object.keys(o)) if (!keys.includes(key)) throw invalid(`Unknown value ${key}.`);
+}
+
+function evidence(value: unknown): CrmEvidence[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 20) throw invalid("evidence must list 1 to 20 items.");
+  return value.map((item, i) => {
+    const e = object(item, `evidence[${i}]`);
+    only(e, ["kind", "detail", "sourceUrl"]);
+    if (!EVIDENCE_KINDS.includes(e.kind as CrmEvidenceKind)) {
+      throw invalid(`evidence[${i}].kind must be one of ${EVIDENCE_KINDS.join(", ")}.`);
+    }
+    return {
+      kind: e.kind as CrmEvidenceKind,
+      detail: bounded(e.detail, `evidence[${i}].detail`, 500),
+      ...(e.sourceUrl === undefined ? {} : { sourceUrl: webUrl(e.sourceUrl, `evidence[${i}].sourceUrl`) }),
+    };
+  });
+}
+
+function sections(value: unknown): Record<string, unknown> {
+  const o = object(value, "sections");
+  only(o, ["currentRole", "tenure", "previousRoles", "seniority", "function", "location"]);
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(o)) {
+    if (v === undefined) continue;
+    if (key !== "previousRoles") { out[key] = bounded(v, `sections.${key}`, 500); continue; }
+    if (!Array.isArray(v) || v.length > 20) throw invalid("sections.previousRoles must list at most 20 roles.");
+    out[key] = v.map((role, i) => bounded(role, `sections.previousRoles[${i}]`, 500));
+  }
+  return out;
+}
+
 /** Each proposal's input, checked into the request applying it would send. */
 export const proposals = {
   companyCreate: (input: CompanyCreate): CrmWrite => ({
@@ -175,6 +242,38 @@ export const proposals = {
     method: "POST", path: path(`/${noun === "company" ? "companies" : `${noun}s`}`, recordId(id), "/archive"), recordId: id,
     noun, body: {},
   }),
+  contactFact: (contactId: string, input: CrmFact): CrmWrite => {
+    const o = object(input, "The fact");
+    only(o, ["field", "value", "evidence", "method", "sourceUrl"]);
+    if (!FACT_FIELDS.includes(o.field as CrmFactField)) throw invalid(`field must be one of ${FACT_FIELDS.join(", ")}.`);
+    return {
+      method: "POST", path: path("/contacts", recordId(contactId), "/facts"), recordId: contactId, noun: "contact",
+      body: {
+        field: o.field,
+        value: bounded(o.value, "value", 2000),
+        evidence: evidence(o.evidence),
+        method: bounded(o.method, "method", 100),
+        ...(o.sourceUrl === undefined ? {} : { sourceUrl: webUrl(o.sourceUrl, "sourceUrl") }),
+      },
+    };
+  },
+  contactBrief: (contactId: string, input: CrmBrief): CrmWrite => {
+    const o = object(input, "The brief");
+    only(o, ["narrative", "sections", "evidence", "sourceUrl"]);
+    return {
+      method: "POST", path: path("/contacts", recordId(contactId), "/brief"), recordId: contactId, noun: "contact",
+      body: {
+        narrative: bounded(o.narrative, "narrative", 4000),
+        sections: sections(o.sections),
+        evidence: evidence(o.evidence),
+        ...(o.sourceUrl === undefined ? {} : { sourceUrl: webUrl(o.sourceUrl, "sourceUrl") }),
+      },
+    };
+  },
+  contactJobChange: (contactId: string, moveToCompanyId?: string): CrmWrite => ({
+    method: "POST", path: path("/contacts", recordId(contactId), "/job-change"), recordId: contactId, noun: "contact",
+    body: moveToCompanyId === undefined ? {} : { moveToCompanyId: recordId(moveToCompanyId) },
+  }),
   activityCreate: (input: ActivityCreate): CrmWrite => {
     const o = object(input, "The input");
     for (const key of Object.keys(o)) if (!["kind", "subject", "body", "dueAt", "about"].includes(key)) throw invalid(`Unknown value ${key}.`);
@@ -208,10 +307,10 @@ const refused = (code: CrmErrorCode, detail: string) => new ActionApplyError(`${
  * Sends one approved change. Answers that a retry can fix (no answer, a server error, a busy CRM)
  * leave it pending, and resending is safe: the key makes InferCRM apply it at most once.
  */
-async function apply(write: CrmWrite, host: WriteHost, id: number): Promise<void> {
+async function apply(kind: Kind, write: CrmWrite, host: WriteHost, id: number): Promise<void> {
   const sent = await host.send(write, host.idempotencyKey(id));
   if (sent.ok) {
-    host.applied(id, write.recordId === null ? createdId(sent.body) : null);
+    host.applied(id, resultOf(kind, write, sent.body));
     return;
   }
   switch (sent.status) {
@@ -226,6 +325,19 @@ async function apply(write: CrmWrite, host: WriteHost, id: number): Promise<void
     default:
       throw new Error(`UNAVAILABLE: InferCRM didn't apply the change (${sent.status === "unanswered" ? "no answer" :
         `HTTP ${sent.status}`}). It is safe to try again.`);
+  }
+}
+
+/** What an applied change reports: a create's new id, or InferCRM's decision about a found value. */
+function resultOf(kind: Kind, write: CrmWrite, body: unknown): Record<string, unknown> {
+  switch (kind) {
+    case "contactFact": return answerOf("fact", body);
+    case "contactBrief": return answerOf("brief", body);
+    case "contactJobChange": return answerOf("jobChange", body);
+    default: {
+      const id = write.recordId === null ? createdId(body) : null;
+      return id ? { id } : {};
+    }
   }
 }
 
@@ -252,6 +364,9 @@ const TITLES: Record<Kind, (w: CrmWrite) => string> = {
   dealStage: w => `Move deal ${w.recordId} to another stage in InferCRM`,
   dealArchive: w => `Archive deal ${w.recordId} in InferCRM`,
   activityCreate: w => `Add a ${w.noun} in InferCRM`,
+  contactFact: w => `Record a found ${String(w.body.field)} for contact ${w.recordId} in InferCRM`,
+  contactBrief: w => `Write the brief for contact ${w.recordId} in InferCRM`,
+  contactJobChange: w => `Raise a job change for contact ${w.recordId} in InferCRM`,
 };
 
 const LABELS: Record<Kind, string> = {
@@ -261,10 +376,16 @@ const LABELS: Record<Kind, string> = {
   dealCreate: "Create an InferCRM deal", dealUpdate: "Update an InferCRM deal",
   dealStage: "Move an InferCRM deal to another stage", dealArchive: "Archive an InferCRM deal",
   activityCreate: "Add a note or task in InferCRM",
+  contactFact: "Record a found value on an InferCRM contact",
+  contactBrief: "Write an InferCRM contact's brief",
+  contactJobChange: "Raise an InferCRM contact's job change",
 };
 
-/** Archiving is never left to a rule. */
-const PERSON_ONLY: ReadonlySet<Kind> = new Set(["companyArchive", "contactArchive", "dealArchive"]);
+/** Archiving and a job change are never left to a rule. */
+const PERSON_ONLY: ReadonlySet<Kind> = new Set(["companyArchive", "contactArchive", "dealArchive", "contactJobChange"]);
+
+/** Found values go through InferCRM's evidence rules, which the description says. */
+const EVIDENCE_RULED: ReadonlySet<Kind> = new Set(["contactFact", "contactBrief"]);
 
 /** The tag each kind's auto-approval rules key on. */
 export const tagOf = (kind: Kind) => `infercrm.${kind}`;
@@ -279,6 +400,10 @@ function definition(kind: Kind) {
       const builder = buildDescription(
         "Applied as you, with your own CRM role when it is applied." +
         (PERSON_ONLY.has(kind) ? " Only a person can approve this change." : "") +
+        (EVIDENCE_RULED.has(kind)
+          ? " InferCRM's evidence rules decide whether it applies, stays a proposal for a rep, or isn't kept; " +
+            "a value a person entered is never overridden."
+          : "") +
         ("expectedRevision" in write.body
           ? " If the record changed since it was read, the change is refused rather than overwriting it." : ""));
       if (write.recordId) builder.inline("Record", write.recordId);
@@ -290,7 +415,7 @@ function definition(kind: Kind) {
       if (typeof write.body.expectedRevision === "string") builder.inline("Read at revision", write.body.expectedRevision);
       return { title: TITLES[kind](write), ...builder.finish(), implementsRevert: false };
     },
-    apply: (write: CrmWrite, host: WriteHost, { id }: { id: number }) => apply(write, host, id),
+    apply: (write: CrmWrite, host: WriteHost, { id }: { id: number }) => apply(kind, write, host, id),
     reject: async (_write: CrmWrite, host: WriteHost, { id }: { id: number }) => host.rejected(id),
   };
 }

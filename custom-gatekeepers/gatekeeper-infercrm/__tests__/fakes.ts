@@ -47,6 +47,15 @@ export class FakeInferLab {
   /** Each record's current revision. */
   readonly revisions = new Map<string, string>([["c1", REVISION], ["d1", REVISION]]);
   readonly #replies = new Map<string, unknown>();
+  /** What InferCRM's evidence rules answer to the next found value, by route. */
+  readonly answers: Record<"facts" | "brief" | "job-change", unknown> = {
+    facts: {
+      stored: true, applied: false, score: 0.8, band: "PROBABLE", rationale: "A signature block names them.",
+      reason: "The record already carries a value here, so this is kept as a proposal for a rep.",
+    },
+    brief: { written: true, score: 0.85 },
+    "job-change": { raised: true, from: "Acme", to: "Globex", noteId: "n1", moved: false },
+  };
   /** What the CRM's identity says about itself. */
   identity: { tenantId: string; spaceId: string; role: string | null } = { tenantId: TENANT, spaceId: SPACES.ops.id, role: "MEMBER" };
   #delegations = 0;
@@ -167,7 +176,9 @@ export class FakeInferLab {
     }
     this.committed.push({ method: request.method, path, body: json });
     if (id && request.method === "PATCH") this.revisions.set(id, new Date(Date.UTC(2027, 0, this.committed.length)).toISOString());
-    const reply = id ? { id, name: "changed" } : { id: `${path.slice(1, 3)}-new`, name: "created" };
+    const route = path.split("/")[3];
+    const reply = route === "facts" || route === "brief" || route === "job-change" ? this.answers[route]
+      : id ? { id, name: "changed" } : { id: `${path.slice(1, 3)}-new`, name: "created" };
     if (key) this.#replies.set(key, reply);
     if (fault === "lose") return new Response("lost", { status: 503 });
     return Response.json(reply);

@@ -25,8 +25,10 @@ CRM key:
   run's InferEval evidence is attributed to the Space, and joins on the same operation ids.
 
 - **Change.** Each change is proposed, never simulated: it waits for approval in InferOS and is
-  then applied as the person, once, under an idempotency key. Archiving a company, contact or deal
-  is person-only by design: no auto-approval rule applies it. A change made with `expectedRevision`
+  then applied as the person, once, under an idempotency key. Archiving a company, contact or deal,
+  and raising a contact's job change, are person-only by design: no auto-approval rule applies them.
+  A found value or brief goes through InferCRM's evidence rules, and what they decided is the
+  change's result. A change made with `expectedRevision`
   never overwrites a record that changed since it was read.
 
 ## Layout

@@ -29,8 +29,8 @@ import * as crm from "./crm-client";
 import { DelegationRefused, InferCrmError, errorCode, type Crm } from "./crm-client";
 import type {
   ActivityCreate, Company, CompanyChanges, CompanyCreate, CompanySummary, Contact, ContactChanges, ContactCreate,
-  ContactSummary, CrmCallResult, CrmChange, CrmContext, CrmEntity, CrmField, CrmPage, CrmPipeline, CrmSearch,
-  CrmToolInfo, Deal, DealChanges, DealCreate, DealSearch, DealSummary, InferCrmSession,
+  ContactSummary, CrmBrief, CrmCallResult, CrmChange, CrmContext, CrmEntity, CrmFact, CrmField, CrmPage, CrmPipeline,
+  CrmSearch, CrmToolInfo, Deal, DealChanges, DealCreate, DealSearch, DealSummary, InferCrmSession,
 } from "./types";
 import { failureKind, proposals, writes, type CrmWrite, type WriteHost, type WriteKind, type WriteKinds } from "./writes";
 import TYPES_CODE from "./types.txt";
@@ -320,7 +320,7 @@ export class InferCrmSpaceGatekeeper extends DurableObject<Cloudflare.Env, Bindi
     send: (request, key) => withDelegation(this.ctx.exports, this.env, this.ctx.props.accountId, this.ctx.props.id,
       c => crm.send(c, request, key)),
     idempotencyKey: actionId => `${this.#bindingId()}:${actionId}`,
-    applied: (actionId, createdId) => this.#keep(actionId, { status: "ok", result: createdId ? { id: createdId } : {} }),
+    applied: (actionId, result) => this.#keep(actionId, { status: "ok", result }),
     rejected: actionId => this.#keep(actionId, { status: "rejected", message: "A person rejected this change." }),
   };
 
@@ -429,6 +429,9 @@ export class InferCrmSpaceGatekeeper extends DurableObject<Cloudflare.Env, Bindi
 // Session: what the agent holds
 
 /** One generic tool: a CRM operation id, its input schema, and the session method it runs. */
+/** How capnweb-validate begins the message of an input its types refuse. */
+const CHECKED = "capnweb-validate:";
+
 type Tool = { info: CrmToolInfo; run(session: InferCrmSession, input: Record<string, unknown>): Promise<unknown> };
 
 const SEARCH_SCHEMA = {
@@ -483,6 +486,22 @@ const DEAL_VALUES = {
 };
 
 const ID_OF = (i: Record<string, unknown>) => i.id as string;
+const withoutId = ({ id: _id, ...rest }: Record<string, unknown>) => rest;
+
+const BRIEF_TEXT = { type: "string", minLength: 1, maxLength: 500 } as const;
+const URL_SCHEMA = { type: "string", format: "uri", maxLength: 2000 } as const;
+const EVIDENCE = {
+  type: "array", minItems: 1, maxItems: 20,
+  items: object({
+    kind: { enum: [
+      "profile.email-match", "linkedin.employer-and-name", "crm.thread-reply", "crm.signature-block",
+      "github.account-identity", "crm.meeting-attendance", "web.cited-claim", "handle.name-form",
+      "search.cites-profile", "employer-only", "contradiction",
+    ] },
+    detail: { type: "string", minLength: 1, maxLength: 500 },
+    sourceUrl: URL_SCHEMA,
+  }, ["kind", "detail"]),
+} as const;
 
 /** The tools, named by InferCRM's REST operation ids (its tRPC procedure paths) so evidence joins on them. */
 export const TOOLS: ReadonlyMap<string, Tool> = new Map([
@@ -535,6 +554,31 @@ export const TOOLS: ReadonlyMap<string, Tool> = new Map([
     i.expectedRevision as string | undefined)),
   change("deals.archive", "Propose archiving a deal. Only a person can approve it.", ID_SCHEMA,
     (s, i) => s.archiveDeal(ID_OF(i))),
+  change("contacts.recordFact", "Propose a value found about a contact, with its evidence. InferCRM's evidence " +
+    "rules decide whether it applies, stays a proposal for a rep, or isn't kept; the result says which.", object({
+    id: ID,
+    field: { enum: ["name", "title", "linkedinUrl", "twitterUrl", "githubUrl", "employer", "seniority", "function",
+      "location", "tenure"] },
+    value: { type: "string", minLength: 1, maxLength: 2000 },
+    evidence: EVIDENCE,
+    method: { type: "string", minLength: 1, maxLength: 100 },
+    sourceUrl: URL_SCHEMA,
+  }, ["id", "field", "value", "evidence", "method"]),
+  (s, i) => s.recordFact(ID_OF(i), withoutId(i) as CrmFact)),
+  change("contacts.writeBrief", "Propose a contact's sourced brief, replacing the last one.", object({
+    id: ID,
+    narrative: { type: "string", minLength: 1, maxLength: 4000 },
+    sections: object({
+      currentRole: BRIEF_TEXT, tenure: BRIEF_TEXT, previousRoles: { type: "array", maxItems: 20, items: BRIEF_TEXT },
+      seniority: BRIEF_TEXT, function: BRIEF_TEXT, location: BRIEF_TEXT,
+    }),
+    evidence: EVIDENCE,
+    sourceUrl: URL_SCHEMA,
+  }, ["id", "narrative", "sections", "evidence"]),
+  (s, i) => s.writeBrief(ID_OF(i), withoutId(i) as CrmBrief)),
+  change("contacts.jobChange", "Propose raising the employer change already on a contact's facts, optionally " +
+    "moving them to a company. Only a person can approve it.", object({ id: ID, moveToCompanyId: ID }, ["id"]),
+  (s, i) => s.recordJobChange(ID_OF(i), i.moveToCompanyId as string | undefined)),
   change("activities.create", "Propose a note, or a task, on a company, contact or deal.", object({
     kind: { enum: ["NOTE", "TASK"] }, subject: TEXT, body: TEXT, dueAt: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
     about: object({ entity: { enum: ["company", "contact", "deal"] }, id: ID }, ["entity", "id"]),
@@ -672,6 +716,18 @@ class CrmSessionImpl extends RpcTarget implements InferCrmSession {
     return this.#propose("dealArchive", () => proposals.archive("deal", id));
   }
 
+  async recordFact(contactId: string, fact: CrmFact): Promise<CrmChange> {
+    return this.#propose("contactFact", () => proposals.contactFact(contactId, fact));
+  }
+
+  async writeBrief(contactId: string, brief: CrmBrief): Promise<CrmChange> {
+    return this.#propose("contactBrief", () => proposals.contactBrief(contactId, brief));
+  }
+
+  async recordJobChange(contactId: string, moveToCompanyId?: string): Promise<CrmChange> {
+    return this.#propose("contactJobChange", () => proposals.contactJobChange(contactId, moveToCompanyId));
+  }
+
   async createActivity(input: ActivityCreate): Promise<CrmChange> {
     return this.#propose("activityCreate", () => proposals.activityCreate(input));
   }
@@ -693,6 +749,10 @@ class CrmSessionImpl extends RpcTarget implements InferCrmSession {
       const proposed = result as CrmChange;
       return { status: "pending", actionId: proposed.actionId, message: proposed.message };
     } catch (error) {
+      // A tool's input reaches the session method it names, whose RPC types check it first.
+      if (error instanceof TypeError && error.message.startsWith(CHECKED)) {
+        return { status: "failed", code: "INVALID_REQUEST", message: `INVALID_REQUEST: ${error.message.slice(CHECKED.length).trim()}` };
+      }
       const code = errorCode(error);
       if (!code) throw error;
       return { status: "failed", code, message: (error as Error).message };
