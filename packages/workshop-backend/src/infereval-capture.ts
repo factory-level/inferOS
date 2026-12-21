@@ -24,7 +24,7 @@ import {
   remotePolicy,
 } from "@inferlab/infereval-capture";
 import type { PriceReceipt } from "@inferlab/infereval-capture/shared";
-import type { GatekeeperCaptureScope } from "@gadgets/workshop-shared/gatekeeper";
+import type { GatekeeperCaptureScope, ObservationOrigin } from "@gadgets/workshop-shared/gatekeeper";
 import { z } from "zod";
 import type { LanguageModelBinding } from "./ai-model-binding";
 import type { LanguageModelBindingImpl, ModelHandle } from "./ai-models";
@@ -429,4 +429,15 @@ export function capturedHandle(handle: ModelHandle, run: CaptureRun,
 export function scopedConnection(captureScope: GatekeeperCaptureScope | undefined, userId: string,
     accountId: number): ScopedConnection | undefined {
   return captureScope ? {captureScope, connectedBy: {userId, accountId}} : undefined;
+}
+
+const ORIGIN_LABEL = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * An observation's relayed origin, when both labels are well formed. They are a client's own ids,
+ * relayed by gadget code, so they only ever join evidence: anything else is dropped.
+ */
+export function originLabels(origin: ObservationOrigin | undefined): ObservationOrigin | undefined {
+  return origin && ORIGIN_LABEL.test(origin.runId) && ORIGIN_LABEL.test(origin.callId)
+      ? {runId: origin.runId, callId: origin.callId} : undefined;
 }

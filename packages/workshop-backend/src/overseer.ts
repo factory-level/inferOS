@@ -106,7 +106,7 @@ import { Overseer, GadgetMetadata, UiBundle, AuthoredWidgetPreview, WorkpieceId,
 import { applyCodeChange, changedGadgets, codeChangeSerializedSize, composeCodeChange, diffFiles,
   transformCodeChange, validateCodeChangeContent, validateCodeChangeSchema,
   type CodeContent, type CodeChange } from "@gadgets/workshop-shared/code-change";
-import { type AgentCatalog, Gatekeeper, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, VendorDescription, SupportedResource, matchesResourceUrlPattern, resolveRequestedResource, HookController, type HookInvocation, type HookOccurrence, HookDescription, ActionKind, GitCache, GitPullHints, type ActionApplied, type ActionFailureKind, type ApprovedEffects, type ApprovedWorkflowRun, type ApprovedPersonalWorkflow, type ApprovedDelegate, type ApprovedRunOutcome, type ApprovedTemporaryCanvas, type ActionApplyFailure, type ActionReceipt, type ActionReceiptStatus, type GatekeeperVendor, type SharedConfigurationAction, type WidgetIndexWorkspace, actionFailureKind } from "@gadgets/workshop-shared/gatekeeper";
+import { type AgentCatalog, Gatekeeper, HookInitiator, ResourceDescription, ApprovalQueue, ActionDescription, ObservationAuthorizer, ObservationDescription, type ObservationOrigin, VendorDescription, SupportedResource, matchesResourceUrlPattern, resolveRequestedResource, HookController, type HookInvocation, type HookOccurrence, HookDescription, ActionKind, GitCache, GitPullHints, type ActionApplied, type ActionFailureKind, type ApprovedEffects, type ApprovedWorkflowRun, type ApprovedPersonalWorkflow, type ApprovedDelegate, type ApprovedRunOutcome, type ApprovedTemporaryCanvas, type ActionApplyFailure, type ActionReceipt, type ActionReceiptStatus, type GatekeeperVendor, type SharedConfigurationAction, type WidgetIndexWorkspace, actionFailureKind } from "@gadgets/workshop-shared/gatekeeper";
 import { ACTION_RECEIPT_REASON, ACTION_RECEIPT_UNKNOWN_REASON, actionOutcome, actionReceiptCode, actionResultProblem, type ActionOutcome, type ActionResult } from "@gadgets/workshop-shared/action-outcome";
 import {
   DurableObject, WorkerEntrypoint, RpcStub as NativeRpcStub,
@@ -173,7 +173,7 @@ import { createWorkshopLogger, obsContext } from "./observability";
 import { traceAgentTurn, traceToolApproval } from "./agent-tracing";
 import type { Capture, CaptureAttempt } from "@inferlab/infereval-capture";
 import { type ActionCaptureOrigin, CapturedModelBinding, type CaptureOriginLink, type CapturePolicyAccount, type CaptureSource,
-  inAttempt, oneShotHandle, policyScope, resolveRunScope, type RunCaptureScope, type ScopedConnection,
+  inAttempt, oneShotHandle, originLabels, policyScope, resolveRunScope, type RunCaptureScope, type ScopedConnection,
   scopedConnection, type TurnCapture, workshopCapture } from "./infereval-capture";
 import { retryOnDoReset, wrapDoStubForTelemetry } from "./do-retry";
 import type { ChatGatewayRpcTarget, SubmitExternalMessageResult } from "@gadgets/workshop-shared/external-message-gateway";
@@ -7583,7 +7583,8 @@ class OverseerImpl implements AgentHooks {
   }
 
   // An observation (A1) recorded in the capture of the work that made it: an agent's open turn,
-  // under the call running then, or the attempt of the run whose code made it. Other callers (a
+  // under the call running then, the attempt of the run whose code made it, or, for a gadget's call
+  // outside any run that relays an outside client's ids, a run of its own (F5). Other callers (a
   // person, a gadget's page) run no measured work, so theirs record nothing.
   #captureObservation(record: ActionRecord & {type: "observation"}, caller: GatekeeperCaller): void {
     let payload = {
@@ -7599,7 +7600,29 @@ class OverseerImpl implements AgentHooks {
     }
     let deliveryId = caller.from === "systemRun" ? caller.deliveryId
         : caller.from === "gadget" ? caller.run?.deliveryId : undefined;
-    if (deliveryId !== undefined) this.#runAttempts.get(deliveryId)?.emit("tool.authorized", payload);
+    if (deliveryId !== undefined) {
+      this.#runAttempts.get(deliveryId)?.emit("tool.authorized", payload);
+      return;
+    }
+    let origin = caller.from === "gadget" ? originLabels(record.description.origin) : undefined;
+    if (origin) this.ctx.waitUntil(this.#captureClientCall(record, payload, origin));
+  }
+
+  // An outside client's call through a gadget (F5): one run of its own under the gatekeeper's
+  // verified scope, joined to the client's run and call only by the labels it relayed. Each call
+  // is its own run, so concurrent clients never share one.
+  async #captureClientCall(record: ActionRecord, payload: Record<string, unknown>,
+      origin: ObservationOrigin): Promise<void> {
+    let found = await this.#captureSourceFor([record.gatekeeperId], undefined, "overseer.gadget_client",
+        {action_id: String(record.id)}).catch(() => undefined);
+    if (!found) return;
+    let run = found.capture.session(found.source);
+    if (!run.recording) return;
+    run.emit("tool.authorized", payload,
+        {action_id: String(record.id), origin_run_id: origin.runId, origin_call_id: origin.callId});
+    run.terminal("completed");
+    run.seal();
+    await found.capture.flush().catch(() => {});
   }
 
   // One firing of hook `record` that no person asked for (H1, H2): its call of the gadget's code is
