@@ -41,7 +41,7 @@ export class TestConnectCallback extends WorkerEntrypoint<Cloudflare.Env, { labe
 }
 
 /** What the recording approval queue was told: each observation's title and description. */
-export type Observation = { title: string; description: string };
+export type Observation = { title: string; description: string; origin?: { runId: string; callId: string } };
 
 /** One submitted change, as the overseer would store it. */
 export type Submitted = { binding: string; actionId: number; description: ActionDescription };
@@ -52,7 +52,10 @@ class TestApprovalQueue extends RpcTarget {
   }
 
   async authorizeObservation(description: ObservationDescription): Promise<void> {
-    this.log.push({ title: description.title, description: description.description ?? "" });
+    this.log.push({
+      title: description.title, description: description.description ?? "",
+      ...(description.origin ? { origin: description.origin } : {}),
+    });
   }
 
   async submitAction(actionId: number, description: ActionDescription): Promise<void> {
