@@ -3,7 +3,7 @@ title: InferCRM gatekeeper
 design: https://github.com/factory-level/inferops/blob/develop/docs/human/architecture/inferos/infercrm-gatekeeper.md
 covers:
   - custom-gatekeepers/gatekeeper-infercrm
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 # InferCRM gatekeeper
@@ -62,11 +62,11 @@ is sent to `INFERLAB_AUTH_ORIGIN` only. `INFERCRM_ENABLED="false"` turns the con
 
 ## Divergences from Design
 
-- The design's types promise full deal summaries inside a company or contact, full contact
-  summaries inside a deal, a company's last activity, and a company filter on deal search. InferCRM's
-  current routes return less, so Wave A narrows them (`CompanyDeal`, `ContactDeal`, `DealContact`),
-  leaves `lastActivityAt` off `Company` and `companyIds` off `DealSearch`. InferCRM adds them in A6,
-  and A7 widens the types again.
+- The design's types promise full deal summaries inside a contact and full contact summaries
+  inside a deal. InferCRM's contact and deal details return less, so those stay narrow
+  (`ContactDeal`, `DealContact`). A company's open deals are full `DealSummary` rows, read with the
+  deal search's company filter, and a company carries its `lastActivityAt`; both need InferCRM's
+  company filter and company `lastActivityAt` (A6).
 - A contact's `lastActivityAt` is always null from `getContact`: InferCRM's contact detail has none.
 - The design's example tool name is `contacts.get`; InferCRM's operation id is `contacts.byId`.
 - The shared conformance suite's write cases and the admitted-collaborator case are skipped:

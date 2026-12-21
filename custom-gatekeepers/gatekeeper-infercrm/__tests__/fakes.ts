@@ -153,7 +153,8 @@ const COMPANY_DETAIL = {
   email: null, linkedinUrl: null, twitterUrl: null, githubUrl: null, pricingUrl: null, careersUrl: null,
   enrichmentStatus: "DONE", enrichmentError: null, source: "MANUAL", owner: OWNER, contacts: [], contactSections: {},
   fields: [{ key: "tier", archived: false, value: "gold" }, { key: "old", archived: true, value: "x" }], queued: false,
-  createdAt: "2026-01-01T00:00:00.000Z", archivedAt: null, enrichedAt: null, primaryContactId: "p1", primaryContact: null,
+  createdAt: "2026-01-01T00:00:00.000Z", archivedAt: null, enrichedAt: null, lastActivityAt: "2026-12-02T00:00:00.000Z",
+  primaryContactId: "p1", primaryContact: null,
   reportingCurrency: "USD", openPipeline: { count: 1, totalCents: 125000, unconverted: 0, nextClose: null },
   deals: [
     { id: "d1", name: "Renewal", stage: STAGE, currency: "USD", expectedCloseDate: null, owner: OWNER, amountCents: 125000, baseAmountCents: 125000 },

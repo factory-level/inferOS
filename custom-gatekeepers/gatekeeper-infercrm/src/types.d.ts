@@ -65,6 +65,8 @@ export type CrmSearch = {
 };
 
 export type DealSearch = CrmSearch & {
+  /** Only these companies' deals, at most 50. */
+  companyIds?: string[];
   /** Default "all". */
   status?: "open" | "closed" | "all";
   stageIds?: string[];
@@ -105,7 +107,7 @@ export type CompanySummary = {
   fields: Record<string, CrmFieldValue>;
 };
 
-export type Company = Omit<CompanySummary, "lastActivityAt"> & {
+export type Company = CompanySummary & {
   website: string | null;
   description: string | null;
   phone: string | null;
@@ -117,7 +119,7 @@ export type Company = Omit<CompanySummary, "lastActivityAt"> & {
   contacts: ContactSummary[];
   contactsTruncated: boolean;
   /** Open deals, at most 50; `dealsTruncated` is true when there are more (use `searchDeals`). */
-  deals: CompanyDeal[];
+  deals: DealSummary[];
   dealsTruncated: boolean;
 };
 
@@ -174,8 +176,8 @@ export type Deal = DealSummary & {
 /** The stage a deal is in. */
 export type CrmStage = { id: string; name: string; pipelineId: string; outcome: "OPEN" | "WON" | "LOST" };
 
-/** A deal as a company lists it. */
-export type CompanyDeal = {
+/** A deal as a contact lists it. */
+type ContactDealSummary = {
   id: string;
   name: string;
   stage: CrmStage;
@@ -185,7 +187,7 @@ export type CompanyDeal = {
 };
 
 /** A deal as a contact lists it, with the contact's role on it. */
-export type ContactDeal = CompanyDeal & { role: string | null };
+export type ContactDeal = ContactDealSummary & { role: string | null };
 
 /** A contact as a deal lists it, with their role on it. */
 export type DealContact = {

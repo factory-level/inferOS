@@ -7,7 +7,7 @@
 
 import type { CrmDelegation } from "@inferos/gatekeeper-inferlab-kit/delegation";
 import type {
-  Company, CompanyDeal, CompanySummary, Contact, ContactDeal, ContactSummary, CrmContext, CrmEntity, CrmErrorCode,
+  Company, CompanySummary, Contact, ContactDeal, ContactSummary, CrmContext, CrmEntity, CrmErrorCode,
   CrmField, CrmFieldValue, CrmMoney, CrmPage, CrmPipeline, CrmSearch, CrmStage, CrmUser, Deal, DealContact,
   DealSearch, DealSummary,
 } from "./types";
@@ -179,11 +179,11 @@ function dealSummary(v: unknown): DealSummary {
   };
 }
 
-function companyDeal(v: unknown): CompanyDeal {
+function contactDeal(v: unknown): ContactDeal {
   const o = obj(v);
   return {
     id: str(o.id), name: str(o.name), stage: stage(o.stage), amount: money(o.amountCents, o.currency),
-    owner: user(o.owner), expectedCloseDate: strOrNull(o.expectedCloseDate),
+    owner: user(o.owner), expectedCloseDate: strOrNull(o.expectedCloseDate), role: strOrNull(o.role),
   };
 }
 
@@ -203,10 +203,10 @@ function recordId(id: unknown): string {
   return id;
 }
 
-function stringList(v: unknown, what: string): string[] {
+function stringList(v: unknown, what: string, max = 100): string[] {
   if (v === undefined) return [];
-  if (!Array.isArray(v) || v.length > 100 || !v.every(s => typeof s === "string" && s.length <= 200)) {
-    throw new InferCrmError("INVALID_REQUEST", `${what} must be a list of at most 100 strings.`);
+  if (!Array.isArray(v) || v.length > max || !v.every(s => typeof s === "string" && s.length <= 200)) {
+    throw new InferCrmError("INVALID_REQUEST", `${what} must be a list of at most ${max} strings.`);
   }
   return v as string[];
 }
@@ -269,23 +269,24 @@ export async function searchCompanies(crm: Crm, query?: CrmSearch): Promise<CrmP
 
 export async function getCompany(crm: Crm, id: string): Promise<Company> {
   const companyId = recordId(id);
-  const [detail, contacts] = await Promise.all([
+  const [detail, contacts, deals] = await Promise.all([
     call(crm.fetcher, crm.delegation, "GET", `/companies/${encodeURIComponent(companyId)}`),
     searchContacts(crm, { pageSize: NESTED_LIMIT, companyIds: [companyId] }),
+    searchDeals(crm, { pageSize: NESTED_LIMIT, companyIds: [companyId], status: "open" }),
   ]);
   const o = obj(detail);
-  const open = arr(o.deals).map(companyDeal).filter(d => d.stage.outcome === "OPEN");
   const pipeline = obj(o.openPipeline);
   return {
     id: str(o.id), name: str(o.name), domain: strOrNull(o.domain), industry: strOrNull(o.industry), owner: user(o.owner),
-    contactCount: contacts.total, openDealCount: num(pipeline.count), createdAt: str(o.createdAt),
+    contactCount: contacts.total, openDealCount: num(pipeline.count), lastActivityAt: strOrNull(o.lastActivityAt),
+    createdAt: str(o.createdAt),
     archivedAt: strOrNull(o.archivedAt), fields: fieldList(o.fields),
     website: strOrNull(o.website), description: strOrNull(o.description), phone: strOrNull(o.phone),
     email: strOrNull(o.email), linkedinUrl: strOrNull(o.linkedinUrl),
     location: { city: strOrNull(o.city), region: strOrNull(o.stateCode), country: strOrNull(o.country) },
     primaryContactId: strOrNull(o.primaryContactId),
     contacts: contacts.rows, contactsTruncated: contacts.total > contacts.rows.length,
-    deals: open.slice(0, NESTED_LIMIT), dealsTruncated: open.length > NESTED_LIMIT || num(pipeline.count) > NESTED_LIMIT,
+    deals: deals.rows, dealsTruncated: deals.total > deals.rows.length,
   };
 }
 
@@ -299,7 +300,7 @@ export async function searchContacts(crm: Crm, query?: CrmSearch & { companyIds?
 export async function getContact(crm: Crm, id: string): Promise<Contact> {
   const o = obj(await call(crm.fetcher, crm.delegation, "GET", `/contacts/${encodeURIComponent(recordId(id))}`));
   const relationship = obj(o.relationship);
-  const deals: ContactDeal[] = arr(o.deals).map(d => ({ ...companyDeal(d), role: strOrNull(obj(d).role) }));
+  const deals = arr(o.deals).map(contactDeal);
   return {
     id: str(o.id), firstName: str(o.firstName), lastName: strOrNull(o.lastName), email: strOrNull(o.email),
     title: strOrNull(o.title), company: ref(o.company), owner: user(o.owner),
@@ -330,6 +331,7 @@ export async function searchDeals(crm: Crm, query?: DealSearch): Promise<CrmPage
   }
   body.status = status;
   body.stage = stringList(query?.stageIds, "stageIds");
+  body.company = stringList(query?.companyIds, "companyIds", NESTED_LIMIT);
   return toPage(await call(crm.fetcher, crm.delegation, "POST", "/deals/search", body), dealSummary, request);
 }
 
