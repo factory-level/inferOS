@@ -77,8 +77,13 @@ export interface InferCrmSession {
    * (for example `contacts.byId`). For a caller that works from a tool list rather than these types.
    */
   listTools(): Promise<CrmToolInfo[]>;
-  /** Calls one tool from `listTools()` with its JSON input. A read answers `ok` with its result. */
-  callTool(name: string, input: unknown): Promise<CrmCallResult>;
+  /**
+   * Calls one tool from `listTools()` with its JSON input. A read answers `ok` with its result.
+   * `origin` is an outside client's own run and tool-call ids (inferAgent's, through its bridge
+   * Gadget): a read's observation carries them, so InferEval joins it to the client's run. Labels
+   * only, never authority.
+   */
+  callTool(name: string, input: unknown, origin?: CrmCallOrigin): Promise<CrmCallResult>;
   /**
    * The current outcome of a change: `pending` while it waits, `ok` once applied (a created record's
    * `{ id }`, or what InferCRM decided about a found value, as its result), `rejected` once a person
@@ -86,6 +91,9 @@ export interface InferCrmSession {
    */
   getActionResult(actionId: number): Promise<CrmCallResult>;
 }
+
+/** An outside client's run and tool-call ids, relayed into a read's observation. */
+export type CrmCallOrigin = { runId: string; callId: string };
 
 /** A proposed change: read its outcome with `getActionResult(actionId)`. */
 export type CrmChange = { actionId: number; message: string };

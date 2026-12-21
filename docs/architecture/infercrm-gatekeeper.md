@@ -52,6 +52,11 @@ leave it out.
   amounts as minor units with a currency, no message bodies, facts or briefs. A company, contact or
   deal carries its `revision` (InferCRM's `updatedAt`). Reads show only what the CRM holds: a change
   that is waiting or was refused never appears in one.
+- **Relay a client's run.** An outside client that calls through a Gadget (inferAgent's bridge)
+  passes its own run and tool-call ids as `callTool`'s third argument. That call's read
+  observations carry them as `ObservationDescription.origin`, so the Overseer records the read
+  joined to the client's run (see `docs/infereval-capture-binding.md`). They are unverified labels:
+  the session never keeps them past the call, and the capture scope still comes from the binding.
 - **Propose.** The session's fourteen changes (create, update and archive a company, contact or
   deal; move a deal to a stage; add a note or task; record a found value, write a brief and raise a
   job change on a contact) match the routes the `infercrm` connection's scope lists. Each input is checked into the exact request it will send, then staged in the binding's

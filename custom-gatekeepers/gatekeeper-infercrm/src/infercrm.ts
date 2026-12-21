@@ -29,7 +29,7 @@ import * as crm from "./crm-client";
 import { DelegationRefused, InferCrmError, errorCode, type Crm } from "./crm-client";
 import type {
   ActivityCreate, Company, CompanyChanges, CompanyCreate, CompanySummary, Contact, ContactChanges, ContactCreate,
-  ContactSummary, CrmBrief, CrmCallResult, CrmChange, CrmContext, CrmEntity, CrmFact, CrmField, CrmPage, CrmPipeline,
+  ContactSummary, CrmBrief, CrmCallOrigin, CrmCallResult, CrmChange, CrmContext, CrmEntity, CrmFact, CrmField, CrmPage, CrmPipeline,
   CrmSearch, CrmToolInfo, Deal, DealChanges, DealCreate, DealSearch, DealSummary, InferCrmSession,
 } from "./types";
 import { failureKind, proposals, writes, type CrmWrite, type WriteHost, type WriteKind, type WriteKinds } from "./writes";
@@ -596,17 +596,28 @@ class CrmSessionImpl extends RpcTarget implements InferCrmSession {
   readonly #queue: RpcStub<ApprovalQueue>;
   readonly #run: Run;
   readonly #changes: Changes;
+  /** The outside client a tool call relayed, for that call's observations; see `#relaying`. */
+  readonly #origin: CrmCallOrigin | undefined;
 
-  constructor(props: BindingProps, queue: RpcStub<ApprovalQueue>, run: Run, changes: Changes) {
+  constructor(props: BindingProps, queue: RpcStub<ApprovalQueue>, run: Run, changes: Changes, origin?: CrmCallOrigin) {
     super();
     this.#props = props;
     this.#queue = queue;
     this.#run = run;
     this.#changes = changes;
+    this.#origin = origin;
   }
 
   [Symbol.dispose]() {
     this.#queue[Symbol.dispose]();
+  }
+
+  /**
+   * This session for one tool call whose observations carry `origin`. It shares the queue and owns
+   * nothing, so it is never disposed: a call's view, not a session of its own.
+   */
+  #relaying(origin: CrmCallOrigin): CrmSessionImpl {
+    return new CrmSessionImpl(this.#props, this.#queue, this.#run, this.#changes, origin);
   }
 
   /**
@@ -629,6 +640,7 @@ class CrmSessionImpl extends RpcTarget implements InferCrmSession {
     await this.#queue.authorizeObservation({
       title: `InferCRM ${operation}${recordId ? ` ${recordId}` : ""}`,
       description: `${describe(result)} In the ${this.#props.spaceName} Space.`,
+      ...(this.#origin ? { origin: this.#origin } : {}),
     });
     return result;
   }
@@ -737,14 +749,14 @@ class CrmSessionImpl extends RpcTarget implements InferCrmSession {
   }
 
   @skipRpcValidation()
-  async callTool(name: string, input: unknown): Promise<CrmCallResult> {
+  async callTool(name: string, input: unknown, origin?: CrmCallOrigin): Promise<CrmCallResult> {
     const tool = typeof name === "string" ? TOOLS.get(name) : undefined;
     if (!tool) return { status: "failed", code: "INVALID_REQUEST", message: "INVALID_REQUEST: No such InferCRM tool." };
     if (input !== undefined && (typeof input !== "object" || input === null || Array.isArray(input))) {
       return { status: "failed", code: "INVALID_REQUEST", message: "INVALID_REQUEST: A tool's input is an object." };
     }
     try {
-      const result = await tool.run(this, (input ?? {}) as Record<string, unknown>);
+      const result = await tool.run(origin ? this.#relaying(origin) : this, (input ?? {}) as Record<string, unknown>);
       if (tool.info.readOnlyHint) return { status: "ok", result };
       const proposed = result as CrmChange;
       return { status: "pending", actionId: proposed.actionId, message: proposed.message };
