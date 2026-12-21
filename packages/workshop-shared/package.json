@@ -42,6 +42,10 @@
     "./theme": {
       "types": "./src/theme.ts",
       "import": "./src/theme.ts"
+    },
+    "./discovery-editor": {
+      "types": "./src/discovery-editor.ts",
+      "import": "./src/discovery-editor.ts"
     }
   },
   "scripts": {

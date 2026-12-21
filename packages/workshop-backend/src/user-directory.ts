@@ -5,6 +5,7 @@ const SEARCH_RESULT_LIMIT = 10;
 // Every authenticated user can reach this one DO, so a search bounds what it is asked to scan.
 const MAX_QUERY_LENGTH = 1000;
 const MAX_EXCLUDE_IDS = 1000;
+const MAX_NAME_LOOKUP = 20;
 
 /**
  * Deployment-wide directory of user profiles, so a user can find collaborators
@@ -61,6 +62,23 @@ export class UserDirectoryDurableObject extends DurableObject<Cloudflare.Env> {
        ORDER BY instr(search_text, ?), id, name COLLATE NOCASE
        LIMIT ${SEARCH_RESULT_LIMIT}`,
       JSON.stringify(excluded), needle, needle,
+    ).toArray();
+  }
+
+  /**
+   * The current names of exactly these ids (at most `MAX_NAME_LOOKUP` distinct), sorted by id;
+   * an id with no profile is absent. Exact matches only, so it reveals nothing `searchUsers` with
+   * the same id would not.
+   */
+  namesOf(ids: string[]): UserDirectoryRecord[] {
+    const wanted = [...new Set(ids)];
+    if (wanted.length > MAX_NAME_LOOKUP) {
+      throw new Error(`At most ${MAX_NAME_LOOKUP} users can be named at once.`);
+    }
+    if (!wanted.length) return [];
+    return this.ctx.storage.sql.exec<UserDirectoryRecord>(
+      `SELECT id, name FROM users WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`,
+      JSON.stringify(wanted),
     ).toArray();
   }
 }

@@ -186,6 +186,7 @@ describe("the version 3 -> 4 workpiece-type migration", () => {
     await abortAllDurableObjects();
 
     await withImpl(async impl => {
+      await impl.initialize();
       expect(impl.storage.version.get()).toBe(OVERSEER_STORAGE_VERSION);
       expect(impl.storage.gadgets.get(1)!.type).toBe("gadget");
       expect(impl.storage.gadgets.get(2)!.type).toBe("gadget");

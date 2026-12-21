@@ -1,6 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { GatekeeperUser, GatekeeperUserVerifier } from "@gadgets/workshop-shared/gatekeeper";
-import { UserDurableObject } from "../src/user.js";
+import type { UserDurableObject } from "../src/user.js";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+
+declare module "cloudflare:workers" {
+  interface ProvidedEnv {
+    TEST_USER: DurableObjectNamespace<UserDurableObject>;
+  }
+}
+
+let userCounter = 0;
 
 function makeUserWithAccount(vendorId: string) {
   const verifier = {} as Fetcher<GatekeeperUserVerifier>;
@@ -11,17 +21,18 @@ function makeUserWithAccount(vendorId: string) {
       return verifier;
     },
   } as Fetcher<GatekeeperUser>;
-  const user = Object.create(UserDurableObject.prototype) as UserDurableObject;
-  Object.assign(user, {
-    storage: {
-      connectedAccounts: {
-        get: (accountId: number) => accountId === 7
-          ? { id: accountId, account, vendorId }
-          : undefined,
-      },
-    },
-  });
-  return { user, verifier, verifierRequests: () => verifierRequests };
+  const stub = env.TEST_USER.getByName(`user-verifier-${++userCounter}`);
+  const getVerifier = (accountId: number, expectedVendorId: string) =>
+    runInDurableObject(stub, async user => {
+      const lookup = vi.spyOn(user["storage"].connectedAccounts, "get").mockImplementation(
+        id => id === 7 ? { id, account, vendorId } as ReturnType<typeof user["storage"]["connectedAccounts"]["get"]> : undefined);
+      try {
+        return await user.getVerifier(accountId, expectedVendorId);
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+  return { user: { getVerifier }, verifier, verifierRequests: () => verifierRequests };
 }
 
 describe("UserDurableObject.getVerifier", () => {

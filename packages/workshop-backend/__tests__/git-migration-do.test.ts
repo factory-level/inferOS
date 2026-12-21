@@ -1,8 +1,8 @@
-// Exercises the git-storage migration through its *real* trigger: the OverseerImpl constructor
+// Exercises the git-storage migration through its real trigger: ordinary-entrypoint initialization
 // noticing `version` 1 and running migrateToGitStorage under blockConcurrencyWhile, over real
 // SQLite DO storage -- complementing git-migration.test.ts's direct migrateCodeLogToGit calls on
 // mock storage. Each test seeds a legacy (version-1) workspace into a fresh DO, aborts every DO
-// so the next touch re-runs the constructor, then asserts the migrated snapshots against an
+// so the next ordinary call re-runs initialization, then asserts the migrated snapshots against an
 // independent replay of the seeded Yjs update log.
 //
 // This lives in __tests__/ (the unit workerd config), not __integration__/: the TEST_OVERSEER
@@ -13,7 +13,7 @@
 //
 // The version-3 action-index backfill, the version-4 workpiece-type stamp, the version-5
 // blueprint-upstream backfill, the version-6 spawner-bindings move and the version-7 gadget-grant
-// freeze ride the same constructor trigger, so their tests live here too.
+// freeze ride the same initialization trigger, so their tests live here too.
 
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
@@ -42,6 +42,8 @@ const FALLBACK_OWNER = { name: "Workspace owner", email: "owner@localhost" };
 // poisoned, and only a fresh stub re-constructs the object.
 async function inOverseer(name: string, fn: (impl: any) => Promise<void>): Promise<void> {
   let stub = env.TEST_OVERSEER.getByName(name);
+  // A normal entrypoint, rather than construction, now runs migrations before accessing state.
+  await stub.getOutputsForOwnerBackfill("");
   await runInDurableObject(stub, async (instance: OverseerDurableObject) => {
     await fn((instance as unknown as { impl: any }).impl);
   });

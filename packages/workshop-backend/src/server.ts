@@ -1,3 +1,4 @@
+import type { DiscoveryEditorAction, DiscoveryEditorReply } from "@gadgets/workshop-shared/discovery-editor";
 import { RpcStub, RpcTarget, newHttpBatchRpcResponse, newWebSocketRpcSession, RpcSessionOptions } from "capnweb";
 import { validateRpc } from "capnweb-validate";
 import type { JWTPayload } from "jose";
@@ -5,6 +6,7 @@ import { PublicApi, ROUTER_TAG_PROBE_PATH, VERSION_PATH, AuthenticatedApi, Overs
 import type { UiFeatureFlags } from "@gadgets/workshop-shared/feature-flags";
 import type { AttentionItem, AttentionPersonalState, UnreadStateScope } from "@gadgets/workshop-shared/api";
 import type { NewWorkspaceOptions } from "@gadgets/workshop-shared/api";
+import { handleDiscoveryRequest } from "./discovery-authority";
 import { creationSpace, spaceAuthorityFrom } from "./workspace-space";
 import { backendVersion, getServerConfig } from "./deployment-config.js";
 import {
@@ -521,6 +523,12 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
 
   async setWorkspacePinned(workspaceId: string, pinned: boolean): Promise<void> {
     return retryOnDoReset(() => this.#user.updatePinned(workspaceId, pinned));
+  }
+
+  /** The session names the person; their own InferLab operations connection carries the request. */
+  discoveryEditor(workspaceId: string, workpieceId: number, action: DiscoveryEditorAction): Promise<DiscoveryEditorReply> {
+    if (!this.#sessionSecret) throw new Error("Sign in with InferLab to use discovery.");
+    return this.#user.discoveryEditor(this.#sessionSecret, workspaceId, workpieceId, action);
   }
 
   listOutputs(): Promise<ListOutputsResult> {
@@ -1162,6 +1170,9 @@ class PublicApiImpl extends RpcTarget implements PublicApi {
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext) {
     let url = new URL(req.url);
+    if (url.pathname === "/api/discovery-authority/v1" || url.pathname === "/api/discovery-bindings/v1") {
+      return handleDiscoveryRequest(req, env, ctx);
+    }
 
     // Read on every request, off the critical path: a failure only means the next request reports
     // it again. Only the update status of a deployment the deploy flow installed reads the tag, so

@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useNavigate } from '@tanstack/react-router'
+import { useNavigate, useRouter } from '@tanstack/react-router'
 import {
+  AppWindow,
   Blueprint,
+  BookOpen,
+  FileText,
   MagnifyingGlass,
   Plus,
   SquaresFour,
+  Warning,
+  X,
 } from '@phosphor-icons/react'
 import { useKumoToastManager } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from '../../AuthContext'
@@ -12,6 +17,10 @@ import type { WorkspaceMetadataWithTimestamps, OutputFormatOffer } from '@gadget
 import { FormatGlyph } from '../format/FormatVisuals'
 import { createFromFormat } from '../format/useOutputFormats'
 import { isImeComposing } from '../../keyboardEvent'
+import { useShellSearch, type ShellSearchView } from '../../features/discovery/useShellSearch'
+import type { ShellHit, ShellHitKind, ShellOpening, ShellTemplate } from '../../features/discovery/shellSearch'
+import { DiscoveryTemplateDialog } from '../../features/discovery/DiscoveryTemplateDialog'
+import { handOff } from '../../features/discovery/handOff'
 
 // A ⌘K command palette: jump to a workspace or a primary destination. Because it's keyboard-driven
 // and opened many times a day, it deliberately has *no* open/close animation (instant feels faster
@@ -22,9 +31,57 @@ type Command = {
   id: string
   label: string
   hint?: string
+  /** A second line, for Space search results. */
+  detail?: string
   icon: ReactNode
   run: () => void
+  /** Runs without closing the palette (opening a Space result asks InferOps first). */
+  keepOpen?: boolean
 }
+
+const KIND_LABEL: Record<ShellHitKind, string> = {
+  app: 'App',
+  blueprint: 'Template',
+  page: 'Page',
+  form: 'Form',
+  report: 'Report',
+  workflow: 'Workflow',
+  document: 'Handbook page',
+  widget: 'Widget',
+  widget_definition: 'Published widget',
+}
+const ORIGIN_LABEL: Record<ShellHit['origin'], string> = {
+  inferos: 'InferOS',
+  inferwork: 'InferWork',
+  infermind: 'Mind',
+  inferops: 'InferOps',
+}
+const kindIcon = (kind: ShellHitKind) =>
+  kind === 'app' ? <AppWindow size={15} className="text-kumo-inactive" />
+  : kind === 'blueprint' ? <Blueprint size={15} className="text-kumo-inactive" />
+  : kind === 'document' ? <BookOpen size={15} className="text-kumo-inactive" />
+  : <FileText size={15} className="text-kumo-inactive" />
+
+const OPEN_REFUSALS: Partial<Record<ShellOpening['kind'], string>> = {
+  gone: 'That result is no longer available to you.',
+  denied: "That result opens on a site this InferOS doesn't trust, so it wasn't opened.",
+  widget: 'That is a built-in InferLab widget. Add it to a page in InferLab to use it.',
+  error: "Couldn't open that result. Try again.",
+}
+
+/** The notices Space search shows beside its results; never a destination. */
+const spaceNotices = (view: ShellSearchView): string[] =>
+  view.status === 'error'
+    ? [
+        `${view.timeout ? 'Search in' : "Couldn't search"} ${view.spaceName}${view.timeout ? ' took too long' : ''}. ` +
+          'Showing only your own workspaces and Blueprints.',
+      ]
+    : view.status === 'answer'
+      ? [
+          ...(view.keyword ? ['Matched on words only: meaning-based search is not available in this Space.'] : []),
+          ...(view.partial ? ['Some sources did not answer, so these results may be incomplete.'] : []),
+        ]
+      : []
 
 type BlueprintEntry = { id: string; title: string; recency: number }
 type PaletteData = {
@@ -143,6 +200,7 @@ export default function CommandPalette({
 }) {
   const { authenticatedApi } = useAuthenticatedApi()
   const navigate = useNavigate()
+  const router = useRouter()
   const toasts = useKumoToastManager()
 
   const [query, setQuery] = useState('')
@@ -159,12 +217,19 @@ export default function CommandPalette({
 
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const { view: spaceSearch, openHit, scope } = useShellSearch(open, query)
+  // Which Space result is being opened, and what an open that did not navigate said, for this query.
+  const [opening, setOpening] = useState<string | null>(null)
+  const [refusal, setRefusal] = useState<{ query: string; text: string } | null>(null)
+  const [template, setTemplate] = useState<ShellTemplate | null>(null)
+  useEffect(() => { setTemplate(null) }, [scope])
 
   // Reset transient state and focus the input each time the palette opens. Serve cached results
   // instantly, then refetch in the background only when the cache is missing or stale. Nothing runs
   // while the palette is closed.
   useEffect(() => {
     if (!open) return
+    setTemplate(null)
     setQuery('')
     setActiveIndex(0)
     // Defer focus until after the element is painted.
@@ -206,11 +271,33 @@ export default function CommandPalette({
   }, [open, authenticatedApi])
 
   const go = useCallback(
-    (run: () => void) => {
-      onClose()
-      run()
+    (cmd: Command) => {
+      if (!cmd.keepOpen) onClose()
+      cmd.run()
     },
     [onClose],
+  )
+
+  // A Space result is asked about again when chosen: the owner says what it opens now and the
+  // resolver builds the link. A native link stays in this app (its route checks access again); a
+  // trusted other origin is a same-tab hand-off, so Back returns here.
+  const openSpaceHit = useCallback(
+    async (hit: ShellHit) => {
+      setOpening(hit.key)
+      setRefusal(null)
+      const result = await openHit(hit)
+      setOpening(null)
+      if (result.kind === 'route') {
+        onClose()
+        router.history.push(result.path)
+      } else if (result.kind === 'external') {
+        onClose()
+        handOff(result.href)
+      } else if (result.kind === 'template') {
+        setTemplate(result)
+      } else setRefusal({ query, text: OPEN_REFUSALS[result.kind] ?? OPEN_REFUSALS.error! })
+    },
+    [openHit, onClose, router, query],
   )
 
   // Picking a format here behaves as it does anywhere else; see createFromFormat.
@@ -289,21 +376,40 @@ export default function CommandPalette({
       return scored.slice(0, limit)
     }
 
+    // Space results keep InferOps' rank: they matched by meaning or words, not by these letters.
+    const spaceItems: ScoredCommand[] =
+      spaceSearch.status === 'answer'
+        ? spaceSearch.hits.map((hit) => ({
+            id: `space-${hit.key}`,
+            label: hit.title,
+            hint: `${KIND_LABEL[hit.kind]} · ${ORIGIN_LABEL[hit.origin]}`,
+            detail: [hit.excerpt, hit.related.length ? `Procedure: ${hit.related.join(', ')}` : '']
+              .filter(Boolean)
+              .join(' · '),
+            icon: kindIcon(hit.kind),
+            run: () => { void openSpaceHit(hit) },
+            keepOpen: true,
+            indices: [],
+          }))
+        : []
+
     const built: Group[] = searching
       ? [
           { heading: 'Actions', items: refine(nav, nav.length) },
           { heading: 'Workspaces', items: refine(wsBase, 8) },
           { heading: 'Blueprints', items: refine(bpBase, 8) },
+          ...(spaceSearch.status === 'off' ? [] : [{ heading: `In ${spaceSearch.spaceName}`, items: spaceItems }]),
         ]
       : [
           { heading: 'Actions', items: refine(nav, nav.length) },
           { heading: 'Recent workspaces', items: refine(wsBase, 4) },
         ]
 
-    const groups = built.filter((g) => g.items.length > 0)
+    // A Space group with no rows still shows, to carry its searching, failure or no-match text.
+    const groups = built.filter((g) => g.items.length > 0 || g.heading.startsWith('In '))
     const flat = groups.flatMap((g) => g.items)
     return { groups, flat }
-  }, [query, gadgets, blueprints, formats, navigate, createFormat])
+  }, [query, gadgets, blueprints, formats, navigate, createFormat, spaceSearch, openSpaceHit])
 
   // Keep the active index in range as the result set changes.
   useEffect(() => {
@@ -322,13 +428,13 @@ export default function CommandPalette({
       } else if (e.key === 'Enter') {
         e.preventDefault()
         const cmd = flat[activeIndex]
-        if (cmd) go(cmd.run)
+        if (cmd && !opening) go(cmd)
       } else if (e.key === 'Escape') {
         e.preventDefault()
         onClose()
       }
     },
-    [flat, activeIndex, go, onClose],
+    [flat, activeIndex, go, onClose, opening],
   )
 
   // Scroll the active row into view on keyboard navigation.
@@ -338,10 +444,11 @@ export default function CommandPalette({
   }, [activeIndex])
 
   if (!open) return null
+  if (template) return <DiscoveryTemplateDialog template={template} onClose={() => setTemplate(null)} />
 
   return (
     <div
-      className="fixed inset-0 z-[1500] flex items-start justify-center px-4 pt-[12vh]"
+      className="fixed inset-0 z-[1500] flex items-start justify-center px-3 pt-[8vh] sm:px-4 sm:pt-[12vh]"
       role="dialog"
       aria-modal="true"
       aria-label="Command palette"
@@ -358,16 +465,25 @@ export default function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Search workspaces and actions…"
+            placeholder="Search workspaces, apps and actions…"
             className="h-12 w-full bg-transparent text-[14px] leading-5 tracking-[-0.25px] text-kumo-default placeholder:text-kumo-inactive focus:outline-none"
           />
-          <kbd className="shrink-0 rounded border border-kumo-line px-1.5 py-0.5 font-sans text-[10px] leading-none text-kumo-inactive">
+          <kbd className="hidden shrink-0 rounded border border-kumo-line px-1.5 py-0.5 font-sans text-[10px] leading-none text-kumo-inactive sm:inline">
             ESC
           </kbd>
+          {/* Touch has no Escape key. */}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close search"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-kumo-inactive hover:bg-kumo-tint sm:hidden"
+          >
+            <X size={16} />
+          </button>
         </div>
 
         <div ref={listRef} className="sidebar-scroll max-h-[min(60vh,420px)] overflow-y-auto p-1.5">
-          {flat.length === 0 ? (
+          {flat.length === 0 && spaceSearch.status === 'off' ? (
             <p className="px-3 py-6 text-center text-[13px] text-kumo-inactive">No results.</p>
           ) : (
             groups.map((group, gi) => {
@@ -378,6 +494,13 @@ export default function CommandPalette({
                   <p className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium uppercase tracking-[0.4px] text-kumo-inactive">
                     {group.heading}
                   </p>
+                  {group.heading.startsWith('In ') && (
+                    <SpaceSearchNotices
+                      view={spaceSearch}
+                      empty={group.items.length === 0}
+                      refusal={refusal?.query === query ? refusal.text : null}
+                    />
+                  )}
                   {group.items.map((cmd, j) => {
                     const i = start + j
                     return (
@@ -386,18 +509,26 @@ export default function CommandPalette({
                         type="button"
                         data-index={i}
                         onMouseMove={() => setActiveIndex(i)}
-                        onClick={() => go(cmd.run)}
+                        onClick={() => go(cmd)}
+                        disabled={!!opening && cmd.keepOpen}
+                        aria-busy={opening !== null && cmd.id === `space-${opening}` ? true : undefined}
                         className={[
-                          'flex h-10 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] leading-[18px] tracking-[-0.25px] transition-colors',
+                          'flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] leading-[18px] tracking-[-0.25px] transition-colors disabled:cursor-wait',
+                          cmd.detail !== undefined ? 'min-h-12 py-1.5' : 'h-11 sm:h-10',
                           i === activeIndex ? 'bg-kumo-fill text-kumo-strong' : 'text-kumo-default',
                         ].join(' ')}
                       >
                         <span className="flex h-5 w-5 shrink-0 items-center justify-center text-kumo-subtle">
                           {cmd.icon}
                         </span>
-                        <span className="min-w-0 flex-1 truncate">{highlight(cmd.label, cmd.indices)}</span>
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate">{highlight(cmd.label, cmd.indices)}</span>
+                          {cmd.detail && (
+                            <span className="truncate text-[12px] text-kumo-subtle">{cmd.detail}</span>
+                          )}
+                        </span>
                         {cmd.hint && (
-                          <span className="shrink-0 text-[11px] text-kumo-inactive">{cmd.hint}</span>
+                          <span className="max-w-[40%] shrink-0 truncate text-[11px] text-kumo-inactive">{cmd.hint}</span>
                         )}
                       </button>
                     )
@@ -409,7 +540,7 @@ export default function CommandPalette({
         </div>
 
         {/* Footer hint strip — standard command-palette keyboard legend. */}
-        <div className="flex items-center gap-3 border-t border-kumo-line px-3.5 py-2 text-[11px] text-kumo-inactive">
+        <div className="hidden items-center gap-3 border-t border-kumo-line px-3.5 py-2 text-[11px] text-kumo-inactive sm:flex">
           <span className="flex items-center gap-1">
             <kbd className="rounded border border-kumo-line px-1 py-0.5 font-sans leading-none">↑</kbd>
             <kbd className="rounded border border-kumo-line px-1 py-0.5 font-sans leading-none">↓</kbd>
@@ -425,6 +556,34 @@ export default function CommandPalette({
           </span>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Space search's state under its heading: searching, limited coverage, no match, a failed open. */
+const SpaceSearchNotices = ({
+  view,
+  empty,
+  refusal,
+}: {
+  view: ShellSearchView
+  empty: boolean
+  refusal: string | null
+}) => {
+  const notices = spaceNotices(view)
+  const quiet =
+    view.status === 'searching' ? 'Searching…'
+    : view.status === 'answer' && empty ? 'Nothing in this Space matches.'
+    : null
+  return (
+    <div role="status" className="space-y-1 px-2.5 pb-1">
+      {quiet && <p className="py-1 text-[12px] text-kumo-inactive">{quiet}</p>}
+      {[...notices, ...(refusal ? [refusal] : [])].map((text) => (
+        <p key={text} className="flex items-start gap-1.5 py-0.5 text-[12px] text-kumo-subtle">
+          <Warning size={13} className="mt-0.5 shrink-0" />
+          <span>{text}</span>
+        </p>
+      ))}
     </div>
   )
 }

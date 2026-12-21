@@ -10,6 +10,10 @@ declare global {
       // (which is what a secret binding, can carry).
       ADMINS?: string[] | string;
 
+      // Explicit pairwise discovery trust configuration and dedicated 32-byte HS256 key.
+      DISCOVERY_AUTHORITY?: object | string;
+      DISCOVERY_AUTHORITY_SECRET?: string;
+
       // The Models tab's admin settings a deployment has until an admin changes one: a JSON object
       // of the AdminConfig fields ADMIN_CONFIG_SEED_FIELDS lists, or the same object as a JSON
       // string (a secret's form). See effectiveAdminConfig() in admin-config.ts.

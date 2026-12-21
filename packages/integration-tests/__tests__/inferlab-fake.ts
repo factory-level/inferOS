@@ -25,11 +25,16 @@ import { listConnectedAccounts, waitFor } from "../src/rpc-client.js";
 
 const PACKAGES = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const ORIGIN = "https://auth.inferops.test";
-export const COMPANY = "00000000-0000-4000-8000-000000000001";
-export const WS = "00000000-0000-4000-8000-000000000011";
+const discoveryScope = JSON.parse(process.env.INFEROS_DISCOVERY_FIXTURE_SCOPE ?? "null") as
+  { tenantId: string; spaceId: string; principalId: string } | null;
+if (discoveryScope && [discoveryScope.tenantId, discoveryScope.spaceId, discoveryScope.principalId]
+    .some(id => typeof id !== "string" || !/^[0-9a-f-]{36}$/.test(id)))
+  throw new Error("Invalid connected discovery fixture scope");
+export const COMPANY = discoveryScope?.tenantId ?? "00000000-0000-4000-8000-000000000001";
+export const WS = discoveryScope?.spaceId ?? "00000000-0000-4000-8000-000000000011";
 export const PROJECT = "00000000-0000-4000-8000-00000000a201";
 export const LOC = "00000000-0000-4000-8000-00000000a211";
-export const OWNER = "00000000-0000-4000-8000-000000000103";
+export const OWNER = discoveryScope?.principalId ?? "00000000-0000-4000-8000-000000000103";
 export const ADDRESS = `inferops://acme.operations/project/project/${PROJECT}`;
 export const DESTINATION = "inferos-field-ops";
 const SECRET = "integration-secret-0123456789abcdef0123456789";
@@ -282,10 +287,11 @@ async function throughOAuth(harness: Harness, worker: string, base: string, url:
 }
 
 /** Sign the owner in by their InferLab subject (gatekeeper-inferlab), as the sign-in popup would. */
-export async function signInOwner(harness: Harness, pub: RpcStub<PublicApi>): Promise<RpcStub<AuthenticatedApi>> {
+export async function signInOwner(harness: Harness, pub: RpcStub<PublicApi>, receiveToken?: (token: string) => void): Promise<RpcStub<AuthenticatedApi>> {
   const { url, nonce, attempt } = await pub.startGatekeeperLogin("inferlab");
   await pub.confirmLogin(await throughOAuth(harness, SIGN_IN_WORKER, SIGN_IN_BASE, url), nonce);
   const token = await waitFor("the sign-in token", async () => await attempt.receive());
+  receiveToken?.(token);
   return await pub.authenticate(token);
 }
 

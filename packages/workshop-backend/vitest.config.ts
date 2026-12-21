@@ -5,6 +5,10 @@ import { defineConfig } from 'vitest/config'
 import { cloudflareTest } from '@cloudflare/vitest-plugin'
 import { COMPATIBILITY_DATE } from '@gadgets/scripts/worker-config'
 import capnwebValidate from 'capnweb-validate/vite'
+import { LIFECYCLE_RESET_TEST, lifecycleResetBudget } from './__tests__/expected-lifecycle-reset'
+
+const resetFixture = path.resolve(import.meta.dirname, '__tests__/discovery-wake.test.ts')
+const resetBudget = lifecycleResetBudget(resetFixture)
 
 // Wrangler ships `*.txt` imports as Text modules (its default module rules; see
 // src/text-modules.d.ts), but this config drives the pool from inline miniflare settings, and
@@ -122,5 +126,16 @@ export default defineConfig({
     fsModuleCache: false,
     // Asserts the pool actually started, rather than trusting a green run to mean workerd.
     setupFiles: ['@gadgets/scripts/assert-workerd'],
+    // workerd reports the deliberate blockConcurrencyWhile reset separately from the RPC failure.
+    // Require actual Vitest file/test attribution, a unique marker, and a one-emission budget.
+    reporters: ['default', {
+      onTestRunStart() { resetBudget.reset() },
+      onTestRunEnd(modules) {
+        const fixturePassed = modules.some(module => module.moduleId === resetFixture &&
+          [...module.children.allTests('passed')].some(test => test.name === LIFECYCLE_RESET_TEST))
+        resetBudget.assertEmissions(fixturePassed ? 1 : 0)
+      },
+    }],
+    onUnhandledError: resetBudget.onUnhandledError,
   },
 })

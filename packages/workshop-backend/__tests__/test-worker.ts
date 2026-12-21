@@ -409,3 +409,29 @@ export class FakeKeptSignInAccount extends WorkerEntrypoint<Cloudflare.Env, {
     return keptCalls.get(this.ctx.props.key) ?? [];
   }
 }
+
+const discoveryCalls = new Map<string, unknown[][]>();
+
+/**
+ * A connected account offering the discovery editor (FAC-479), as gatekeeper-inferlabops's
+ * OperationsUser does: it yields `props`' subject and records each `discoveryEditor` call by
+ * `props.key` (`calls()`), answering an empty editor reply for the Space it was asked about.
+ */
+export class FakeDiscoveryAccount extends WorkerEntrypoint<Cloudflare.Env, {
+  key: string; issuer: string; subject: string;
+}> {
+  async getAuthenticatedSubject(): Promise<{ issuer: string; subject: string }> {
+    return { issuer: this.ctx.props.issuer, subject: this.ctx.props.subject };
+  }
+
+  async discoveryEditor(subject: unknown, spaceId: string, objectKey: string, sourceInstance: string, action: unknown) {
+    const calls = discoveryCalls.get(this.ctx.props.key) ?? [];
+    calls.push([subject, spaceId, objectKey, sourceInstance, action]);
+    discoveryCalls.set(this.ctx.props.key, calls);
+    return { spaceId, environment: "test", branch: null, entry: null, results: [] };
+  }
+
+  async calls(): Promise<unknown[][]> {
+    return discoveryCalls.get(this.ctx.props.key) ?? [];
+  }
+}
