@@ -217,4 +217,17 @@ describe("tools", () => {
     expect(await session.callTool("deals.purge", {})).toMatchObject({ status: "failed", code: "INVALID_REQUEST" });
     expect(await session.getActionResult(1)).toMatchObject({ status: "failed", code: "NOT_FOUND" });
   });
+
+  it("relays an outside client's run and call ids into that call's observation only", async () => {
+    using session = await hooks().session(await bound());
+    const origin = { runId: "run-7", callId: "call-3" };
+    await session.callTool("contacts.byId", { id: "p1" }, origin);
+    expect(await observed()).toMatchObject({ title: "InferCRM contacts.byId p1", origin });
+
+    // The session itself never keeps it: a later call without one, and a direct read, carry none.
+    await session.callTool("deals.byId", { id: "d1" });
+    expect(await observed()).not.toHaveProperty("origin");
+    await session.getDeal("d1");
+    expect(await observed()).not.toHaveProperty("origin");
+  });
 });

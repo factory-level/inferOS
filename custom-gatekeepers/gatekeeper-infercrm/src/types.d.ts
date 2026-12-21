@@ -54,19 +54,46 @@ export interface InferCrmSession {
   /** Logs a note, or adds a task, on a company, contact or deal. */
   createActivity(input: ActivityCreate): Promise<CrmChange>;
 
+  // ── Found values ─────────────────────────────────────────────────────────────────────────
+  // What research finds about a contact goes through InferCRM's own evidence rules, never a plain
+  // update: a value below the evidence floor is not kept, a value a person entered is never
+  // overridden, VERIFIED evidence (or an empty field) applies, and anything else is kept as a
+  // proposal for a rep. So an applied change can still have changed nothing: its result says what
+  // InferCRM decided, and `applied: false` is a normal outcome, not a failure.
+
+  /** Records a value found about a contact. Its result is a `CrmFactOutcome`. */
+  recordFact(contactId: string, fact: CrmFact): Promise<CrmChange>;
+  /** Writes a contact's sourced brief, replacing the last one. Its result is a `CrmBriefOutcome`. */
+  writeBrief(contactId: string, brief: CrmBrief): Promise<CrmChange>;
+  /**
+   * Raises the employer change already on a contact's facts: a note on their timeline, and a move
+   * to `moveToCompanyId` when it names a company. Its result is a `CrmJobChangeOutcome`.
+   * Only a person can approve this: never a rule.
+   */
+  recordJobChange(contactId: string, moveToCompanyId?: string): Promise<CrmChange>;
+
   /**
    * The same operations as generic tools, one per method above, named by the CRM's operation id
    * (for example `contacts.byId`). For a caller that works from a tool list rather than these types.
    */
   listTools(): Promise<CrmToolInfo[]>;
-  /** Calls one tool from `listTools()` with its JSON input. A read answers `ok` with its result. */
-  callTool(name: string, input: unknown): Promise<CrmCallResult>;
+  /**
+   * Calls one tool from `listTools()` with its JSON input. A read answers `ok` with its result.
+   * `origin` is an outside client's own run and tool-call ids (inferAgent's, through its bridge
+   * Gadget): a read's observation carries them, so InferEval joins it to the client's run. Labels
+   * only, never authority.
+   */
+  callTool(name: string, input: unknown, origin?: CrmCallOrigin): Promise<CrmCallResult>;
   /**
    * The current outcome of a change: `pending` while it waits, `ok` once applied (a created record's
-   * `{ id }` as its result), `rejected` once a person refused it, `failed` with a code otherwise.
+   * `{ id }`, or what InferCRM decided about a found value, as its result), `rejected` once a person
+   * refused it, `failed` with a code otherwise.
    */
   getActionResult(actionId: number): Promise<CrmCallResult>;
 }
+
+/** An outside client's run and tool-call ids, relayed into a read's observation. */
+export type CrmCallOrigin = { runId: string; callId: string };
 
 /** A proposed change: read its outcome with `getActionResult(actionId)`. */
 export type CrmChange = { actionId: number; message: string };
@@ -159,6 +186,63 @@ export type ActivityCreate = {
 
 /** A kind of CRM record. */
 export type CrmEntity = "company" | "contact" | "deal";
+
+/** A contact field research can fill. `employer`, `location` and `tenure` are kept as facts only. */
+export type CrmFactField =
+  | "name" | "title" | "linkedinUrl" | "twitterUrl" | "githubUrl" | "employer" | "seniority" | "function"
+  | "location" | "tenure";
+
+/**
+ * Why a value is believed, strongest first. The CRM weighs each kind; `contradiction` caps the score.
+ * Primary kinds (the first six) are needed for VERIFIED.
+ */
+export type CrmEvidenceKind =
+  | "profile.email-match" | "linkedin.employer-and-name" | "crm.thread-reply" | "crm.signature-block"
+  | "github.account-identity" | "crm.meeting-attendance" | "web.cited-claim" | "handle.name-form"
+  | "search.cites-profile" | "employer-only" | "contradiction";
+
+/** One piece of evidence: what was seen, at most 500 characters, and where. */
+export type CrmEvidence = { kind: CrmEvidenceKind; detail: string; sourceUrl?: string };
+
+export type CrmFact = {
+  field: CrmFactField;
+  /** At most 2,000 characters. */
+  value: string;
+  /** 1 to 20 items. */
+  evidence: CrmEvidence[];
+  /** How it was found, such as `web-search`: at most 100 characters. */
+  method: string;
+  sourceUrl?: string;
+};
+
+export type CrmBrief = {
+  /** At most 4,000 characters. */
+  narrative: string;
+  /** Each at most 500 characters; at most 20 previous roles. */
+  sections: {
+    currentRole?: string; tenure?: string; previousRoles?: string[]; seniority?: string; function?: string;
+    location?: string;
+  };
+  /** 1 to 20 items. */
+  evidence: CrmEvidence[];
+  sourceUrl?: string;
+};
+
+/** What InferCRM decided about a found value. `reason` says why when it wasn't applied. */
+export type CrmFactOutcome = {
+  stored: boolean;
+  applied: boolean;
+  score: number;
+  band: "VERIFIED" | "PROBABLE" | "POSSIBLE" | null;
+  rationale: string;
+  reason: string | null;
+};
+
+export type CrmBriefOutcome = { written: boolean; score: number; reason: string | null };
+
+export type CrmJobChangeOutcome =
+  | { raised: false; reason: string }
+  | { raised: true; from: string; to: string; noteId: string; moved: boolean };
 
 export type CrmContext = {
   /** Your role in this CRM. */
