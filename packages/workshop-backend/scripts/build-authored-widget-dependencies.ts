@@ -6,7 +6,7 @@ import { hashAllowedLockEntries } from "@gadgets/bundled-blueprints/authoring-co
 
 const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outputPath = path.join(backendRoot, "src/generated/authored-widget-dependencies.ts");
-const expectedDependencyLockHash = "sha256:739200a86fa17075822839986caa4dddde847579aad8e35181e78b81fe63966d";
+const expectedDependencyLockHash = "sha256:0ae99a0eff4143a3c87b66c54ba1125a758aa3f1c4871bc78b0620d74971aec6";
 const nodeEnvDefine = ["process", "env", "NODE_ENV"].join(".");
 const dependencyLockHash = hashAllowedLockEntries(
   await readFile(path.resolve(backendRoot, "../../pnpm-lock.yaml"), "utf8"),

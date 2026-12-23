@@ -58,7 +58,7 @@
   },
   "devDependencies": {
     "@types/node": "26.1.0",
-    "jsdom": "^26.1.0",
+    "jsdom": "^27.4.0",
     "vite-plus": "catalog:"
   }
 }
