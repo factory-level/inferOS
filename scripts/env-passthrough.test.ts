@@ -83,8 +83,16 @@ const EXPECTED: Record<string, ExpectedArea> = {
     uncached: ["BUNDLED_BLUEPRINTS_DIR"],
     // Operator commands invoked directly (the consumer runtime's profile init, `pnpm dev:setup`),
     // never inside a cached build. dev:setup reads the VITE_DEV_* login defaults and backend host so
-    // it signs in as the same account the dev frontend auto-logs in to.
-    external: ["INFEROS_ADMIN_SESSION", "VITE_BACKEND_HOST", "VITE_DEV_PASSWORD", "VITE_DEV_USERNAME"],
+    // it signs in as the same account the dev frontend auto-logs in to. INFEREVAL_BROKER is InferEval's
+    // loopback address for a direct `vitest run`; the cached `test` task strips it, so suite runs are
+    // unaffected.
+    external: [
+      "INFEREVAL_BROKER",
+      "INFEROS_ADMIN_SESSION",
+      "VITE_BACKEND_HOST",
+      "VITE_DEV_PASSWORD",
+      "VITE_DEV_USERNAME",
+    ],
   },
   // `vitest.config.ts` passes an opt-in test-only delay (account.test.ts's flake reproduction) to
   // the workerd suite. It is meant for a direct `pnpm test:run`; the cached `test` task strips it,
