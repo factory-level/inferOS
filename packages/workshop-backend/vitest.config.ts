@@ -157,7 +157,11 @@ const backendPlugins = ({ blueprints = false }: { blueprints?: boolean } = {}) =
         compatibilityDate: COMPATIBILITY_DATE,
         compatibilityFlags: ['experimental', 'streaming_tail_worker'],
       }],
-      bindings: { PUBLIC_BASE_URL: 'https://workshop.example/' },
+      bindings: {
+        PUBLIC_BASE_URL: 'https://workshop.example/',
+        // Set only by InferEval's local runs (__tests__/infereval-worker.test.ts).
+        INFEREVAL_BROKER: process.env.INFEREVAL_BROKER ?? '',
+      },
       // The overseer loads gadget code through this, so a test can run a real gadget facet.
       workerLoaders: { LOADER: {} },
       ...(blueprints ? { kvNamespaces: ['BLUEPRINTS'] } : {}),

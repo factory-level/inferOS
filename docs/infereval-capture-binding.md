@@ -360,3 +360,8 @@ The agent turn, its tools and its actions are PR #560; every other site is the s
   binding, hook and workflow attempts, observations, an outside client's relayed call (including
   concurrent clients and labels that can't change the scope) and an Operate console command, each
   with its no-Space case.
+- **Local InferEval runs.** `__tests__/infereval-worker.test.ts` also runs authored cases that InferEval
+  (inferops `bun run infereval run --app inferos`) hands out over loopback, and returns each turn's
+  evidence with the first request as the model received it. Capture records only that request's size, so a
+  production capture still can't be replayed. `INFEREVAL_BROKER` turns this on; a suite run does one
+  built-in case instead.
