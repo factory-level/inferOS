@@ -2,6 +2,9 @@ import { env } from "cloudflare:workers";
 import { createExecutionContext, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import server from "../src/server";
+import { workshopStorage } from "../src/dispatch/worker-storage";
+import { widgetReference } from "@gadgets/workshop-shared/dispatch";
+import { dispatchFixture } from "./dispatch-fixture";
 import { subjectAccountName } from "../src/account-subject";
 import { makeOverseerStorage } from "../src/storage-schema/overseer-storage";
 import { makeUserStorage } from "../src/storage-schema/user-storage";
@@ -295,6 +298,26 @@ describe("pure authenticated discovery authority", () => {
     // Even a previously configured collaborator cannot reuse stale provider proof or exclusion status.
     expect((await f.call(f.request(f.inventory, {viewer}))).status).toBe(503);
     expect(f.fetch).toHaveBeenCalledTimes(2); // Only the two central proofs.
+
+    // A separately published, inert projection does not grant access to the connected Gadget.
+    // The reader has to acquire their own binding even when both targets are opted in.
+    await runInDurableObject(f.workspace, async (_, state) => {
+      const native = dispatchFixture(workshopStorage(state.storage), f.id, id);
+      const {release} = await native.release();
+      const ref = widgetReference(release!);
+      await expect(native.service.open(native.viewer, ref)).rejects.toMatchObject({code: "FORBIDDEN"});
+      native.readers.add(id);
+      const open = await native.service.open(native.viewer, ref);
+      expect(open.digest).toBe(release!.digest);
+      expect(open).not.toHaveProperty("turns");
+      await native.service.command(native.viewer, {action: "run", ref,
+        input: {point: [-75, 41], departure: "12:00"}});
+      expect(native.calls.at(-1)?.connectionId).toBe(native.viewer.connectionId);
+      expect(native.viewer.connectionId).not.toBe(native.owner.connectionId);
+      native.readers.delete(id);
+      await expect(native.service.open(native.viewer, ref)).rejects.toMatchObject({code: "FORBIDDEN"});
+    });
+    expect((await f.call(f.request(f.inventory, {viewer}))).status).toBe(503);
   });
 
   it.each(["failure", "empty", "malformed", "mismatch", "redirect"])("withholds partial metadata for central proof %s", async mode => {

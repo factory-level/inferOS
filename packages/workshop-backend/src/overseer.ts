@@ -30,6 +30,7 @@ import {
   type WorkpieceRecord, type WorktreeRecord,
 } from "./storage-schema/overseer-storage";
 import type { UserAiModelRecord, WorkspaceOutputEntry } from "./storage-schema/user-storage";
+import { newGadgetRecord } from "./gadget-record";
 import { filesEqual, threeWayMerge, type MergeResult } from "./three-way-merge";
 import { GitCacheImpl, WorkspaceGitCache, assertNoNul, commitIdentityForAuthor } from "./git-cache";
 import { blobByteStream, type BlobReader } from "./git-chunked-blob";
@@ -1885,14 +1886,7 @@ class OverseerImpl implements AgentHooks {
       }
       throw new Error(`There is already a gadget named "${bindingName}".`);
     }
-    let record: GadgetRecord = {
-      type: "gadget",
-      id: this.allocateWorkpieceId(),
-      title,
-      created: new Date(),
-      bindingName,
-      bindings: {},
-    };
+    let record = newGadgetRecord(this.allocateWorkpieceId(), title, bindingName);
     if (blueprint?.output) {
       record.output = blueprint.output;
     }

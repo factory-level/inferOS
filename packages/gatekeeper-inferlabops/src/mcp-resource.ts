@@ -1,6 +1,7 @@
 import INFERLAB_LOGO from "./inferlab-logo.svg";
 import INFERCRM_LOGO from "./infercrm-logo.svg";
 import { parseOrigin } from "./config";
+import { INFERCRM_TOOLS } from "./infercrm-tools";
 import { parseToolScope, type ToolScope } from "@gadgets/mcp-shared/scope";
 import type { SupportedResource } from "@gadgets/workshop-shared/gatekeeper";
 
@@ -13,13 +14,7 @@ export const INFERLAB_MCP_RESOURCE: SupportedResource = {
   grantable: true,
 };
 
-/** inferCRM uses the existing source adapter's permission-checked MCP catalog. */
-export const INFERCRM_TOOLS = [
-  "crm_company_list", "crm_company_get", "crm_contact_list", "crm_contact_get",
-  "crm_deal_list", "crm_deal_get", "crm_company_create", "crm_company_update",
-  "crm_company_archive", "crm_contact_create", "crm_contact_update", "crm_contact_archive",
-  "crm_deal_create", "crm_deal_update", "crm_deal_archive", "crm_proposal_get",
-] as const;
+export { INFERCRM_TOOLS };
 
 /** Built-in inferCRM capability. Its tool ceiling does not include other inferlab tools. */
 export const INFERCRM_RESOURCE: SupportedResource = {

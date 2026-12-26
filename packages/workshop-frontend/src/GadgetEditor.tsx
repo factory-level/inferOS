@@ -45,7 +45,9 @@ import GadgetUseView from './GadgetUseView'
 import Connections from './Connections'
 import Activity, { type ActivityView } from './Activity'
 import { useAutoApprovalChannel } from './features/approvals/autoApprovalChannel'
-import { CountBadge } from './components/CountBadge'
+import { PaneTab } from './features/gadget-editor/PaneTab'
+import { GadgetEditorBar, TOPBAR_H } from './features/gadget-editor/GadgetEditorBar'
+import { GadgetEditorPanes } from './features/gadget-editor/GadgetEditorPanes'
 import ActivityNotifications from './ActivityNotifications'
 import WorkpiecePicker, {
   WORKPIECE_RAIL_COLLAPSED_WIDTH,
@@ -337,31 +339,6 @@ function PaneWorkpieceTabs({
           : tab
       })}
     </div>
-  )
-}
-
-function PaneTab({
-  active,
-  label,
-  count,
-  onClick,
-}: {
-  active: boolean
-  label: string
-  count?: number
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`relative flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] font-medium tracking-[-0.15px] transition-colors duration-150 ${
-        active ? 'bg-kumo-tint text-kumo-default' : 'text-kumo-subtle hover:text-kumo-default'
-      }`}
-    >
-      {label}
-      <CountBadge count={count ?? 0} />
-    </button>
   )
 }
 
@@ -1594,7 +1571,6 @@ export default function GadgetEditor() {
   }
 
   // ── shared height tokens ──────────────────────────────────────────────────────
-  const TOPBAR_H = 56   // h-14 (matches home page Header)
   const TABBAR_H = 48   // h-12
 
   // Account prompts can arrive whenever something is opened: the workspace while it loads, or a
@@ -1692,10 +1668,7 @@ export default function GadgetEditor() {
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-kumo-base">
       {/* ═══ SHARED TOP BAR (visible in both modes) ════════════════════════════ */}
-      <div
-        className="relative flex items-center justify-between px-4 sm:px-6 backdrop-blur-md border-b border-kumo-line flex-shrink-0 gap-3"
-        style={{ height: TOPBAR_H, backgroundColor: 'color-mix(in srgb, var(--color-kumo-base) 80%, transparent)' }}
-      >
+      <GadgetEditorBar>
         <TopBarNotice />
         {/* Left: logo / title */}
         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -1859,7 +1832,7 @@ export default function GadgetEditor() {
           </span>
           <UserMenu />
         </div>
-      </div>
+      </GadgetEditorBar>
 
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-kumo-line bg-kumo-base px-2 md:hidden">
         <button
@@ -2040,16 +2013,13 @@ export default function GadgetEditor() {
           </div>
         )}
 
-        {/* ── LEFT: Chat pane ──────────────────────────────────────────────────── */}
-        <div
-          className={`flex flex-col flex-shrink-0 max-md:!w-full ${showFullEditor ? 'max-md:hidden' : ''} ${workspaceTransitionClass} ${showFullEditor ? 'border-r border-kumo-line' : ''}`}
-          style={{
-            width: showFullEditor
-              ? chatWidth
-              : `calc(100% - ${outputRailWidth}px)`,
-          }}
-        >
-          {overseer ? (
+        <GadgetEditorPanes
+          chatWidth={`${chatWidth}px`}
+          expanded={showFullEditor}
+          mobileChat={!showFullEditor}
+          railWidth={outputRailWidth}
+          transition={workspaceTransitionClass}
+          chat={overseer ? (
             <div className="flex-1 min-h-0 relative">
               <div className={layoutModeReady ? 'h-full' : 'h-full invisible'}>
                 <ChatInterface
@@ -2103,30 +2073,20 @@ export default function GadgetEditor() {
               <div className="w-6 h-6 border-2 border-kumo-brand border-t-transparent rounded-full animate-spin" />
             </div>
           )}
-        </div>
-
-        {/* ── Resize handle ───────────────────────────────────────────────────── */}
-        <div
-          className={`relative z-10 flex-shrink-0 touch-none cursor-col-resize overflow-visible bg-kumo-line max-md:hidden ${workspaceTransitionClass}`}
-          style={{ width: showFullEditor ? 1 : 0 }}
-          onPointerDown={handleResizePointerDown}
-          onPointerMove={handleResizePointerMove}
-          onPointerUp={handleResizePointerUp}
-          onPointerCancel={handleResizePointerUp}
+          divider={(
+            <div
+              className={`relative z-10 flex-shrink-0 touch-none cursor-col-resize overflow-visible bg-kumo-line max-md:hidden ${workspaceTransitionClass}`}
+              style={{ width: showFullEditor ? 1 : 0 }}
+              onPointerDown={handleResizePointerDown}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+            >
+              {/* Widened only to the right: the chat pane's scrollbar sits just left of the handle. */}
+              {showFullEditor && <div className="absolute inset-y-0 left-0 -right-3" />}
+            </div>
+          )}
         >
-          {/* Widened only to the right: the chat pane's scrollbar sits just left of the handle. */}
-          {showFullEditor && <div className="absolute inset-y-0 left-0 -right-3" />}
-        </div>
-
-        {/* ── RIGHT: App / Code / Connections tabs ───────────────────────────── */}
-        <div
-          className={`flex flex-shrink-0 min-w-0 overflow-hidden bg-kumo-base max-md:!w-full max-md:!opacity-100 ${!showFullEditor ? 'max-md:hidden' : ''} ${workspaceTransitionClass}`}
-          style={{
-            width: showFullEditor ? `calc(100% - ${chatWidth}px - 1px)` : 0,
-            opacity: showFullEditor ? 1 : 0,
-          }}
-        >
-          <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
           <div
             className="hidden flex-shrink-0 items-center gap-2 border-b border-kumo-line px-3 md:flex"
             style={{ height: TABBAR_H }}
@@ -2339,8 +2299,7 @@ export default function GadgetEditor() {
 
             </div>
           </div>
-          </div>
-        </div>
+        </GadgetEditorPanes>
 
         {showOutputRail && (
           <div className="flex flex-shrink-0 max-md:hidden">
