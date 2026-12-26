@@ -31,6 +31,7 @@ import { validateRpc } from "capnweb-validate";
 import { HookRegistry, type HookCapabilities, type HookDelivery } from "@gadgets/gatekeeper-kit/hook-registry";
 import { ResponseTooLargeError, readBytesCapped } from "@gadgets/gatekeeper-kit/response-body";
 import { createLogger } from "@gadgets/observability/logger";
+import { DELIVERY_HEADER, MAX_EVENT_BYTES, SIGNATURE_HEADER, verifySignature } from "./event-signature";
 import type {
   HookController, HookDescription, HookInitiator, HookTargetMetadata,
 } from "@gadgets/workshop-shared/gatekeeper";
@@ -42,13 +43,7 @@ import type { ProjectBusinessEventType, ProjectEventHook, ProjectEventType } fro
 type EventLogFields = { vendorId: string; reason: string; destinationKey: string; eventId: string; duplicate: boolean; hookKey: string };
 const logger = createLogger<EventLogFields>({ component: "gatekeeper.inferlabops.events", vendorId: VENDOR_ID });
 
-/** The headers FAC-234 sends (inferops `domain/ts/dispatch/shared/signature.ts`). */
-export const SIGNATURE_HEADER = "x-inferlab-signature";
-export const DELIVERY_HEADER = "x-inferlab-delivery";
-/** How far a delivery's timestamp may be from this clock, either way: dispatch's default. */
-export const TOLERANCE_SECONDS = 300;
-/** The largest delivery accepted. A committed event is reference-only, well under a kilobyte. */
-export const MAX_EVENT_BYTES = 16 * 1024;
+export { DELIVERY_HEADER, MAX_EVENT_BYTES, SIGNATURE_HEADER, TOLERANCE_SECONDS, verifySignature } from "./event-signature";
 /** How long an accepted event id is remembered: far longer than the signature window replays need. */
 export const CHECKPOINT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -264,44 +259,6 @@ export function businessProjectId(type: BusinessEventType, resourceId: string, d
   if (type === "project.project.created") return UUID.test(resourceId) ? resourceId.toLowerCase() : null;
   const projectId = data.projectId;
   return typeof projectId === "string" && UUID.test(projectId) ? projectId.toLowerCase() : null;
-}
-
-const encoder = new TextEncoder();
-
-/**
- * Whether `header` holds a `v1` signature of `t=<timestamp>` over `<timestamp>.` followed by the
- * exact `body` bytes, under `secret`, with the timestamp within TOLERANCE_SECONDS of `nowSeconds`.
- * Every candidate is compared, in constant time, so the timing names none.
- */
-export async function verifySignature(secret: string, header: string | null, body: Uint8Array,
-                                      nowSeconds: number): Promise<boolean> {
-  if (!header) return false;
-  let timestamp: string | undefined;
-  const candidates: string[] = [];
-  for (const pair of header.split(",")) {
-    const eq = pair.indexOf("=");
-    if (eq <= 0) continue;
-    const name = pair.slice(0, eq).trim();
-    const value = pair.slice(eq + 1).trim();
-    if (name === "t" && timestamp === undefined) timestamp = value;
-    else if (name === "v1") candidates.push(value);
-  }
-  if (timestamp === undefined || !/^\d{1,12}$/.test(timestamp) || candidates.length === 0) return false;
-  if (Math.abs(nowSeconds - Number(timestamp)) > TOLERANCE_SECONDS) return false;
-  const prefix = encoder.encode(`${timestamp}.`);
-  const message = new Uint8Array(prefix.length + body.length);
-  message.set(prefix);
-  message.set(body, prefix.length);
-  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" },
-    false, ["sign"]);
-  const expected = new Uint8Array(await crypto.subtle.sign("HMAC", key, message));
-  let matched = false;
-  for (const candidate of candidates) {
-    if (!/^[0-9a-f]{64}$/.test(candidate)) continue;
-    const given = Uint8Array.from(candidate.match(/../g)!, byte => parseInt(byte, 16));
-    matched = crypto.subtle.timingSafeEqual(expected, given) || matched;
-  }
-  return matched;
 }
 
 /**
