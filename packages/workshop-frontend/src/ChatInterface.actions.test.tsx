@@ -547,7 +547,7 @@ const openChat = { id: 1, title: 'Chat', started: new Date(), lastActive: new Da
 
 // Types into the composer on screen and submits it with Enter.
 async function sendFromComposer(text: string) {
-  const textarea = document.querySelector<HTMLTextAreaElement>('textarea[role="combobox"]')
+  const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')
   if (!textarea) throw new Error('No composer rendered')
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(textarea, text)
@@ -790,7 +790,7 @@ describe('queued steers', () => {
     if (!stop) throw new Error('No Stop button rendered')
     await act(async () => stop.click())
 
-    const textarea = document.querySelector<HTMLTextAreaElement>('textarea[role="combobox"]')
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')
     expect(textarea?.value).toBe('Make it dark.\n\nAnd bigger.')
     expect(stopAgent).toHaveBeenCalledExactlyOnceWith(1)
   })

@@ -75,6 +75,16 @@ describe('CustomerAppSwitcher', () => {
       .toMatch(/^Acme Field Services · Drone Operations/)
   })
 
+  it('keeps Space and Apps accessible in the compact sidebar', async () => {
+    state.view = ready()
+    await act(async () => root.render(<CustomerAppSwitcher compact />))
+    const space = container.querySelector('button[aria-label="Space: Drone Operations"]')
+    expect(space?.textContent).toContain('Drone Operations')
+    expect(space?.querySelector('[title]')?.getAttribute('title')).toBe('Acme Field Services · Drone Operations')
+    expect(container.querySelector('[data-testid="company-name"]')).toBeNull()
+    expect(container.querySelector('button[aria-label="Apps"]')).toBeTruthy()
+  })
+
   it('drops only the accepted visit\'s hint from the URL, keeping other parameters, repeated keys and the hash', async () => {
     const search = `?filter=a&filter=b&space=${DRONE}&tab=files`
     state.location = { pathname: '/workspaces/w1', searchStr: search, hash: 'details', href: '/', state: { __TSR_key: 'visit-1' } }

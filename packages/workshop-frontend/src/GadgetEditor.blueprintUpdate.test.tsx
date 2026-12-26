@@ -154,7 +154,9 @@ vi.mock('./components/GadgetPresence', () => ({ GadgetPresence: () => null }))
 vi.mock('./Activity', () => ({ default: () => null }))
 vi.mock('./ActivityNotifications', () => ({ default: () => null }))
 vi.mock('./BlueprintModal', () => ({ default: () => null }))
-vi.mock('./Connections', () => ({ default: () => null }))
+vi.mock('./Connections', () => ({
+  default: ({ isVisible }: { isVisible: boolean }) => isVisible ? <div data-connected-pane /> : null,
+}))
 vi.mock('./GadgetExportMenu', () => ({ default: () => null }))
 vi.mock('./GadgetUI', () => ({ default: () => null }))
 vi.mock('./GadgetUseView', () => ({
@@ -310,6 +312,25 @@ describe('GadgetEditor, once a blueprint update is proposed', () => {
     await proposeUpdate()
 
     expect(currentView()).toEqual(['Preview'])
+  })
+})
+
+describe('GadgetEditor, opening the connected gadget', () => {
+  it.each(['phone', 'desktop'] as const)('selects Connections for that gadget on a %s', async (screen) => {
+    mocks.search = { w: GADGET.id, showConnections: true }
+    await openEditor(screen)
+    expect(container.querySelector('[data-connected-pane]')).not.toBeNull()
+    const [{ search, replace }] = mocks.navigate.mock.calls.at(-1)!
+    expect(replace).toBe(true)
+    expect(search(mocks.search)).toEqual({ w: GADGET.id, showConnections: undefined })
+    await click('Preview')
+    expect(container.querySelector('[data-connected-pane]')).toBeNull()
+  })
+
+  it('does not open another gadget when the requested one is unavailable', async () => {
+    mocks.search = { w: 22, showConnections: true }
+    await openEditor('phone')
+    expect(container.querySelector('[data-connected-pane]')).toBeNull()
   })
 })
 

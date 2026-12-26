@@ -105,6 +105,10 @@ describe('ActiveSpaceStore', () => {
     expect([...store.view.accepted]).toEqual([['visit-1', DRONE]])
     expect(store.view.notice).toBe("You don't have access to that Space.")
     expect(store.view.space?.spaceId).toBe(DRONE)
+    store.dismissNotice()
+    expect(store.view.notice).toBeUndefined()
+    expect(store.view.space?.spaceId).toBe(DRONE)
+    expect(puts(server.calls)).toEqual([DRONE, ELECTRICAL])
   })
 
   it('refuses a link naming two different Spaces, and writes nothing', async () => {

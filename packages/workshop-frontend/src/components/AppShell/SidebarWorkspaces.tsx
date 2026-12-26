@@ -376,10 +376,10 @@ export function SidebarWorkspacesLists({ collapsed = false }: { collapsed?: bool
         count={favorites.length}
         open={favOpen}
         onToggle={() => setFavOpen((o) => !o)}
-        icon={<Star size={12} weight="regular" className="text-kumo-inactive" />}
+        icon={<Star size={12} weight="regular" className="text-kumo-subtle" />}
       >
         {favorites.length === 0 ? (
-          <p className="px-2.5 py-1.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-inactive">
+          <p className="px-2.5 py-1.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-subtle">
             Favorite a workspace to keep it here.
           </p>
         ) : (
@@ -409,7 +409,7 @@ export function SidebarWorkspacesLists({ collapsed = false }: { collapsed?: bool
           })}
         >
           {group.items.length === 0 ? (
-            <p className="px-2.5 py-1.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-inactive">
+            <p className="px-2.5 py-1.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-subtle">
               {search ? 'No matches.' : 'No workspaces in this Space yet.'}
             </p>
           ) : (
@@ -435,7 +435,7 @@ export function SidebarWorkspacesLists({ collapsed = false }: { collapsed?: bool
             ))}
           </div>
         ) : recent.length === 0 ? (
-          <p className="px-2.5 py-1.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-inactive">
+          <p className="px-2.5 py-1.5 text-[12px] leading-4 tracking-[-0.2px] text-kumo-subtle">
             {search ? 'No matches.' : 'No workspaces yet.'}
           </p>
         ) : (
@@ -493,7 +493,8 @@ function SidebarSection({
       <button
         type="button"
         onClick={onToggle}
-        className="flex h-6 cursor-pointer items-center gap-1 px-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-kumo-inactive transition-colors hover:text-kumo-subtle"
+        aria-expanded={open}
+        className="flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs font-medium text-kumo-subtle transition-colors hover:text-kumo-default focus-visible:outline-2 focus-visible:outline-kumo-ring"
       >
         <CaretDown
           size={10}
@@ -501,8 +502,8 @@ function SidebarSection({
           className={['transition-transform', open ? '' : '-rotate-90'].join(' ')}
         />
         {icon}
-        <span>{label}</span>
-        {count !== undefined && <span className="ml-1 text-kumo-inactive">{count}</span>}
+        <span className="min-w-0 wrap-anywhere">{label}</span>
+        {count !== undefined && <span className="ml-1 text-kumo-subtle">{count}</span>}
       </button>
       {open && <div className="mt-0.5">{children}</div>}
     </div>

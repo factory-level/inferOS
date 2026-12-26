@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { RpcStub } from 'capnweb'
 import type { PublicApi, ServerConfig } from '@gadgets/workshop-shared/api'
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import { prepareCustomerSession } from './customerSession'
 
 const api = {} as RpcStub<PublicApi>
@@ -40,4 +40,23 @@ it('does not alter native authentication in deployments without customer apps', 
   localStorage.setItem('authToken', 'native-account')
   expect(await prepareCustomerSession(api, {} as ServerConfig)).toBe(true)
   expect(localStorage.getItem('authToken')).toBe('native-account')
+})
+
+it('replaces the transient silent sign-in without losing the requested Space or fragment', async () => {
+  const returnTo = '/gatekeepers?space=abc#section'
+  history.replaceState(null, '', returnTo)
+  const prior = history.length
+  const dispose = vi.fn<() => void>()
+  const redirect = async () => ({
+    url: '#redirect', nonce: 'a'.repeat(64), attempt: { [Symbol.dispose]: dispose },
+  })
+  const startGatekeeperLogin = vi.fn<typeof redirect>(redirect)
+  const client = { startGatekeeperLogin } as unknown as RpcStub<PublicApi>
+  const customer = { ...config, authVendors: [{ vendorId: 'inferlab' }] } as ServerConfig
+  expect(await prepareCustomerSession(client, customer)).toBe(false)
+  expect(startGatekeeperLogin).toHaveBeenCalledWith('inferlab', { chooseAccount: false, silentOnly: true })
+  expect(location.hash).toBe('#redirect')
+  expect(history.length).toBe(prior)
+  expect(JSON.parse(sessionStorage.getItem('inferlab.redirectLogin') ?? 'null')).toMatchObject({ returnTo })
+  expect(dispose).toHaveBeenCalledOnce()
 })

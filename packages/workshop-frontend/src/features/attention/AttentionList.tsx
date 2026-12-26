@@ -1,3 +1,4 @@
+import { CheckCircle } from "@phosphor-icons/react";
 import { Button, SkeletonLine, useKumoToastManager } from "@cloudflare/kumo";
 import { useEffect, useState } from "react";
 import type { AttentionItem } from "@gadgets/workshop-shared/api";
@@ -70,8 +71,20 @@ export const AttentionList = () => {
 
   const failed = snapshot.status === "error" || (current !== undefined && "failed" in current);
 
+  if (!failed && snapshot.status === "ready" && items.length === 0) {
+    return (
+      <section id="attention" aria-labelledby="attention-heading" tabIndex={-1} className="rounded-lg outline-kumo-ring">
+        <h2 id="attention-heading" className="sr-only">Needs attention</h2>
+        <p role="status" className="flex items-center gap-2 text-sm text-kumo-subtle">
+          <CheckCircle aria-hidden size={18} weight="fill" className="shrink-0 text-kumo-success" />
+          Nothing needs your attention.
+        </p>
+      </section>
+    );
+  }
+
   return (
-    <section aria-labelledby="attention-heading" className="flex flex-col gap-2">
+    <section id="attention" aria-labelledby="attention-heading" tabIndex={-1} className="flex flex-col gap-2 rounded-lg outline-kumo-ring">
       <div className="flex items-center justify-between gap-3">
         <h2 id="attention-heading" className="text-sm font-semibold text-kumo-default">Needs attention</h2>
         {dismissedCount > 0 && !failed && (

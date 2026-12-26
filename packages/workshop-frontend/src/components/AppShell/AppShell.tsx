@@ -31,6 +31,8 @@ function readCollapsed(): boolean {
  */
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed)
+  const [desktop] = useState(() => window.matchMedia?.('(min-width: 48rem)'))
+  const [showSidebar, setShowSidebar] = useState(desktop?.matches ?? true)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const drawerRef = useRef<HTMLDivElement>(null)
@@ -45,12 +47,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     })
   }, [])
 
+  useEffect(() => {
+    if (!desktop) return
+    const sync = () => {
+      setShowSidebar(desktop.matches)
+      if (desktop.matches) setMobileOpen(false)
+    }
+    desktop.addEventListener('change', sync)
+    sync()
+    return () => desktop.removeEventListener('change', sync)
+  }, [desktop])
+
   // Close mobile drawer when escape is pressed.
   useEffect(() => {
     if (!mobileOpen) return
-    const previousFocus = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : menuButtonRef.current
+    const previousFocus = menuButtonRef.current
     drawerRef.current?.focus()
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -75,19 +86,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     document.addEventListener('keydown', handler)
     return () => {
       document.removeEventListener('keydown', handler)
-      window.setTimeout(() => previousFocus?.focus(), 0)
+      if (!desktop?.matches) window.setTimeout(() => previousFocus?.focus({ preventScroll: true }), 0)
     }
-  }, [mobileOpen])
+  }, [mobileOpen, desktop])
 
-  // Close the mobile drawer on navigation. Links in the drawer (primary nav, Gatekeepers, the user
-  // menu, workspace rows) otherwise navigate while leaving the drawer covering the page — so on a
-  // phone it looks like nothing happened. Watching the pathname catches every navigation source
-  // without prop-drilling a close callback through the whole rail. No-op on desktop, where the
-  // drawer is never open.
-  const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const locationKey = useRouterState({ select: (s) => s.location.href })
   useEffect(() => {
     setMobileOpen(false)
-  }, [pathname])
+  }, [locationKey])
 
   // Global ⌘K / Ctrl+K opens the command palette; the rail's search button opens it via a custom
   // event so it doesn't have to prop-drill into the palette.
@@ -95,10 +101,14 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault()
+        setMobileOpen(false)
         setPaletteOpen((o) => !o)
       }
     }
-    const onOpen = () => setPaletteOpen(true)
+    const onOpen = () => {
+      setMobileOpen(false)
+      setPaletteOpen(true)
+    }
     document.addEventListener('keydown', onKey)
     window.addEventListener(OPEN_COMMAND_PALETTE_EVENT, onOpen)
     return () => {
@@ -110,9 +120,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden bg-kumo-base">
       {/* Desktop sidebar — hidden on mobile in favor of the drawer. */}
-      <div className="hidden h-full md:flex">
-        <Sidebar collapsed={collapsed} onToggleCollapsed={toggleCollapsed} />
-      </div>
+      {showSidebar && (
+        <div className="hidden h-full md:flex">
+          <Sidebar collapsed={collapsed} onToggleCollapsed={toggleCollapsed} />
+        </div>
+      )}
 
       {/* Mobile drawer */}
       {mobileOpen && (
@@ -127,10 +139,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             role="dialog"
             aria-modal="true"
             aria-label="Primary navigation"
+            onClick={(event) => {
+              if (event.target instanceof Element && event.target.closest('a[href]') && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                setMobileOpen(false)
+              }
+            }}
             tabIndex={-1}
             className="fixed inset-y-0 left-0 z-50 outline-none md:hidden"
           >
-            <Sidebar collapsed={false} onToggleCollapsed={() => setMobileOpen(false)} />
+            <Sidebar drawer collapsed={false} onToggleCollapsed={() => setMobileOpen(false)} />
           </div>
         </>
       )}
@@ -141,37 +158,33 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         inert={mobileOpen ? true : undefined}
         aria-hidden={mobileOpen ? true : undefined}
       >
-        {/* Top bar. Same height as the sidebar's brand row (h-14) so they read as one continuous
-            chrome strip across the top. Mostly empty — carries the mobile hamburger on the left,
-            any admin TopBarNotice centered, and the reconnecting chip on the right. */}
-        <div className="relative flex h-14 shrink-0 items-center justify-between border-b border-kumo-line bg-kumo-base px-3">
+        <header className="relative flex h-14 shrink-0 items-center justify-between border-b border-kumo-line bg-kumo-base px-2 sm:px-3">
           <button
             type="button"
             ref={menuButtonRef}
+            aria-expanded={mobileOpen}
+            aria-haspopup="dialog"
             onClick={() => setMobileOpen((o) => !o)}
             aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
             className="flex h-11 w-11 items-center justify-center rounded-md text-kumo-default transition-colors hover:bg-kumo-tint md:hidden"
           >
             {mobileOpen ? <X size={16} /> : <List size={16} />}
           </button>
-          <div className="md:hidden"><CustomerAppSwitcher /></div>
+          {!showSidebar && !mobileOpen && <div className="min-w-0 md:hidden"><CustomerAppSwitcher /></div>}
           <TopBarNotice />
-          {/* `ml-auto` rather than the container's `justify-between`: on desktop the hamburger is
-              hidden, leaving this the only in-flow child, which `justify-between` would park on the
-              left. */}
           <div className="ml-auto flex items-center gap-2">
             {connectionLost && <ReconnectingChip />}
-            {/* The rail's search button is inside the drawer on a phone; search is one tap here. */}
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
               aria-label="Search"
-              className="flex h-11 w-11 items-center justify-center rounded-md text-kumo-default transition-colors hover:bg-kumo-tint md:hidden"
+              className="flex size-11 shrink-0 items-center justify-center gap-2 rounded-lg text-sm text-kumo-default transition-colors hover:bg-kumo-tint focus-visible:outline-2 focus-visible:outline-kumo-ring md:h-9 md:w-auto md:border md:border-kumo-line md:px-3 xl:min-w-48 xl:justify-start"
             >
-              <MagnifyingGlass size={16} />
+              <MagnifyingGlass size={18} />
+              <span className="hidden md:block">Search</span>
             </button>
           </div>
-        </div>
+        </header>
 
         {/* Routed content. Flat enterprise canvas — no texture. */}
         <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>

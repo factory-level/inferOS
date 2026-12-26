@@ -13,6 +13,7 @@ export const AttentionSummary = ({ collapsed }: { collapsed: boolean }) => {
     <SidebarItem
       to="/"
       label="Needs attention"
+      hash="attention"
       icon={<BellSimple size={14} weight="regular" />}
       trailing={count > 0 ? (
         <span role="img" className="inline-flex shrink-0"

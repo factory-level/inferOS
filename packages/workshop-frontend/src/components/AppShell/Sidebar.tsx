@@ -7,15 +7,14 @@ import {
   Compass,
   Hexagon,
   House,
-  MagnifyingGlass,
   SidebarSimple,
   SquaresFour,
   Stack,
+  X,
 } from '@phosphor-icons/react'
 import { useSiteName } from '../../ServerConfigContext'
 import SiteLogo from '../SiteLogo'
 import { useGatekeeperApps } from '../../useGatekeeperApps'
-import { openCommandPalette } from './commandPaletteBus'
 import SidebarItem from './SidebarItem'
 import {
   SidebarWorkspacesProvider,
@@ -33,6 +32,7 @@ import { inNativeApp, returnToInstalls } from '../../features/native-app/nativeA
  * workspaces they have.
  *
  * Layout (top → bottom):
+ * On short screens the navigation and lists scroll together, keeping every row reachable.
  *   • brand row                            pinned
  *   • primary nav (Home, Workspaces, …)    pinned
  *   • workspace tools (⌘K search)          pinned
@@ -42,7 +42,9 @@ import { inNativeApp, returnToInstalls } from '../../features/native-app/nativeA
 export default function Sidebar({
   collapsed,
   onToggleCollapsed,
+  drawer = false,
 }: {
+  drawer?: boolean
   collapsed: boolean
   onToggleCollapsed: () => void
 }) {
@@ -58,20 +60,20 @@ export default function Sidebar({
       className={[
         // Sidebar is the app chrome: a hair greyer than the (lighter) content canvas so the two
         // surfaces read as distinct without a heavy divider.
-        'flex h-full flex-col border-r border-kumo-line bg-kumo-elevated',
-        collapsed ? 'w-[56px]' : 'w-[min(320px,100vw)] md:w-[260px]',
-        'shrink-0 transition-[width] duration-200 ease-out',
+        'flex h-full flex-col overflow-y-auto border-r border-kumo-line bg-kumo-elevated',
+        collapsed ? 'w-[56px]' : 'w-[min(320px,100vw)] md:w-72',
+        'shrink-0 transition-[width] duration-200 ease-out motion-reduce:transition-none',
       ].join(' ')}
     >
       {/* Brand row */}
       <div
         className={[
           'flex shrink-0 items-center border-b border-kumo-line',
-          collapsed ? 'h-24' : 'h-14',
-          collapsed ? 'justify-center px-1.5' : 'justify-between gap-2 px-3',
+          collapsed ? 'h-[116px]' : 'h-14',
+          collapsed ? 'justify-center px-1.5' : 'justify-between gap-1 px-2',
         ].join(' ')}
       >
-        <CustomerAppSwitcher collapsed={collapsed} vertical={collapsed} fallback={
+        <CustomerAppSwitcher compact collapsed={collapsed} vertical={collapsed} fallback={
         <Link to="/" aria-label={siteName} className="flex min-w-0 items-center gap-2">
           <SiteLogo size={20} className="shrink-0">
             <Hexagon size={20} weight="bold" className="text-kumo-brand shrink-0" />
@@ -84,24 +86,15 @@ export default function Sidebar({
         </Link>
         } />
         {!collapsed && (
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => openCommandPalette()}
-              aria-label="Search"
-              title="Search (⌘K)"
-              className="press flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-kumo-inactive transition-colors hover:bg-kumo-tint hover:text-kumo-default"
-            >
-              <MagnifyingGlass size={15} />
-            </button>
+          <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
               onClick={onToggleCollapsed}
-              aria-label="Collapse sidebar"
-              title="Collapse sidebar"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-kumo-inactive transition-colors hover:bg-kumo-tint hover:text-kumo-default"
+              aria-label={drawer ? "Close menu" : "Collapse sidebar"}
+              title={drawer ? "Close menu" : "Collapse sidebar"}
+              className="flex size-11 cursor-pointer md:size-9 items-center justify-center rounded-md text-kumo-subtle transition-colors hover:bg-kumo-tint hover:text-kumo-default"
             >
-              <SidebarSimple size={15} />
+              {drawer ? <X size={19} /> : <SidebarSimple size={16} />}
             </button>
           </div>
         )}
@@ -121,91 +114,93 @@ export default function Sidebar({
       )}
 
       <SidebarWorkspacesProvider>
-        {/* Pinned top stack. shrink-0 keeps it from squishing when the lists below grow. */}
-        <div className="flex shrink-0 flex-col gap-3 pt-3">
-          {/* Primary nav */}
-          <nav className="flex flex-col gap-0.5 px-2">
-            <SidebarItem
-              to="/"
-              label="Home"
-              icon={<House size={14} weight="regular" />}
-              collapsed={collapsed}
-            />
-            <SidebarItem
-              to="/workspaces"
-              label="Workspaces"
-              icon={<SquaresFour size={14} weight="regular" />}
-              collapsed={collapsed}
-            />
-            <SidebarItem
-              to="/blueprints"
-              label="Blueprints"
-              icon={<Blueprint size={14} weight="regular" />}
-              collapsed={collapsed}
-            />
-            <SidebarItem
-              to="/outputs"
-              label="Outputs"
-              icon={<Stack size={14} weight="regular" />}
-              collapsed={collapsed}
-            />
-            {/* Gatekeeper management apps (e.g. the Context Library), listed dynamically. */}
-            {gatekeeperApps.map((app) => {
-              // Escape the icon URL for safe interpolation into a CSS url("…") string.
-              const maskUrl = app.icon
-                ? `url("${app.icon.url.replace(/[\\"]/g, '\\$&')}")`
-                : undefined
-              return (
+        <div className="flex min-h-24 flex-1 flex-col overflow-y-auto overscroll-contain">
+          {/* Pinned top stack. shrink-0 keeps it from squishing when the lists below grow. */}
+          <div className="flex shrink-0 flex-col gap-3 pt-3">
+            {/* Primary nav */}
+            <nav aria-label="Primary" className="flex flex-col gap-0.5 px-2">
               <SidebarItem
-                key={app.id}
-                to="/gatekeepers/$appId"
-                params={{ appId: app.id }}
-                label={app.title}
-                icon={
-                  maskUrl ? (
-                    // Render the (monochrome) app icon as a CSS mask filled with the row's current
-                    // text color, so it tints like the Phosphor icons — subtle by default, accent
-                    // when active, darker on hover.
-                    <span
-                      aria-hidden
-                      className="h-3.5 w-3.5 bg-current"
-                      style={{
-                        maskImage: maskUrl,
-                        WebkitMaskImage: maskUrl,
-                        maskRepeat: 'no-repeat',
-                        WebkitMaskRepeat: 'no-repeat',
-                        maskPosition: 'center',
-                        WebkitMaskPosition: 'center',
-                        maskSize: 'contain',
-                        WebkitMaskSize: 'contain',
-                      }}
-                    />
-                  ) : (
-                    <BookOpen size={14} weight="regular" />
-                  )
-                }
+                to="/"
+                label="Home"
+                icon={<House size={17} weight="regular" />}
                 collapsed={collapsed}
               />
-              )
-            })}
-            <SidebarItem
-              to="/explore"
-              label="Explore"
-              icon={<Compass size={14} weight="regular" />}
-              collapsed={collapsed}
-            />
-            <UnreadSummary collapsed={collapsed} />
-            <AttentionSummary collapsed={collapsed} />
-          </nav>
+              <SidebarItem
+                to="/workspaces"
+                label="Workspaces"
+                icon={<SquaresFour size={17} weight="regular" />}
+                collapsed={collapsed}
+              />
+              <SidebarItem
+                to="/blueprints"
+                label="Blueprints"
+                icon={<Blueprint size={17} weight="regular" />}
+                collapsed={collapsed}
+              />
+              <SidebarItem
+                to="/outputs"
+                label="Outputs"
+                icon={<Stack size={17} weight="regular" />}
+                collapsed={collapsed}
+              />
+              {/* Gatekeeper management apps (e.g. the Context Library), listed dynamically. */}
+              {gatekeeperApps.map((app) => {
+                // Escape the icon URL for safe interpolation into a CSS url("…") string.
+                const maskUrl = app.icon
+                  ? `url("${app.icon.url.replace(/[\\"]/g, '\\$&')}")`
+                  : undefined
+                return (
+                <SidebarItem
+                  key={app.id}
+                  to="/gatekeepers/$appId"
+                  params={{ appId: app.id }}
+                  label={app.title}
+                  icon={
+                    maskUrl ? (
+                      // Render the (monochrome) app icon as a CSS mask filled with the row's current
+                      // text color, so it tints like the Phosphor icons — subtle by default, accent
+                      // when active, darker on hover.
+                      <span
+                        aria-hidden
+                        className="h-3.5 w-3.5 bg-current"
+                        style={{
+                          maskImage: maskUrl,
+                          WebkitMaskImage: maskUrl,
+                          maskRepeat: 'no-repeat',
+                          WebkitMaskRepeat: 'no-repeat',
+                          maskPosition: 'center',
+                          WebkitMaskPosition: 'center',
+                          maskSize: 'contain',
+                          WebkitMaskSize: 'contain',
+                        }}
+                      />
+                    ) : (
+                      <BookOpen size={17} weight="regular" />
+                    )
+                  }
+                  collapsed={collapsed}
+                />
+                )
+              })}
+              <SidebarItem
+                to="/explore"
+                label="Explore"
+                icon={<Compass size={17} weight="regular" />}
+                collapsed={collapsed}
+              />
+              <UnreadSummary collapsed={collapsed} />
+              <AttentionSummary collapsed={collapsed} />
+            </nav>
 
-          {/* Workspace tools: search. Pinned so it's always reachable. */}
-          <SidebarWorkspacesTools collapsed={collapsed} />
-        </div>
+            {/* Workspace tools: search. Pinned so it's always reachable. */}
+            <SidebarWorkspacesTools collapsed={collapsed} />
+          </div>
 
-        {/* Scrolling middle: only the Favorites / Recent workspaces / Recent blueprints lists.
-            min-h-0 lets flex children compute scroll height correctly. */}
-        <div className="sidebar-scroll mt-1 min-h-0 flex-1 overflow-y-auto">
-          <SidebarWorkspacesLists collapsed={collapsed} />
+          {/* Scrolling middle: only the Favorites / Recent workspaces / Recent blueprints lists.
+              Keep enough room for list rows before allowing the whole column to scroll. */}
+          <div className="sidebar-scroll mt-1 min-h-36 flex-1 overflow-y-auto [@media(max-height:720px)]:flex-none [@media(max-height:720px)]:overflow-y-visible">
+            <SidebarWorkspacesLists collapsed={collapsed} />
+          </div>
         </div>
       </SidebarWorkspacesProvider>
 

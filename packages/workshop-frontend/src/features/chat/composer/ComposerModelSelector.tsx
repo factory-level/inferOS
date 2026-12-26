@@ -1,5 +1,6 @@
 import { DropdownMenu } from "@cloudflare/kumo";
-import { CaretDown, Check } from "@phosphor-icons/react";
+import { CaretDown } from "@phosphor-icons/react";
+import { useCallback, useState } from "react";
 import type { AiChatAuthorInfo } from "@gadgets/workshop-shared/api";
 
 /**
@@ -25,6 +26,11 @@ export const ComposerModelSelector = ({
   loading = false,
   onModelChange,
 }: ComposerModelSelectorProps) => {
+  const [menuHost, setMenuHost] = useState<HTMLElement | null>(null);
+  const setTrigger = useCallback((button: HTMLButtonElement | null) => {
+    setMenuHost(button?.closest<HTMLElement>('dialog, [role="dialog"], main') ?? null);
+  }, []);
+
   if (loading && selectedModel == null) {
     return (
       <span
@@ -51,10 +57,13 @@ export const ComposerModelSelector = ({
         render={
           <button
             type="button"
-            className="group inline-flex h-10 min-w-0 max-w-[110px] cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[14px] leading-5 text-kumo-subtle transition-[background-color,color,transform] duration-150 ease-out hover:bg-kumo-tint hover:text-kumo-default focus-visible:bg-kumo-tint focus-visible:text-kumo-default focus-visible:outline-none active:scale-[0.97] data-[popup-open]:bg-kumo-tint data-[popup-open]:text-kumo-default sm:h-8 sm:max-w-[180px] sm:text-[13px]"
+            ref={setTrigger}
+            className="group inline-flex min-h-10 min-w-0 max-w-40 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[14px] leading-4 text-kumo-subtle transition-[background-color,color,transform] duration-150 ease-out hover:bg-kumo-tint hover:text-kumo-default focus-visible:bg-kumo-tint focus-visible:text-kumo-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-kumo-default active:scale-[0.97] data-[popup-open]:bg-kumo-tint data-[popup-open]:text-kumo-default sm:min-h-8 sm:max-w-64 sm:text-sm"
             aria-label="Select model"
+            aria-description={selectedModelLabel}
+            title={selectedModelLabel}
           >
-            <span className="min-w-0 truncate">{selectedModelLabel}</span>
+            <span className="line-clamp-3 min-w-0 text-left whitespace-normal [overflow-wrap:anywhere]">{selectedModelLabel}</span>
             <CaretDown
               size={12}
               weight="bold"
@@ -63,47 +72,42 @@ export const ComposerModelSelector = ({
           </button>
         }
       />
-      <DropdownMenu.Content className="themed-floating-shadow-lg !z-[1100] !min-w-[190px] rounded-2xl border border-kumo-line/70 bg-kumo-base p-1">
-        {models.map((model) => {
-          const active = selectedModel?.id === model.id;
-          return (
-            <DropdownMenu.Item
+      <DropdownMenu.Content
+        container={menuHost}
+        align="end"
+        className="themed-floating-shadow-lg !z-[1100] !min-w-[min(190px,100dvw-2rem)] !max-w-[min(24rem,100dvw-2rem)] overflow-y-auto rounded-2xl border border-kumo-line/70 bg-kumo-base p-1">
+        <DropdownMenu.RadioGroup
+          value={selectedModel?.id ?? null}
+          onValueChange={(id: string | null) => onModelChange(id)}
+        >
+          {models.map((model) => (
+            <DropdownMenu.RadioItem
               key={model.id}
-              onClick={() => onModelChange(model.id)}
-              className="!h-auto rounded-xl !px-2 !py-1.5 text-[12px] leading-4 font-normal tracking-[-0.15px] text-kumo-subtle transition-colors data-highlighted:bg-kumo-tint/70 data-highlighted:text-kumo-default"
+              value={model.id}
+              closeOnClick
+              className="!h-auto min-h-11 gap-3 rounded-xl !px-3 !py-2 text-sm font-medium text-kumo-default data-highlighted:bg-kumo-tint"
             >
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{model.name}</span>
+              <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+                <span className="block">{model.name}</span>
                 {model.description && (
-                  <span className="block truncate text-[11px] text-kumo-inactive">
+                  <span className="block text-xs font-normal text-kumo-subtle">
                     {model.description}
                   </span>
                 )}
               </span>
-              {active && (
-                <Check
-                  size={12}
-                  weight="bold"
-                  className="ml-1 flex-shrink-0 text-kumo-inactive"
-                />
-              )}
-            </DropdownMenu.Item>
-          );
-        })}
-        <div className="my-1 border-t border-kumo-line/70" />
-        <DropdownMenu.Item
-          onClick={() => onModelChange(null)}
-          className="!h-auto rounded-xl !px-2 !py-1.5 text-[12px] leading-4 font-normal tracking-[-0.15px] text-kumo-subtle transition-colors data-highlighted:bg-kumo-tint/70 data-highlighted:text-kumo-default"
-        >
-          <span className="min-w-0 flex-1 truncate">No agent</span>
-          {selectedModel == null && (
-            <Check
-              size={12}
-              weight="bold"
-              className="ml-1 flex-shrink-0 text-kumo-inactive"
-            />
-          )}
-        </DropdownMenu.Item>
+              <DropdownMenu.RadioItemIndicator className="shrink-0 text-kumo-default" />
+            </DropdownMenu.RadioItem>
+          ))}
+          <div className="my-1 border-t border-kumo-line/70" />
+          <DropdownMenu.RadioItem
+            value={null}
+            closeOnClick
+            className="!h-auto min-h-11 gap-3 rounded-xl !px-3 !py-2 text-sm font-medium text-kumo-default data-highlighted:bg-kumo-tint"
+          >
+            No agent
+            <DropdownMenu.RadioItemIndicator className="shrink-0 text-kumo-default" />
+          </DropdownMenu.RadioItem>
+        </DropdownMenu.RadioGroup>
       </DropdownMenu.Content>
     </DropdownMenu>
   );

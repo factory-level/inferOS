@@ -120,7 +120,7 @@ describe("ChatComposer", () => {
       />,
     ));
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('[role="combobox"]')!;
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
         textarea,
@@ -156,6 +156,40 @@ describe("ChatComposer", () => {
     expect(testState.addToast).not.toHaveBeenCalled();
   });
 
+  it("appends a Home idea to the unsent draft once per selection", async () => {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const onSend = vi.fn<Parameters<typeof ChatComposer>[0]["onSend"]>();
+    const renderIdea = async (nonce?: number) => {
+      await act(async () => root!.render(
+        <ChatComposer
+          createCapsuleGatekeeper={async () => null}
+          getOverseer={() => ({} as RpcStub<Overseer>)}
+          onSend={onSend}
+          newChat
+          isAgentActive={false}
+          models={[]}
+          selectedModel={null}
+          onModelChange={() => {}}
+          seedText="Write a project brief."
+          seedNonce={nonce}
+        />,
+      ));
+    };
+    await renderIdea();
+    const textarea = container.querySelector("textarea");
+    if (!textarea) throw new Error("Composer missing");
+    await typeText(textarea, "Keep the site name.");
+    await renderIdea(1);
+    await renderIdea(1);
+    expect(textarea.value).toBe("Keep the site name.\n\nWrite a project brief.");
+    await typeText(textarea, "");
+    await renderIdea(2);
+    expect(textarea.value).toBe("Write a project brief.");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it.each([
     { error: new Error("Peer closed WebSocket"), transient: true },
     { error: new Error("send rejected"), transient: false },
@@ -180,7 +214,7 @@ describe("ChatComposer", () => {
       />,
     ));
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('[role="combobox"]')!;
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
         textarea,
@@ -221,7 +255,7 @@ describe("ChatComposer", () => {
         {...props}
       />,
     ));
-    const textarea = () => container!.querySelector<HTMLTextAreaElement>('[role="combobox"]')!;
+    const textarea = () => container!.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')!;
     const button = (label: string) =>
       container!.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
     const pressEnter = () => act(async () => {
@@ -310,7 +344,7 @@ describe("ChatComposer", () => {
       />,
     ));
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('[role="combobox"]')!;
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
         textarea,
@@ -376,7 +410,7 @@ describe("ChatComposer", () => {
       />,
     ));
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('[role="combobox"]')!;
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
         textarea,
@@ -385,7 +419,9 @@ describe("ChatComposer", () => {
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await new Promise(requestAnimationFrame);
     });
-    expect(textarea.getAttribute("aria-expanded")).toBe("false");
+    expect(textarea.getAttribute("aria-haspopup")).toBe("listbox");
+    expect(textarea.hasAttribute("aria-controls")).toBe(false);
+    expect(textarea.hasAttribute("aria-activedescendant")).toBe(false);
     await act(async () => {
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       await Promise.resolve();
@@ -419,7 +455,7 @@ describe("ChatComposer", () => {
       />,
     ));
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('[role="combobox"]')!;
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
         textarea,
@@ -486,7 +522,7 @@ describe("ChatComposer", () => {
       await new Promise(requestAnimationFrame);
     });
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('[role="combobox"]')!;
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')!;
     const resourceEnd = textarea.value.indexOf("Project") + "Project".length;
     textarea.setSelectionRange(resourceEnd, resourceEnd);
     await act(async () => textarea.dispatchEvent(
@@ -529,7 +565,7 @@ describe("ChatComposer", () => {
       />,
     ));
 
-    const textarea = container.querySelector<HTMLTextAreaElement>('[role="combobox"]')!;
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea[aria-autocomplete="list"]')!;
     const text = `Summarize ${url}`;
     await typeText(textarea, text);
     expect(testState.capsuleOverlayProps?.url).toBe(url);

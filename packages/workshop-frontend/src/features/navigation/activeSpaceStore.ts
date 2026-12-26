@@ -130,6 +130,10 @@ export class ActiveSpaceStore {
     }
   }
 
+  dismissNotice(): void {
+    if (this.#state.notice) this.#set({ notice: undefined })
+  }
+
   /**
    * Offers the `?space=` hand-off of URL occurrence `occurrence` (one visit to one history entry),
    * once. In legacy mode it is shown for this page only; otherwise it is PUT, even when it names
