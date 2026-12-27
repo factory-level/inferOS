@@ -415,5 +415,27 @@ describe('v2 issue and contact pages', () => {
       expect(await createShellSearch(options(fake.fetcher)).open(target)).toEqual({ kind: 'denied' })
       expect(fake.calls).toHaveLength(1)
     })
+    // InferOS ships before InferOps serves v2 (inferops#3244): refused, and never asked of version 1.
+    it(`an InferOps without the v2 resolver can't open ${kind}`, async () => {
+      const fake = server(() => Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }))
+      expect(await createShellSearch({ ...options(fake.fetcher), workOrigin: WORK }).open(target)).toEqual({ kind: 'gone' })
+      expect(fake.calls.map(c => c.url.pathname)).toEqual(['/knowledge/discovery-open', '/resources/resolve/v2'])
+    })
   }
+  it('every older kind stays on the version 1 resolver', async () => {
+    for (const [kind, destination] of [
+      ['project/project', 'page'], ['project/location', 'page'], ['crm/customer', 'page'],
+      ['knowledge/page', 'page'], ['inferwork/target', 'page'],
+      ['inferos/gadget', 'gadget'], ['inferos/blueprint', 'blueprint'],
+    ]) {
+      const address = `inferops://acme.electrical/${kind}/${ENTRY}`
+      const href = `${WORK}/r?${new URLSearchParams({ ref: address })}`
+      const fake = owner({
+        '/knowledge/discovery-open': () => Response.json({ kind: 'address', address, destination, revision: 2 }),
+        '/resources/resolve': () => Response.json({ v: 1, descriptor: {}, destination, href }),
+      })
+      expect(await createShellSearch({ ...options(fake.fetcher), workOrigin: WORK }).open(target)).toEqual({ kind: 'external', href })
+      expect(fake.calls.map(c => c.url.pathname)).toEqual(['/knowledge/discovery-open', '/resources/resolve'])
+    }
+  })
 })
