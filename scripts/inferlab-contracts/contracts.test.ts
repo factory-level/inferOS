@@ -14,6 +14,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { z } from "zod";
+import { readWorkRecordLink } from "../../packages/workshop-shared/src/work-record-link.ts";
 import { HERE, type Pin, pinProblems, readLocal } from "./sync.ts";
 
 type Fixtures = {
@@ -25,6 +26,20 @@ const read = (path: string) => JSON.parse(readFileSync(join(HERE, path), "utf8")
 const schemaNames = readdirSync(join(HERE, "schemas")).toSorted();
 const contractOf = (schemaName: string) => schemaName.replace(/\.schema\.json$/, "");
 const validator = (schemaName: string) => z.fromJSONSchema(read(`schemas/${schemaName}`));
+
+describe("record page consumer", () => {
+  it("accepts the actual pinned issue page only for the requested record and company", () => {
+    const fixture = read("fixtures/inferlab.resource-resolution.v2.json").valid.find(
+      (row: { name: string }) => row.name === "issue page",
+    ).value;
+    const address = new URL(fixture.href).searchParams.get("ref")!;
+    const tenant = fixture.descriptor.ref.tenantId;
+    assert.equal(readWorkRecordLink(fixture, address, tenant)?.href, fixture.href);
+    assert.equal(readWorkRecordLink(fixture, address, "00000000-0000-4000-8000-000000000002"), null);
+    assert.equal(readWorkRecordLink(fixture, address.replace("acme.", "another."), tenant), null);
+    assert.equal(readWorkRecordLink(fixture, address.replace("project/issue", "contact/contact"), tenant), null);
+  });
+});
 
 describe("the pinned copy", () => {
   it("matches pin.json exactly: no file was edited, added or dropped by hand", () => {

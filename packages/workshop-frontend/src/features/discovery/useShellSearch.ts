@@ -50,6 +50,7 @@ export const useShellSearch = (open: boolean, query: string) => {
   const [answer, setAnswer] = useState<{ scope: string; query: string; result: ShellSearchResult } | null>(null)
 
   const trustedKey = trusted.join(' ')
+  const workOrigin = space.navigation?.work ? new URL(space.navigation.work).origin : undefined
   useEffect(() => {
     if (!scope || !inferlab || !active) return
     const search = createShellSearch({
@@ -57,6 +58,7 @@ export const useShellSearch = (open: boolean, query: string) => {
       spaceId: active.spaceId,
       here: window.location.origin,
       trusted: trustedKey.split(' ').filter(Boolean),
+      workOrigin,
     })
     let live = true
     setSession({ scope, search, availability: 'checking' })
@@ -70,7 +72,7 @@ export const useShellSearch = (open: boolean, query: string) => {
       setAnswer(null)
     }
     // `scope` names the person and the Space; the origins come with the deployment.
-  }, [scope, trustedKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [scope, trustedKey, workOrigin]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const current = session?.scope === scope ? session : null
   const q = query.trim()

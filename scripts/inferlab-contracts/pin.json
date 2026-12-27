@@ -1,7 +1,7 @@
 {
   "inferops": {
     "repository": "factory-level/inferops",
-    "revision": "297983f03573e9c7cc3960dfb7abbcd2d80d02f9",
+    "revision": "794f6ab1adc79ac6725b6556393c3f23870e9fbe",
     "path": "lib/ts/contracts"
   },
   "files": {
@@ -30,8 +30,11 @@
     "fixtures/inferlab.request-review-input.v1.json": "43f4d69ae973a23d1e6ce420982a2e7eb67de44a86e2a152a561fa5ab0957818",
     "fixtures/inferlab.resolve-resource-input.v1.json": "ec737a89496cb18e0474320173cff2d622ab56a950ecdea666f3faa3f5adfacc",
     "fixtures/inferlab.resource-descriptor.v1.json": "57c96a004603295defc8b4e8afdc864ed9768e2a8d878b2979663b6aaec44801",
+    "fixtures/inferlab.resource-descriptor.v2.json": "1cb4e9546a13832f3b5bc5442d8813143cc4e9fe7d0dc8b16262ee11e61583ff",
     "fixtures/inferlab.resource-ref.v1.json": "25c8c874de5883dba11ca739776444cd8a3057b01cb235b049780fc54ea48cc2",
+    "fixtures/inferlab.resource-ref.v2.json": "9f583f93b42eff37e8a59bf400555eb5f0fce695e3e2c5e55fddbae1788b3e6c",
     "fixtures/inferlab.resource-resolution.v1.json": "8a23db4ac984c80e867332791481943ffee78bd30d5199f6d4650be6d9fdc3ed",
+    "fixtures/inferlab.resource-resolution.v2.json": "476339492e63c688c3b936e9a97e92b2be34730d72db0fa40f6f53418989e58d",
     "fixtures/inferlab.stable-subject.v1.json": "18d0aa17706cbedc80e84d104842d156ac76b747d89ee5897cb47001a59789e1",
     "fixtures/inferlab.workspace-grant.v1.json": "25cce8f7af5f0934520b14ce873aaa796bb93567a8d7ebac314e04c436a32765",
     "schemas/inferlab.application-entry.v1.schema.json": "006ee7ebe601ecd1c2c00137a520e039cefe91f461130d5e350d0abebaf7dc9a",
@@ -59,8 +62,11 @@
     "schemas/inferlab.request-review-input.v1.schema.json": "15677b46092d6cec1b06f92980c16b1752e5c7616c3ecf778dfd85160e527c5a",
     "schemas/inferlab.resolve-resource-input.v1.schema.json": "8127ebed77adb68412c94865158380452d342528a6435cb591ac2157e903d32a",
     "schemas/inferlab.resource-descriptor.v1.schema.json": "bfd1e6e479638fe42efca3c0b01c6d6e28f003697deb339142169ef604ee1651",
+    "schemas/inferlab.resource-descriptor.v2.schema.json": "bf053876ea96c41ea1095c6ea3d46418da8b17afa53c46f1507277d963242b13",
     "schemas/inferlab.resource-ref.v1.schema.json": "1479874061b00514131bd022517a64350c63b1b6d0575f0e93cf4e89900517d0",
+    "schemas/inferlab.resource-ref.v2.schema.json": "e75352243af081fb33a1bea1853680a61514da7f67703538e3b0ef88bd4384a5",
     "schemas/inferlab.resource-resolution.v1.schema.json": "17d152c0214bec881fd6275509f14715148de49b6bc5d834814d442ef34fc626",
+    "schemas/inferlab.resource-resolution.v2.schema.json": "a205a1178648d5f9647f333196dea49af3c471e963c087d3aca8ecd25aeec858",
     "schemas/inferlab.stable-subject.v1.schema.json": "549d03cc181248f092cfa3fa383502847371c22aa70ebc81421899b1fbcac0b9",
     "schemas/inferlab.workspace-grant.v1.schema.json": "8f4e1757f9b45ad3ab8c87c2f2ac0a2b5b113e3912d22c193972a5ab017c1fab"
   }

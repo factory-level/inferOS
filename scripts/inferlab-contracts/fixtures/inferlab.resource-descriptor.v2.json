@@ -1,0 +1,79 @@
+{
+  "valid": [
+    {
+      "name": "issue",
+      "value": {
+        "v": 2,
+        "ref": {
+          "v": 2,
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "project/issue",
+          "id": "00000000-0000-4000-8000-000000000032"
+        },
+        "label": "Check the pump",
+        "destinations": ["page"]
+      }
+    },
+    {
+      "name": "contact",
+      "value": {
+        "v": 2,
+        "ref": {
+          "v": 2,
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "contact/contact",
+          "id": "00000000-0000-4000-8000-000000000044"
+        },
+        "label": "Shift coordinator",
+        "destinations": ["page"]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "v1 contact ref",
+      "why": "The reference must also be v2.",
+      "value": {
+        "v": 2,
+        "ref": {
+          "v": 1,
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "contact/contact",
+          "id": "00000000-0000-4000-8000-000000000044"
+        },
+        "label": "Shift coordinator",
+        "destinations": ["page"]
+      }
+    },
+    {
+      "name": "unknown destination",
+      "why": "Only declared destinations are allowed.",
+      "value": {
+        "v": 2,
+        "ref": {
+          "v": 2,
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "project/issue",
+          "id": "00000000-0000-4000-8000-000000000032"
+        },
+        "label": "Check the pump",
+        "destinations": ["admin"]
+      }
+    },
+    {
+      "name": "mismatched descriptor version",
+      "why": "The descriptor must be v2.",
+      "value": {
+        "v": 1,
+        "ref": {
+          "v": 2,
+          "tenantId": "00000000-0000-4000-8000-000000000001",
+          "kind": "project/issue",
+          "id": "00000000-0000-4000-8000-000000000032"
+        },
+        "label": "Check the pump",
+        "destinations": ["page"]
+      }
+    }
+  ]
+}

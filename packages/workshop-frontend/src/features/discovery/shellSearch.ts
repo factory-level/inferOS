@@ -15,6 +15,10 @@
  *   any origin this deployment did not name.
  */
 
+import {
+  isWorkRecordAddress, readWorkRecordLink, WORK_RECORD_RESOLVE_PATH,
+} from '@gadgets/workshop-shared/work-record-link'
+
 /** What a hit is, as InferOps names it. An app and its template stay distinct. */
 export type ShellHitKind =
   | 'app'
@@ -101,6 +105,8 @@ export type ShellSearchOptions = {
   here: string
   /** The other origins this deployment names (InferLab, Work, CRM). */
   trusted: readonly string[]
+  /** The active Space's own Work origin. A different trusted app cannot serve a record. */
+  workOrigin?: string | undefined
   fetcher?: typeof fetch
 }
 
@@ -248,6 +254,7 @@ export const createShellSearch = ({
   spaceId,
   here,
   trusted,
+  workOrigin,
   fetcher = fetch,
 }: ShellSearchOptions): ShellSearch => {
   const lifetime = new AbortController()
@@ -381,14 +388,23 @@ export const createShellSearch = ({
         const address = record(answer, ['kind', 'address', 'destination', 'revision'])
         if (address.kind !== 'address' || !text(address.address, 400).startsWith('inferops://'))
           return { kind: 'error' }
-        const resolved = await get(RESOLVE_PATH, {
+        const workRecord = isWorkRecordAddress(address.address as string)
+        if (workRecord && (address.destination !== 'page' || !workOrigin || !allowed.has(workOrigin)))
+          return { kind: 'denied' }
+        const resolved = await get(workRecord ? WORK_RECORD_RESOLVE_PATH : RESOLVE_PATH, {
           address: address.address as string,
           destination: member(address.destination, new Set(['page', 'gadget', 'blueprint'])),
         })
         if (resolved.status === 404 || resolved.status === 403) return { kind: 'gone' }
         if (!resolved.ok) return { kind: 'error' }
-        const resolution = record(await resolved.json(), ['v', 'descriptor', 'destination', 'href'], ['back'])
+        const body: unknown = await resolved.json()
         if (disposed) return { kind: 'error' }
+        if (workRecord) {
+          const href = readWorkRecordLink(body, address.address as string)
+          if (!href) return { kind: 'error' }
+          return href.origin === workOrigin ? { kind: 'external', href: href.href } : { kind: 'denied' }
+        }
+        const resolution = record(body, ['v', 'descriptor', 'destination', 'href'], ['back'])
         if (resolution.v !== 1) return { kind: 'error' }
         let href: URL
         try {

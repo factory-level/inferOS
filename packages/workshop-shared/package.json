@@ -50,6 +50,10 @@
     "./discovery-editor": {
       "types": "./src/discovery-editor.ts",
       "import": "./src/discovery-editor.ts"
+    },
+    "./work-record-link": {
+      "types": "./src/work-record-link.ts",
+      "import": "./src/work-record-link.ts"
     }
   },
   "scripts": {
