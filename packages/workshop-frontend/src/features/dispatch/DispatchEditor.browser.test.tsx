@@ -170,6 +170,42 @@ function authorEndpoint() {
   return {handle, calls, advance: () => roadRevision++}
 }
 
+it('holds a selected widget until the app can be discovered, even with a matching catalog entry', async () => {
+  const api = authorEndpoint()
+  const catalog = [
+    {id: ref.appId, kind: 'app', revision: 1, digest: ref.appDigest, generation: 2, status: 'ready'},
+    {id: ref.widgetId, kind: 'widget', revision: 1, digest: ref.digest, generation: 2, status: 'ready'},
+  ]
+  await show(<DispatchEditor {...renderer} />, api.handle, 1250, catalog)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'Create a route widget')
+  await userEvent.keyboard('{Enter}')
+  await userEvent.fill(byId('address'), 'Test road')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('route')).toBeVisible()
+  await click('publish')
+  await expect.element(byId('status-widget')).toHaveTextContent('Private')
+
+  const requests = vi.spyOn(globalThis, 'fetch')
+  try {
+    await click('select-widget')
+    await expect.element(byId('status-widget')).toHaveTextContent('Waiting for app discovery')
+    await expect.element(byId('status-app')).toHaveTextContent('Private')
+    expect(requests.mock.calls.some(([url]) => url === '/api/address/catalog')).toBe(false)
+    await click('select-app')
+    await expect.element(byId('status-app')).toHaveTextContent('Ready')
+    await expect.element(byId('status-widget')).toHaveTextContent('Ready')
+    expect(requests.mock.calls.some(([url]) => url === '/api/address/catalog')).toBe(true)
+    await click('withdraw-app')
+    await userEvent.click(page.getByRole('button', {name: 'Confirm withdrawal'}))
+    await expect.element(byId('status-app')).toHaveTextContent('Withdrawn')
+    await expect.element(byId('status-widget')).toHaveTextContent('App withdrawn')
+  } finally {
+    requests.mockRestore()
+  }
+})
+
 it('uses an independent pin, carries forward its preview, and separates release from each discovery choice', async () => {
   const api = authorEndpoint()
   const catalog = [

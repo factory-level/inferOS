@@ -21,6 +21,7 @@ const readiness = (release: WorkshopRelease, target: Target, entries: Entry[] | 
   if (withdrawn) return 'Withdrawn'
   if (!selected) return 'Private'
   if (release.app.withdrawn) return 'App withdrawn'
+  if (!release.app.selected) return 'Waiting for app discovery'
   if (!entries) return 'Status unavailable'
   const id = target === 'app' ? release.appId : release.widgetId
   const digest = target === 'app' ? release.appDigest : release.digest
@@ -42,7 +43,8 @@ const useReadiness = (release: WorkshopRelease) => {
     if (source === 'release') setRefresh(value => value + 1)
   })
   useEffect(() => {
-    if (!release.app.selected && !release.widget.selected) return
+    // The catalog cannot index either selection until the app is enrolled.
+    if (!release.app.selected || release.app.withdrawn) return
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = async () => {
