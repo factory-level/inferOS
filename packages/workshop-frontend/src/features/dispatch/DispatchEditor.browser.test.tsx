@@ -313,6 +313,96 @@ it('checks again after a silent stream, even when that stream never closed', asy
   expect(keys).toHaveLength(2)
 })
 
+it('keeps a failed background check hidden until a matching change brings a fresh read', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  await show(<DispatchEditor {...renderer} />, request => {
+    if (request.action === 'preview' && keys.length === 2)
+      return Response.json({code: 'source_error'}, {status: 503})
+    return api.handle(request)
+  }, 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'Trip time')
+  await userEvent.keyboard('{Enter}')
+  await click('pin')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('publish')).toBeEnabled()
+  vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+  try {
+    send({type: 'preview-current', key: keys[0]})
+    vi.advanceTimersByTime(8000)
+  } finally {
+    vi.useRealTimers()
+  }
+  await expect.element(byId('route-pending')).toBeVisible()
+  send({type: 'preview-current', key: keys[0]})
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not complete/)
+  expect(byId('route').query()).toBeNull()
+  expect(page.getByTestId('test-map').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+  send({type: 'preview-current', key: keys[1]})
+  send({type: 'change', source: 'visit', resourceId: 'someone-else'})
+  await userEvent.tab()
+  expect(keys).toHaveLength(2)
+  api.advance()
+  send({type: 'change', source: 'visit', resourceId: 'visit'})
+  await expect.element(byId('route')).toHaveAttribute('data-road-revision', '2')
+  expect(keys).toHaveLength(3)
+  expect(new Set(keys).size).toBe(3)
+  await expect.element(byId('publish')).toBeEnabled()
+  expect(api.calls.filter(call => call.action === 'preview').map(call => call.input)).toEqual(
+    Array(2).fill({savedPin: {id: 'pier', revision: '17', point: route.point}, departure: '12:00'})
+  )
+  expect(api.calls.filter(call => call.action === 'author')).toHaveLength(1)
+  expect(api.calls.some(call => call.action === 'publish')).toBe(false)
+})
+
+it.each([[403, 'FORBIDDEN'], [404, 'NOT_FOUND'], [409, 'CONFLICT'], [503, 'INVALID_ROUTE']] as const)(
+  'never replays a denied or invalidated read after %i',
+  async (status, code) => {
+    const api = authorEndpoint()
+    const keys: string[] = []
+    await show(<DispatchEditor {...renderer} />, request =>
+      request.action === 'preview' && keys.length === 2
+        ? Response.json({code}, {status}) : api.handle(request), 1250, [], keys)
+    await click('create')
+    await userEvent.fill(byId('prompt'), 'Latest trip')
+    await userEvent.keyboard('{Enter}')
+    await click('pin')
+    await userEvent.fill(byId('departure'), '12:00')
+    await click('preview')
+    await expect.element(byId('publish')).toBeEnabled()
+    send({type: 'change', source: 'visit'})
+    await expect.element(page.getByRole('alert')).toBeVisible()
+    send({type: 'change', source: 'roads'})
+    await userEvent.tab()
+    expect(keys).toHaveLength(2)
+    expect(byId('route').query()).toBeNull()
+    await expect.element(byId('publish')).toBeDisabled()
+  }
+)
+
+it('does not retry an unconfirmed address after an unavailable first lookup', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  await show(<DispatchEditor {...renderer} />, request =>
+    request.action === 'preview' ? Response.json({code: 'source_error'}, {status: 503})
+      : api.handle(request), 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'First trip')
+  await userEvent.keyboard('{Enter}')
+  await userEvent.fill(byId('address'), 'A new place')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not complete/)
+  send({type: 'change', source: 'visit'})
+  await userEvent.tab()
+  expect(keys).toHaveLength(1)
+  expect(byId('route').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+})
+
 it('does not repaint a late answer after its own pending notice', async () => {
   const api = authorEndpoint()
   const keys: string[] = []
