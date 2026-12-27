@@ -7,6 +7,9 @@ export type PreviewSource =
   | { action: 'preview'; appId: string; revision: number }
   | { action: 'run'; ref: WidgetRef }
 
+type Confirmed = Pick<RoutePreview, 'networkId' | 'visitId' | 'locationId'>
+type Lookup = { source: PreviewSource; input: PreviewInput; key: string; confirmed?: Confirmed }
+
 type Result =
   | { status: 'idle' }
   | { status: 'loading' }
@@ -17,7 +20,7 @@ type Result =
 export const usePreview = () => {
   const [result, setResult] = useState<Result>({ status: 'idle' })
   const request = useRef<AbortController | null>(null)
-  const current = useRef<{source: PreviewSource; input: PreviewInput; key: string} | null>(null)
+  const current = useRef<Lookup | null>(null)
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => {
     request.current?.abort()
@@ -41,13 +44,14 @@ export const usePreview = () => {
     setResult({ status: 'idle' })
   }
 
-  const show = async (source: PreviewSource, input: PreviewInput) => {
+  const read = async (source: PreviewSource, input: PreviewInput, confirmed?: Confirmed) => {
     request.current?.abort()
     window.clearTimeout(timer.current)
     const controller = new AbortController()
     request.current = controller
     const key = crypto.randomUUID()
-    current.current = {source, input, key}
+    const lookup: Lookup = {source, input, key, confirmed}
+    current.current = lookup
     setResult({ status: 'loading' })
     try {
       const data = await workshop({...source, input}, controller.signal, channel ? { channel, key } : undefined)
@@ -58,11 +62,16 @@ export const usePreview = () => {
           (point && (data.point?.[0] !== point[0] || data.point?.[1] !== point[1]))) {
         throw new WorkshopFailure('INVALID_ROUTE')
       }
+      const { networkId, visitId, locationId } = data
+      lookup.confirmed = {networkId, visitId, locationId}
       if (channel) expectCheck(key)
       setResult({ status: 'ready', data, map: 'loading' })
     } catch (error) {
       if (controller.signal.aborted) return
-      current.current = null
+      // A background read can cross a commit and return 503 before the signed notice arrives.
+      // Keep only an already confirmed lookup for that notice. Never retain its old result.
+      if (!confirmed || !(error instanceof WorkshopFailure) ||
+          error.status !== 503 || error.code !== 'UNAVAILABLE') current.current = null
       setResult({ status: 'error', message: describeFailure(error) })
     }
   }
@@ -70,23 +79,26 @@ export const usePreview = () => {
   const channel = useWorkshopChanges(({source, resourceId}) => {
     const last = current.current
     if (!last || source === 'release') return
-    if (result.status === 'ready' && resourceId) {
-      if (source === 'visit' && resourceId !== result.data.visitId) return
-      if (source === 'roads' && resourceId !== result.data.networkId) return
+    if (last.confirmed && resourceId) {
+      if (source === 'visit' && resourceId !== last.confirmed.visitId) return
+      if (source === 'roads' && resourceId !== last.confirmed.networkId) return
+      if (source === 'location' && resourceId !== last.confirmed.locationId) return
     }
-    void show(last.source, last.input)
+    void read(last.source, last.input, last.confirmed)
   }, (key, status) => {
     const last = current.current
     if (last?.key !== key) return
     if (status === 'preview-current') {
       if (result.status === 'ready') expectCheck(key)
-      if (result.status === 'pending' && result.reason === 'silent') void show(last.source, last.input)
+      if (result.status === 'pending' && result.reason === 'silent') void read(last.source, last.input, last.confirmed)
       return
     }
     window.clearTimeout(timer.current)
     request.current?.abort()
     setResult({ status: 'pending', reason: 'changed' })
   })
+
+  const show = (source: PreviewSource, input: PreviewInput) => read(source, input)
 
   // Only a successful lookup may be carried over into a new private design.
   const lastInput = () => result.status === 'ready' ? current.current?.input : undefined
