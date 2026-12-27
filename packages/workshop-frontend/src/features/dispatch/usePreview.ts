@@ -10,7 +10,7 @@ export type PreviewSource =
 type Result =
   | { status: 'idle' }
   | { status: 'loading' }
-  | { status: 'pending' }
+  | { status: 'pending'; reason: 'changed' | 'silent' }
   | { status: 'error'; message: string }
   | { status: 'ready'; data: RoutePreview; map: MapState }
 
@@ -18,16 +18,32 @@ export const usePreview = () => {
   const [result, setResult] = useState<Result>({ status: 'idle' })
   const request = useRef<AbortController | null>(null)
   const current = useRef<{source: PreviewSource; input: PreviewInput; key: string} | null>(null)
-  useEffect(() => () => request.current?.abort(), [])
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => {
+    request.current?.abort()
+    window.clearTimeout(timer.current)
+  }, [])
+
+  // A transport heartbeat says nothing about access or the source versions.
+  // Allow two missed 3.5-second checks, then mask this read until revalidated.
+  const expectCheck = (key: string) => {
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => {
+      if (current.current?.key !== key) return
+      setResult(previous => previous.status === 'ready' ? { status: 'pending', reason: 'silent' } : previous)
+    }, 8000)
+  }
 
   const clear = () => {
     request.current?.abort()
+    window.clearTimeout(timer.current)
     current.current = null
     setResult({ status: 'idle' })
   }
 
   const show = async (source: PreviewSource, input: PreviewInput) => {
     request.current?.abort()
+    window.clearTimeout(timer.current)
     const controller = new AbortController()
     request.current = controller
     const key = crypto.randomUUID()
@@ -42,6 +58,7 @@ export const usePreview = () => {
           (point && (data.point?.[0] !== point[0] || data.point?.[1] !== point[1]))) {
         throw new WorkshopFailure('INVALID_ROUTE')
       }
+      if (channel) expectCheck(key)
       setResult({ status: 'ready', data, map: 'loading' })
     } catch (error) {
       if (controller.signal.aborted) return
@@ -58,12 +75,17 @@ export const usePreview = () => {
       if (source === 'roads' && resourceId !== result.data.networkId) return
     }
     void show(last.source, last.input)
-  }, key => {
-    // A pending notice can only hide the matching read. Keep its input until
-    // an authorized change arrives or the person explicitly checks again.
-    if (current.current?.key !== key) return
+  }, (key, status) => {
+    const last = current.current
+    if (last?.key !== key) return
+    if (status === 'preview-current') {
+      if (result.status === 'ready') expectCheck(key)
+      if (result.status === 'pending' && result.reason === 'silent') void show(last.source, last.input)
+      return
+    }
+    window.clearTimeout(timer.current)
     request.current?.abort()
-    setResult({ status: 'pending' })
+    setResult({ status: 'pending', reason: 'changed' })
   })
 
   // Only a successful lookup may be carried over into a new private design.

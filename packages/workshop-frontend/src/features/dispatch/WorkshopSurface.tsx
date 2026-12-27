@@ -6,13 +6,14 @@ import styles from './workshop.css?inline'
 // this surface and leave the injected Work map under its own renderer's styles.
 const scoped = `@scope (.workshop-dispatch) to (.wr-map) { ${styles.replace(/:root|:host\b/g, ':scope')} }`
 type Notice = { source: 'roads' | 'visit' | 'release' | 'location'; resourceId?: string }
+type PreviewStatus = 'preview-pending' | 'preview-current'
 type Channel = { events: EventSource; id: string }
 const Feed = createContext<Channel | null>(null)
 
-export const useWorkshopChanges = (refresh: (event: Notice) => void, onPending?: (key: string) => void) => {
+export const useWorkshopChanges = (refresh: (event: Notice) => void, onCheck?: (key: string, status: PreviewStatus) => void) => {
   const channel = useContext(Feed)
   const stream = channel?.events
-  const onPendingPreview = useEffectEvent((key: string) => onPending?.(key))
+  const onPreviewCheck = useEffectEvent((key: string, status: PreviewStatus) => onCheck?.(key, status))
   const onCurrentChange = useEffectEvent(refresh)
   useEffect(() => {
     if (!stream) return
@@ -20,8 +21,8 @@ export const useWorkshopChanges = (refresh: (event: Notice) => void, onPending?:
       let data: unknown
       try { data = JSON.parse(message.data) } catch { return }
       if (!data || typeof data !== 'object') return
-      if ('type' in data && data.type === 'preview-pending') {
-        if ('key' in data && typeof data.key === 'string') onPendingPreview(data.key)
+      if ('type' in data && (data.type === 'preview-pending' || data.type === 'preview-current')) {
+        if ('key' in data && typeof data.key === 'string') onPreviewCheck(data.key, data.type)
         return
       }
       if (!('source' in data) || ('type' in data && data.type === 'revoke')) return

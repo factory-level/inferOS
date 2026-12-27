@@ -279,6 +279,40 @@ it('hides only the stale preview until an applied change and keeps the same save
   expect(api.calls.some(call => call.action === 'publish')).toBe(false)
 })
 
+it('checks again after a silent stream, even when that stream never closed', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  await show(<DispatchEditor {...renderer} />, api.handle, 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'Private trip')
+  await userEvent.keyboard('{Enter}')
+  await click('pin')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('publish')).toBeEnabled()
+  vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+  try {
+    send({type: 'preview-current', key: keys[0]})
+    vi.advanceTimersByTime(6000)
+    send({type: 'preview-current', key: keys[0]})
+    vi.advanceTimersByTime(7900)
+    send({type: 'preview-current', key: crypto.randomUUID()})
+    expect(byId('route').query()).not.toBeNull()
+    vi.advanceTimersByTime(100)
+  } finally {
+    vi.useRealTimers()
+  }
+  await expect.element(byId('route-pending')).toMatchTextContent(/Live route checks paused/)
+  expect(byId('route').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+  expect(keys).toHaveLength(1)
+  api.advance()
+  send({type: 'preview-current', key: keys[0]})
+  await expect.element(byId('route')).toHaveAttribute('data-road-revision', '2')
+  await expect.element(byId('pin')).toHaveAttribute('aria-pressed', 'true')
+  expect(keys).toHaveLength(2)
+})
+
 it('does not repaint a late answer after its own pending notice', async () => {
   const api = authorEndpoint()
   const keys: string[] = []

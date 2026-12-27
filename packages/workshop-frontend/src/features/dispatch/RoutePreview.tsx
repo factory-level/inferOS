@@ -175,7 +175,8 @@ export const RoutePreview = ({definition, source, preview, formatTime, RouteMap}
       {result.status === 'loading' && <p role="status">Checking the Location, appointment and open roads…</p>}
       {result.status === 'pending' && (
         <p role="status" data-testid="workshop-route-pending">
-          The route or appointment changed. Waiting for a verified update. You can check the route again now.
+          {result.reason === 'silent' ? 'Live route checks paused.' : 'The route or appointment changed.'}{' '}
+          Waiting for a verified update. You can check the route again now.
         </p>
       )}
       {result.status === 'error' && (
