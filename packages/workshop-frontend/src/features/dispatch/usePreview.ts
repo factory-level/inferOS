@@ -10,13 +10,14 @@ export type PreviewSource =
 type Result =
   | { status: 'idle' }
   | { status: 'loading' }
+  | { status: 'pending' }
   | { status: 'error'; message: string }
   | { status: 'ready'; data: RoutePreview; map: MapState }
 
 export const usePreview = () => {
   const [result, setResult] = useState<Result>({ status: 'idle' })
   const request = useRef<AbortController | null>(null)
-  const current = useRef<{source: PreviewSource; input: PreviewInput} | null>(null)
+  const current = useRef<{source: PreviewSource; input: PreviewInput; key: string} | null>(null)
   useEffect(() => () => request.current?.abort(), [])
 
   const clear = () => {
@@ -29,10 +30,11 @@ export const usePreview = () => {
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
-    current.current = {source, input}
+    const key = crypto.randomUUID()
+    current.current = {source, input, key}
     setResult({ status: 'loading' })
     try {
-      const data = await workshop({...source, input}, controller.signal)
+      const data = await workshop({...source, input}, controller.signal, channel ? { channel, key } : undefined)
       if (controller.signal.aborted) return
       const pin = input.savedPin
       const point = pin?.point ?? input.point
@@ -48,7 +50,7 @@ export const usePreview = () => {
     }
   }
 
-  useWorkshopChanges(({source, resourceId}) => {
+  const channel = useWorkshopChanges(({source, resourceId}) => {
     const last = current.current
     if (!last || source === 'release') return
     if (result.status === 'ready' && resourceId) {
@@ -56,6 +58,12 @@ export const usePreview = () => {
       if (source === 'roads' && resourceId !== result.data.networkId) return
     }
     void show(last.source, last.input)
+  }, key => {
+    // A pending notice can only hide the matching read. Keep its input until
+    // an authorized change arrives or the person explicitly checks again.
+    if (current.current?.key !== key) return
+    request.current?.abort()
+    setResult({ status: 'pending' })
   })
 
   // Only a successful lookup may be carried over into a new private design.

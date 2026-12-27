@@ -32,8 +32,10 @@ const blank: WorkshopState = {
 }
 const streams = new Set<TestFeed>()
 class TestFeed extends EventTarget {
-  constructor() {
+  readonly watch: string | null
+  constructor(url: string) {
     super()
+    this.watch = new URL(url, location.href).searchParams.get('watch')
     streams.add(this)
     queueMicrotask(() => {
       if (streams.has(this)) this.dispatchEvent(new Event('open'))
@@ -58,7 +60,7 @@ const renderer: WorkshopHost = {
 }
 
 const show = async (node: React.ReactNode, handle: (body: WorkshopCommand) => unknown, width = 1250,
-  catalog: object[] = []) => {
+  catalog: object[] = [], keys?: string[]) => {
   await page.viewport(width, 800)
   vi.stubGlobal('EventSource', TestFeed)
   const native = globalThis.fetch
@@ -67,7 +69,14 @@ const show = async (node: React.ReactNode, handle: (body: WorkshopCommand) => un
     if (url !== '/api/workshop') return native(url, options)
     expect(options?.credentials).toBe('same-origin')
     expect(options?.cache).toBe('no-store')
-    const result = await handle(JSON.parse(String(options?.body)))
+    const body = JSON.parse(String(options?.body))
+    if (keys && (body.action === 'preview' || body.action === 'run')) {
+      const [watch, key] = (new Headers(options?.headers).get('x-workshop-preview') ?? '').split('.')
+      expect(watch).toBe([...streams][0].watch)
+      expect(key).toBeTruthy()
+      keys.push(key)
+    }
+    const result = await handle(body)
     return result instanceof Response ? result : Response.json(result)
   })
   mount = document.body.appendChild(document.createElement('div'))
@@ -232,6 +241,68 @@ it('uses an independent pin, carries forward its preview, and separates release 
   await expect.element(byId('draft')).not.toBeInTheDocument()
   expect(api.calls.filter(call => call.action === 'preview')).toHaveLength(4)
   expect(document.body.innerText).not.toContain('My first request')
+})
+
+it('hides only the stale preview until an applied change and keeps the same saved pin', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  await show(<DispatchEditor {...renderer} />, api.handle, 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'My delivery route')
+  await userEvent.keyboard('{Enter}')
+  await click('pin')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('route')).toMatchTextContent(/4 minutes early/)
+  await expect.element(byId('publish')).toBeEnabled()
+  expect(keys).toHaveLength(1)
+  send({type: 'preview-pending', key: crypto.randomUUID()})
+  send({type: 'preview-pending', key: keys[0]})
+  await expect.element(byId('route-pending')).toHaveAttribute('role', 'status')
+  expect(byId('route').query()).toBeNull()
+  expect(page.getByTestId('test-map').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+  await expect.element(byId('pin')).toHaveAttribute('aria-pressed', 'true')
+  expect(keys).toHaveLength(1)
+  api.advance()
+  send({type: 'change', source: 'roads'})
+  await expect.element(byId('route')).toHaveAttribute('data-road-revision', '2')
+  await expect.element(byId('publish')).toBeEnabled()
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).not.toBe(keys[0])
+  send({type: 'preview-pending', key: keys[0]})
+  await userEvent.tab()
+  expect(byId('route-pending').query()).toBeNull()
+  expect(api.calls.filter(call => call.action === 'preview').map(call => call.input))
+    .toEqual(Array(2).fill({savedPin: {id: 'pier', revision: '17', point: route.point}, departure: '12:00'}))
+  expect(api.calls.filter(call => call.action === 'author')).toHaveLength(1)
+  expect(api.calls.some(call => call.action === 'publish')).toBe(false)
+})
+
+it('does not repaint a late answer after its own pending notice', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  let finish!: (route: RoutePreview) => void
+  const pending = new Promise<RoutePreview>(resolve => { finish = resolve })
+  await show(<DispatchEditor {...renderer} />, request =>
+    request.action === 'preview' && keys.length === 1 ? pending : api.handle(request), 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'Trip time')
+  await userEvent.keyboard('{Enter}')
+  await userEvent.fill(byId('address'), 'Test road')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('preview')).toBeDisabled()
+  send({type: 'preview-pending', key: keys[0]})
+  await expect.element(byId('route-pending')).toBeVisible()
+  finish(route)
+  await userEvent.tab()
+  expect(byId('route').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+  api.advance()
+  await click('preview')
+  await expect.element(byId('route')).toHaveAttribute('data-road-revision', '2')
+  expect(byId('route-pending').query()).toBeNull()
 })
 
 it('clears even a private library listing on an access change before the fresh read completes', async () => {
