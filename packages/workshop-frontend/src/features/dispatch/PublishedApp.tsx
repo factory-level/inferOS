@@ -7,7 +7,11 @@ import { describeFailure, workshop, WorkshopFailure, type WorkshopHost } from '.
 import { usePreview } from './usePreview'
 import { RoutePreview } from './RoutePreview'
 
-type PublishedProps = WorkshopHost & {reference: WidgetRef | AppRef}
+type PublishedProps = WorkshopHost & {
+  reference: WidgetRef | AppRef
+  /** A citation host must resolve its own reference again before the reader may reopen it. */
+  onReleaseChange?: () => void
+}
 type Content = {title: string; child: {ref: WidgetRef; definition: WidgetDefinition} | null}
 
 const currentRelease = async (reference: WidgetRef | AppRef, signal: AbortSignal): Promise<Content> => {
@@ -33,7 +37,7 @@ const currentRelease = async (reference: WidgetRef | AppRef, signal: AbortSignal
   return {title: current.definition.appTitle, child: {ref, definition: current.definition}}
 }
 
-const Reader = ({reference, ...host}: PublishedProps) => {
+const Reader = ({reference, onReleaseChange, ...host}: PublishedProps) => {
   const [content, setContent] = useState<Content | null>(null)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -43,7 +47,8 @@ const Reader = ({reference, ...host}: PublishedProps) => {
     if (source !== 'release' || (resourceId && childId && resourceId !== childId)) return
     preview.clear()
     setContent(null)
-    setRefresh(value => value + 1)
+    if (onReleaseChange) onReleaseChange()
+    else setRefresh(value => value + 1)
   })
   useEffect(() => {
     const controller = new AbortController()

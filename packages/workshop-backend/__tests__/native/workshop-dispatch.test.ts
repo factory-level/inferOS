@@ -148,6 +148,33 @@ describe("Workshop conversational releases", () => {
     expect((await f.publish(small)).release!.definition).toEqual(small.definition);
   });
 
+  it("gives both turns the route direction and keeps the heading the author asked for", async () => {
+    const f = setup();
+    await f.install();
+    const complete = vi.spyOn(f.deps, "complete");
+    const request = "Show the quickest route from our base";
+    const initial = await f.author(await f.blank(), request);
+    const title = "From our base to the visit";
+    complete.mockResolvedValueOnce({supported: true, changes: {title}});
+    const named = await f.author(initial, `Change the heading to "${title}"`);
+    complete.mockResolvedValueOnce({supported: true, changes: {margin: "badge-above"}});
+    const moved = await f.author(named, "Put the time above the map");
+    const sent = complete.mock.calls.map(([, body]) => body);
+    expect(sent.map(body => JSON.parse(body.prompt).instruction)).toEqual([
+      request, `Change the heading to "${title}"`, "Put the time above the map",
+    ]);
+    for (const {system} of sent) {
+      const rules = system.replace(/\s+/g, " ");
+      expect(rules).toContain("Every route runs from the starting point to the chosen address or saved point.");
+      expect(rules).toContain("If the user gives the wording for a field, use it unchanged");
+      // The rule comes from the renderer. It never names the current trip.
+      for (const place of [preview.originName, preview.locationName]) expect(rules).not.toContain(place);
+    }
+    expect(moved.definition).toEqual({...definition, title, layout: {...definition.layout, margin: "badge-above"}});
+    await f.show(moved);
+    expect((await f.publish(moved)).release!.definition.title).toBe(title);
+  });
+
   it("requires a supported full declaration on a blank Gadget and never converts an edit to a template", async () => {
     const f = setup();
     const complete = vi.spyOn(f.deps, "complete");

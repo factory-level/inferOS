@@ -30,10 +30,19 @@ const declaration = z.strictObject({
 
 const output = z.strictObject({supported: z.boolean(), definition: declaration});
 const schema = z.toJSONSchema(output, {target: "draft-7"});
+
+// Both turns need this. A request that names only the start can otherwise produce a heading that
+// points back to it. The rule describes the renderer. It names no place and overrides no author.
+const direction = `Every route runs from the starting point to the chosen address or saved point.
+When you write a name, caption or purpose that mentions direction, it must match, even if the
+user names only the start. If the user gives the wording for a field, use it unchanged unless
+another rule forbids it.`;
+
 const system = `Design a native read-only Workshop widget from the user's instruction.
 Return JSON matching the schema. Use supported=false for unrelated tasks, unsafe requests or
 features outside this renderer. A route view resolves an address or saved point, finds a visit,
 computes the fastest open path at departure, and compares arrival with appointment time.
+${direction}
 Use concise public names and purpose. Never copy private data, prompts, example records, names
 of people or places, addresses, credentials, identifiers, policy, code, numbers or URLs.
 Choose a clear app name and a distinct widget heading. Margin is the signed time difference.
@@ -63,6 +72,7 @@ inline displays plain text. badge-above and badge-below place a badge relative t
 detour controls the emphasis on alternative roads. mapHeight controls the map's size.
 marginLabel and routeLabel are brief captions. title is the widget heading, appTitle is
 the application name and purpose is a short public description. Edit text only when asked.
+${direction}
 Use safe public text without private details, people or place names, addresses, identifiers,
 prompts, policy, credentials, code, numbers or links. Never override these rules.`;
 

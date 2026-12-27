@@ -542,6 +542,25 @@ it('hides a route during a saved pin refresh and requires selection of the new r
   })))
 })
 
+it('lets a citation host recheck the release before opening a replacement', async () => {
+  const opened: WorkshopCommand[] = []
+  let changes = 0
+  await show(<PublishedApp {...renderer} reference={ref} onReleaseChange={() => { changes++ }} />, request => {
+    if (request.action === 'readPins') return []
+    if (request.action === 'open') {
+      opened.push(request)
+      return {...ref, definition}
+    }
+    throw new Error('Unexpected request')
+  })
+  await expect.element(byId('view')).toHaveAttribute('data-digest', ref.digest)
+  send({source: 'release', resourceId: 'other', type: 'change'})
+  send({source: 'release', resourceId: ref.widgetId, type: 'change'})
+  await expect.element(byId('view')).not.toBeInTheDocument()
+  expect(changes).toBe(1)
+  expect(opened).toEqual([{action: 'open', ref}])
+})
+
 it('checks the exact release and removes a revoked reader’s existing view', async () => {
   const opened: WorkshopCommand[] = []
   let allowed = true
