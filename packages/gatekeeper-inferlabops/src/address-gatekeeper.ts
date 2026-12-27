@@ -29,9 +29,23 @@ export type AddressAdapter<I, O> = {
   visible?(ctx: AddressContext): MaybePromise<boolean>;
 };
 
+/** Private observer for actual attempts. Never receives input, an exception or a response body. */
+export type AddressHandlerEvent = Readonly<Pick<AddressReceipt,
+  "companyId" | "spaceId" | "environment" | "principalId" | "actor" | "callId" | "turnId" |
+  "connectionId" | "generation" | "bindingGeneration" | "taskId" | "grantGeneration" |
+  "operation" | "transport" | "at"
+> & (
+  | { stage: "checking" | "authorized" | "entered" | "returned" }
+  | { stage: "verified"; target?: string; revision: string; readAt: string }
+  | { stage: "terminal"; disposition: "before-dispatch" | "source" | "handler" | "after-return";
+      outcome: "allowed" | "denied" | "error"; decisionId: string }
+)>;
+
 export type AddressGatekeeperOptions = {
   resolve(ctx: AddressContext): MaybePromise<AddressAuthority | null>;
   record(receipt: AddressReceipt): MaybePromise<void>;
+  /** Synchronous audit only. No session, no access to the live result and no capability. */
+  observeHandler?(event: AddressHandlerEvent): void;
   /** Supply the reading session's ApprovalQueue when serving a native Gadget observation. */
   authorizeObservation?(ctx: AddressContext, observation: ObservationDescription & { subresources: string[] }): MaybePromise<void>;
   now?: () => number;
@@ -65,7 +79,9 @@ export type AddressInventoryRow = {
   reason: AddressReason;
 };
 
-type Access = { auth: AddressAuthority; reason?: undefined } | { auth?: undefined; reason: AddressReason };
+type Access = { auth: AddressAuthority; reason?: undefined } |
+  { auth?: undefined; reason: AddressReason; grantGeneration?: number };
+type Disposition = Extract<AddressHandlerEvent, { stage: "terminal" }>["disposition"];
 type Handler = AddressAdapter<unknown, unknown>;
 type Route = { name: string; spec: AddressOperationSpec; handler: Handler };
 type Wire = AddressOperationSpec["transport"];
@@ -141,8 +157,10 @@ export class AddressGatekeeper {
       const denied = identityDenial(ctx, auth, this.#now());
       if (denied || !auth) return { reason: denied ?? "session" };
       const reason = operationDenial(ctx, auth, name, spec);
-      if (reason) return { reason };
-      if (spec.tool && !allowsMcp(ctx, auth, this.#specs, spec.tool.name)) return { reason: "connection_grant" };
+      if (reason) return { reason, grantGeneration: auth.grantGeneration };
+      if (spec.tool && !allowsMcp(ctx, auth, this.#specs, spec.tool.name)) {
+        return { reason: "connection_grant", grantGeneration: auth.grantGeneration };
+      }
       return { auth: { ...auth } };
     } catch {
       return { reason: "authority_error" };
@@ -175,17 +193,31 @@ export class AddressGatekeeper {
   async #deny(
     ctx: AddressContext, name: string, wire: Wire, reason: AddressReason,
     source: AddressReceipt["source"] = "not-reached", grantGeneration?: number,
+    disposition: Disposition = "before-dispatch",
   ): Promise<AddressResult<never>> {
     const receipt = receiptFor(ctx, name, this.#specs.get(name), wire, reason, source, this.#now(),
       grantGeneration ?? ctx.grantGeneration);
-    await this.#record(receipt);
-    return { ok: false, error: ["authority_error", "source_error", "invalid_result", "cancelled"].includes(reason), receipt };
+    const error = ["authority_error", "source_error", "invalid_result", "cancelled"].includes(reason);
+    await this.#record(receipt, disposition, error);
+    return { ok: false, error, receipt };
   }
 
-  async #record(receipt: AddressReceipt) {
+  async #record(receipt: AddressReceipt, disposition: Disposition, error = false) {
     // An audit sink may retain its copy indefinitely. It must never hold the live receipt
     // that indexes ephemeral source arguments for a handoff check.
-    try { await this.#options.record(Object.freeze({ ...receipt })); }
+    try {
+      await this.#options.record(Object.freeze({ ...receipt }));
+      if (this.#options.observeHandler) {
+        const { companyId, spaceId, environment, principalId, actor, callId, turnId, connectionId,
+          generation, bindingGeneration, taskId, grantGeneration, operation, transport, decisionId } = receipt;
+        this.#options.observeHandler(Object.freeze({
+          companyId, spaceId, environment, principalId, actor, callId, turnId, connectionId, generation,
+          bindingGeneration, taskId, grantGeneration, operation, transport, decisionId, disposition,
+          stage: "terminal", outcome: error ? "error" : receipt.decision === "allow" ? "allowed" : "denied",
+          at: new Date(this.#now()).toISOString(),
+        }));
+      }
+    }
     catch { throw new Error("Decision recording failed."); }
   }
 
@@ -197,8 +229,19 @@ export class AddressGatekeeper {
     if (spec.transport !== wire) return this.#deny(ctx, name, wire, "unsupported");
     if (spec.tool && !validToolInput(spec.tool.name, input)) return this.#deny(ctx, name, wire, "invalid_input");
     const initial = await this.#access(ctx, name, spec);
-    if (!initial.auth) return this.#deny(ctx, name, wire, initial.reason);
+    if (!initial.auth) return this.#deny(ctx, name, wire, initial.reason, "not-reached", initial.grantGeneration);
     const generation = initial.auth.grantGeneration;
+    let disposition: Disposition = "source";
+    const observe = (details: { stage: "checking" | "authorized" | "entered" | "returned" } |
+        { stage: "verified"; target?: string; revision: string; readAt: string }) => {
+      if (!this.#options.observeHandler) return;
+      const { companyId, spaceId, environment, principalId, actor, turnId, connectionId, taskId, bindingGeneration } = ctx;
+      this.#options.observeHandler(Object.freeze({
+        companyId, spaceId, environment, principalId, actor, turnId, connectionId, taskId, bindingGeneration,
+        generation: ctx.generation, grantGeneration: generation, callId: ctx.callId!, operation: name,
+        transport: wire, at: new Date(this.#now()).toISOString(), ...details,
+      }));
+    };
     let source: AddressReceipt["source"] = "not-reached";
     const recheck = async () => {
       const access = await this.#access(ctx, name, spec);
@@ -206,8 +249,10 @@ export class AddressGatekeeper {
       if (access.auth.grantGeneration !== generation) throw new Refusal("stale_grant");
     };
     const authorize = async () => {
+      observe({ stage: "checking" });
       if (await handler.authorize(ctx, structuredClone(input)) !== true) throw new AddressSourceDenied();
       source = "allow";
+      observe({ stage: "authorized" });
     };
     const assertCurrent = async () => { await recheck(); await authorize(); await recheck(); };
     let result: AddressSourceResult<unknown>;
@@ -215,10 +260,15 @@ export class AddressGatekeeper {
     try {
       await authorize();
       await recheck();
-      result = await handler.execute(ctx, structuredClone(input), Object.freeze({
+      const args = structuredClone(input);
+      observe({ stage: "entered" });
+      disposition = "handler";
+      result = await handler.execute(ctx, args, Object.freeze({
         operation: name, callId: ctx.callId!, assertCurrent,
       }));
       readAt = this.#now();
+      disposition = "after-return";
+      observe({ stage: "returned" });
       if (!result || result.value === undefined || !revision(result.revision)
           || (result.targetId !== undefined && !reference(result.targetId))) throw new Refusal("invalid_result");
       if (json) {
@@ -240,14 +290,16 @@ export class AddressGatekeeper {
         });
         await assertCurrent();
       }
+      observe({ stage: "verified", revision: String(result.revision), target: result.targetId,
+        readAt: new Date(readAt).toISOString() });
     } catch (cause) {
-      if (cause instanceof Refusal) return this.#deny(ctx, name, wire, cause.reason, source, generation);
-      if (cause instanceof AddressSourceDenied) return this.#deny(ctx, name, wire, "source_veto", "deny", generation);
-      return this.#deny(ctx, name, wire, "source_error", "error", generation);
+      if (cause instanceof Refusal) return this.#deny(ctx, name, wire, cause.reason, source, generation, disposition);
+      if (cause instanceof AddressSourceDenied) return this.#deny(ctx, name, wire, "source_veto", "deny", generation, disposition);
+      return this.#deny(ctx, name, wire, "source_error", "error", generation, disposition);
     }
     const receipt = receiptFor(ctx, name, spec, wire, "permitted", "allow", this.#now(),
       generation, String(result.revision), result.targetId, readAt);
-    await this.#record(receipt);
+    await this.#record(receipt, disposition);
     this.#issued.set(receipt, { ctx, input });
     return { ok: true, value: result.value, receipt };
   }

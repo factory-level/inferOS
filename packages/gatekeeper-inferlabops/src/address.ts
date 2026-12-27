@@ -9,7 +9,7 @@ export type { AddressReason, AddressReceipt, AddressResult } from "./address-pol
 export { AddressGatekeeper, createAddressGatekeeper } from "./address-gatekeeper";
 export type { AddressObservedCall, AddressRegistration, AddressRegistry } from "./address-registry";
 export type {
-  AddressAdapter, AddressCall, AddressGatekeeperOptions, AddressInventoryRow, AddressSourceResult,
+  AddressAdapter, AddressCall, AddressGatekeeperOptions, AddressHandlerEvent, AddressInventoryRow, AddressSourceResult,
 } from "./address-gatekeeper";
 export { ADDRESS_EVENTS, AddressEventError } from "./address-event-contract";
 export type {

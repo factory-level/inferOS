@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { McpClient, MCP_PROTOCOL_VERSION } from "@gadgets/mcp-shared/client";
 import {
   ADDRESS_OPERATIONS, AddressSourceDenied, type AddressAuthority, type AddressContext,
-  type AddressOperation, type AddressReceipt, createAddressGatekeeper,
+  type AddressHandlerEvent, type AddressOperation, type AddressReceipt, createAddressGatekeeper,
 } from "../src/address";
 
 const now = Date.parse("2026-12-26T01:00:00Z");
@@ -45,6 +45,58 @@ function fixture() {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("address capabilities", () => {
+  it("observes actual API and MCP handler entry, refusal and a late revocation without input or results", async () => {
+    const user = authority(human), delegated = authority(agent);
+    const events: AddressHandlerEvent[] = [], decisions: AddressReceipt[] = [];
+    const gate = createAddressGatekeeper({
+      now: () => now,
+      resolve: ctx => ctx.actor === "human" ? user : delegated,
+      record: receipt => { decisions.push(receipt); },
+      observeHandler: e => { events.push(e); },
+    });
+    let revoke = false, veto = false;
+    const execute = vi.fn(() => {
+      if (revoke) delegated.bindingGeneration!++;
+      return { value: { displayName: "never-publish" }, targetId: "contact-id", revision: "4" };
+    });
+    gate.register("crm.contact.read", { authorize: () => !veto, execute });
+    gate.register("visit.read", { authorize: () => true, execute: () => {
+      throw new Error("untrusted-error");
+    } });
+    await gate.can(human, "crm.contact.read", contact);
+    expect(events).toHaveLength(0);
+    await gate.invoke(agent, "crm.contact.read", contact);
+    expect(events).toMatchObject([{ stage: "terminal", disposition: "before-dispatch",
+      grantGeneration: 2, bindingGeneration: 7, outcome: "denied", transport: "mcp" }]);
+    expect(execute).toHaveBeenCalledTimes(0);
+    events.length = 0;
+    await gate.invoke(human, "crm.contact.read", contact);
+    expect(events.map(e => e.stage)).toEqual(["checking", "authorized", "entered", "returned",
+      "checking", "authorized", "verified", "terminal"]);
+    expect(events.at(-2)).toMatchObject({ target: "contact-id", revision: "4", transport: "mcp" });
+    expect(events.at(-1)).toMatchObject({ outcome: "allowed", decisionId: decisions.at(-1)?.decisionId });
+    expect(events.every(e => e.callId === decisions.at(-1)?.callId && Object.isFrozen(e))).toBe(true);
+    expect(JSON.stringify(events)).not.toMatch(/session-never|never-publish|relationshipRevision/);
+    events.length = 0;
+    veto = true;
+    await gate.invoke(human, "crm.contact.read", contact);
+    expect(events).toMatchObject([{ stage: "checking" }, { stage: "terminal", disposition: "source", outcome: "denied" }]);
+    veto = false;
+    events.length = 0;
+    await gate.invoke({ ...human, spaceId: "other" }, "visit.read", { visitId: "visit" });
+    expect(events).toMatchObject([{ stage: "terminal", disposition: "before-dispatch", outcome: "denied" }]);
+    events.length = 0;
+    await gate.invoke(human, "visit.read", { visitId: "visit", question: "private-question" });
+    expect(events.at(-1)).toMatchObject({ disposition: "handler", outcome: "error", transport: "api" });
+    expect(JSON.stringify(events)).not.toMatch(/untrusted-error|private-question|session-never/);
+    events.length = 0;
+    delegated.delegatedGrants = operations;
+    revoke = true;
+    const result = await gate.invoke({ ...agent, callId: "late" }, "crm.contact.read", contact);
+    expect(result.ok).toBe(false);
+    expect(events.at(-1)).toMatchObject({ disposition: "after-return", outcome: "denied", callId: "late" });
+    expect(JSON.stringify(events)).not.toMatch(/contact-id|never-publish|verified/);
+  });
   it("intersects the dispatcher, personal binding and exact task, with no owner fallback", async () => {
     const { gate, delegated, execute, receipts, binding } = fixture();
     const person = await binding.invoke(human, contact);
