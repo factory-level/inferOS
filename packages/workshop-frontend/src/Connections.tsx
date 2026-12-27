@@ -48,6 +48,11 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const [hooks, setHooks] = useState<BoundHookInfo[]>([])
   const vendorBranding = useVendorBranding(authenticatedApi)
   const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const scope = useMemo(() => ({ gadget, chatId }), [gadget, chatId])
+  const active = useRef(scope)
+  const latest = useRef(0)
+  const wasVisible = useRef(isVisible)
   const [editingBinding, setEditingBinding] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
   const [isNewConnectionModalVisible, setIsNewConnectionModalVisible] = useState(false)
@@ -62,6 +67,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   const pendingBind = useRef<{ gatekeeperId: WorkpieceId; chatId?: number }>(undefined)
 
   const loadGatekeepers = async () => {
+    if (active.current !== scope) return
+    const request = ++latest.current
     try {
       const [id, gadgetTitle, bindingList, hookList] = await Promise.all([
         gadget.getId(),
@@ -71,6 +78,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
         // Workspace-wide; filtered to this gadget below.
         overseer.listHooks(),
       ])
+      if (request !== latest.current) return
+      setLoadFailed(false)
       setGadgetInfo({ id, title: gadgetTitle })
       setBindings(bindingList)
       // This tab shows one gadget, so drop hooks that wake a different one -- otherwise its
@@ -78,14 +87,20 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
       setHooks(hookList.filter((hook) => hook.gadgetId === id))
       onHasGatekeepersChange?.(bindingList.length > 0)
     } catch (err) {
-      // Loud on purpose: this panel has no retry path, so a quieted transient failure would
-      // silently render "no connected resources".
-      console.error('Failed to load gatekeepers:', err)
+      if (request !== latest.current) return
       reportIssue('connections.load', err)
-      toasts.add({ title: 'Failed to load connections', variant: 'error' })
+      setLoadFailed(true)
+      setGadgetInfo(null)
+      setBindings([])
+      setHooks([])
     } finally {
-      setLoading(false)
+      if (request === latest.current) setLoading(false)
     }
+  }
+
+  const retry = () => {
+    setLoading(true)
+    loadGatekeepers()
   }
 
   const bindConnection = async (gatekeeperId: WorkpieceId, bindChatId: number | undefined) => {
@@ -146,13 +161,25 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
   // the derived stub can't observe that intermediate render, and a new overseer always yields a
   // new gadget stub, so reconnects are still covered.
   useEffect(() => {
+    active.current = scope
+    wasVisible.current = isVisible
+    setLoading(true)
+    setGadgetInfo(null)
+    setBindings([])
+    setHooks([])
+    setEditingBinding(null)
+    setDeleteTarget(null)
+    setDeleteHookTarget(null)
+    setAnnotationTarget(null)
     loadGatekeepers()
-  }, [gadget, chatId])
+    return () => { latest.current++ }
+  }, [scope])
 
   // Re-load when the tab becomes visible, so hooks enabled elsewhere (e.g. from the Activity log)
   // show up without a full page reload.
   useEffect(() => {
-    if (isVisible) loadGatekeepers()
+    if (isVisible && !wasVisible.current) loadGatekeepers()
+    wasVisible.current = isVisible
   }, [isVisible])
 
   // Keyed on `gadget` alone: a new stub means a new session (a chat switch keeps the stub), so the
@@ -234,27 +261,36 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
     <div className="h-full overflow-auto bg-kumo-base">
       <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col px-4 py-5 sm:px-6">
         <section>
-          <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="min-w-0">
-              <h2 className="m-0 text-[17px] leading-6 font-medium tracking-[-0.35px] text-kumo-default">
-                Connections
-              </h2>
-              <p className="mt-1 text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
-                External resources this gadget can use.
-              </p>
+          <div className="@container mb-5 overflow-hidden rounded-2xl border border-kumo-line bg-kumo-elevated">
+            <div className="grid @[34rem]:grid-cols-[1fr_40%]">
+              <div className="min-w-0 p-5 @[38rem]:p-7">
+                <h2 className="m-0 text-2xl font-semibold tracking-tight text-kumo-default">
+                  Connections
+                </h2>
+                <p className="mb-4 mt-2 break-words text-sm leading-relaxed text-kumo-subtle">
+                  {gadgetInfo ? <>Resources available to <strong className="font-medium text-kumo-default">{gadgetInfo.title}</strong></> : 'Manage the resources this gadget can use.'}
+                </p>
+                <WorkshopButton
+                  tone="primary"
+                  disabled={loading || loadFailed}
+                  onClick={() => setIsNewConnectionModalVisible(true)}
+                  className="min-h-10 max-w-full"
+                >
+                  Connect resource
+                </WorkshopButton>
+              </div>
+              <img src="/apps/bridge.svg" alt="" className="order-first h-28 w-full object-cover @[34rem]:order-last @[34rem]:h-full [@media(max-height:480px)]:hidden" />
             </div>
-            <WorkshopButton
-              tone="primary"
-              onClick={() => setIsNewConnectionModalVisible(true)}
-              className="self-start"
-            >
-              Connect resource
-            </WorkshopButton>
           </div>
 
           {loading ? (
             <div className="rounded-xl border border-kumo-line bg-kumo-base px-4 py-6 text-center text-[13px] leading-[18px] font-normal tracking-[-0.25px] text-kumo-subtle">
               Loading connections...
+            </div>
+          ) : loadFailed ? (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-kumo-line p-4">
+              <span className="text-sm text-kumo-default">Connections couldn’t be loaded.</span>
+              <WorkshopButton onClick={retry}>Try again</WorkshopButton>
             </div>
           ) : bindings.length === 0 ? (
             <EmptyState
@@ -264,8 +300,12 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
               onAction={() => setIsNewConnectionModalVisible(true)}
             />
           ) : (
-            <div className="overflow-hidden rounded-xl border border-kumo-line bg-kumo-base">
+            <div className="@container overflow-hidden rounded-2xl border border-kumo-line bg-kumo-base" aria-label="Connected resources" role="region">
               {bindings.map((gk, index) => {
+                const label = gk.resourceTitle || gk.name
+                const managedLogo = gk.vendorId === 'inferlabops'
+                  ? label === 'inferCRM' ? '/apps/crm.svg' : label === 'inferlab' ? '/inferlab-animated.svg' : undefined
+                  : undefined
                 const isEditing = editingBinding === gk.name
                 const isDeleting = deleteTarget?.name === gk.name
                 // Still provisional to the open chat (see GadgetBindingInfo.chatId). Blueprint
@@ -275,15 +315,15 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                 return (
                   <div
                     key={gk.name}
-                    className={`px-3 py-3 ${index > 0 ? 'border-t border-kumo-line' : ''} ${isDeleting ? 'bg-kumo-danger-tint/40' : ''}`}
+                    className={`px-4 py-4 ${index > 0 ? 'border-t border-kumo-line' : ''} ${isDeleting ? 'bg-kumo-danger-tint/40' : ''}`}
                   >
                     {isDeleting ? (
                       <div className="flex flex-wrap items-center gap-3">
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-danger">
+                          <p className="break-words text-sm font-medium text-kumo-danger">
                             Delete {gk.resourceTitle}?
                           </p>
-                          <p className="truncate text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">
+                          <p className="break-words text-sm text-kumo-subtle">
                             The binding <span className="font-mono">{gk.name}</span> will be removed from this gadget.
                           </p>
                         </div>
@@ -301,7 +341,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                         </WorkshopButton>
                       </div>
                     ) : isEditing ? (
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <WorkshopInput
                           value={editValue}
                           onChange={(e) => setEditValue(e.target.value)}
@@ -313,7 +353,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                           placeholder="Binding name"
                           aria-label="Binding name"
                           autoFocus
-                          className="min-w-0 flex-1 font-mono"
+                          className="min-w-0 flex-1 basis-44 font-mono"
                         />
                         <WorkshopButton
                           tone="primary"
@@ -330,15 +370,20 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                         </WorkshopButton>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-3">
-                        <GatekeeperIcon
-                          vendorId={gk.vendorId}
-                          fallbackText={gk.resourceTitle || gk.name}
-                          {...(gk.vendorId ? vendorBranding.get(gk.vendorId) : undefined)}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="flex items-center gap-2 truncate text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-default">
-                            <span className="min-w-0 truncate">{gk.resourceTitle}</span>
+                      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 @[22rem]:grid-cols-[auto_minmax(0,1fr)_auto]">
+                        {managedLogo ? (
+                          <img src={managedLogo} alt="" width={40} height={40} className="size-10 rounded-xl ring-1 ring-kumo-line" />
+                        ) : (
+                          <GatekeeperIcon
+                            vendorId={gk.vendorId}
+                            fallbackText={label}
+                            className="size-10 rounded-xl"
+                            {...(gk.vendorId ? vendorBranding.get(gk.vendorId) : undefined)}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <p className="flex flex-wrap items-center gap-2 text-base font-semibold tracking-tight text-kumo-default">
+                            <span className="min-w-0 break-words">{label}</span>
                             {isPending && (
                               <Tooltip content="Added in this chat; kept when you accept the chat's changes" asChild>
                                 <span className="flex-shrink-0 rounded-full bg-kumo-fill px-1.5 py-0.5 text-[10px] leading-none font-medium text-kumo-subtle">
@@ -347,15 +392,16 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                               </Tooltip>
                             )}
                           </p>
-                          <p className="mt-0.5 truncate text-[11px] leading-4 tracking-[-0.1px] text-kumo-inactive">
-                            Referenced in code as: <span className="font-mono text-kumo-subtle">{gk.name}</span>
+                          <p className="mt-0.5 break-words text-[13px] leading-5 text-kumo-subtle">
+                            Code name <code className="font-mono text-kumo-default">{gk.name}</code>
                           </p>
                         </div>
-                        <div className="ml-auto flex shrink-0 items-center gap-1">
+                        <div className="col-span-full ml-auto flex items-center gap-1 @[22rem]:col-span-1" role="group" aria-label={`${label} actions`}>
                           <Tooltip content="Edit name used in code" asChild>
                             <WorkshopIconButton
                               onClick={() => handleEditStart(gk.name)}
-                              aria-label="Edit name used in code"
+                              className="min-h-10 min-w-10"
+                              aria-label={`Edit name used in code for ${label}`}
                             >
                               <Pencil size={14} />
                             </WorkshopIconButton>
@@ -364,7 +410,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                             <Tooltip content="Edit blueprint settings" asChild>
                               <WorkshopIconButton
                                 onClick={() => setAnnotationTarget(gk)}
-                                aria-label="Edit blueprint settings"
+                                className="min-h-10 min-w-10"
+                              aria-label={`Edit blueprint settings for ${label}`}
                               >
                                 <Blueprint size={14} />
                               </WorkshopIconButton>
@@ -374,7 +421,8 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                             <WorkshopIconButton
                               danger
                               onClick={() => setDeleteTarget({ name: gk.name, resourceTitle: gk.resourceTitle })}
-                              aria-label="Delete connection"
+                              className="min-h-10 min-w-10"
+                              aria-label={`Delete connection for ${label}`}
                             >
                               <Trash size={14} />
                             </WorkshopIconButton>
@@ -389,7 +437,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
           )}
         </section>
 
-        {!loading && hooks.length > 0 && (
+        {!loading && !loadFailed && hooks.length > 0 && (
           <section className="mt-8">
             <div className="mb-3">
               <h2 className="m-0 text-[17px] leading-6 font-medium tracking-[-0.35px] text-kumo-default">
@@ -413,7 +461,7 @@ export default function Connections({ overseer, gadget, chatId, authenticatedApi
                     {isDeleting ? (
                       <div className="flex flex-wrap items-center gap-3">
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[13px] leading-[18px] font-medium tracking-[-0.25px] text-kumo-danger">
+                          <p className="break-words text-sm font-medium text-kumo-danger">
                             Delete hook "{hook.description.title}"?
                           </p>
                           <p className="truncate text-[12px] leading-4 font-normal tracking-[-0.2px] text-kumo-subtle">

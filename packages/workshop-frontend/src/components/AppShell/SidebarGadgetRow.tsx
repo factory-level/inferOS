@@ -79,7 +79,7 @@ export default function SidebarGadgetRow({
       }}
       title={collapsed ? gadget.title || 'Untitled workspace' : undefined}
     >
-      <div className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-kumo-fill text-[10px] font-medium text-kumo-subtle">
+      <div className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-kumo-fill text-[10px] font-medium text-kumo-default">
         <span aria-hidden="true">{initials(gadget.title)}</span>
         {collapsed && unreadMessages > 0 && <span
           role="img"

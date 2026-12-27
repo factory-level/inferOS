@@ -193,3 +193,37 @@ it.each([
   await renderConnections(overseer, { gadget: reconnected, chatId: 1 })
   expect(reconnected.bindWithSuggestedName).not.toHaveBeenCalled()
 })
+
+it('distinguishes a failed load from no bindings and retries the read', async () => {
+  const { overseer } = workspace()
+  const listBindings = vi.fn<GadgetClient['listBindings']>().mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce([
+    { resourceTitle: 'Depot', vendorId: 'storage', name: 'DEPOT_FILES', target: 3 },
+  ])
+  const gadget = { ...gadgetStub(async () => 'UNUSED'), listBindings }
+  await renderConnections(overseer, { gadget })
+
+  const retry = document.querySelector<HTMLButtonElement>('[role="alert"] button')
+  expect(retry).not.toBeNull()
+  expect(document.body.textContent).not.toContain('No connected resources')
+  await act(async () => retry!.click())
+  expect(listBindings).toHaveBeenCalledTimes(2)
+  expect(document.querySelector('[role="alert"]')).toBeNull()
+  expect(document.body.textContent).toContain('DEPOT_FILES')
+})
+
+it('discards a late response from another chat and keeps both product bindings legible', async () => {
+  const { overseer } = workspace()
+  const old = deferred<Awaited<ReturnType<GadgetClient['listBindings']>>>()
+  const listBindings = vi.fn<GadgetClient['listBindings']>().mockReturnValueOnce(old.promise).mockResolvedValueOnce([
+    { resourceTitle: 'inferlab', vendorId: 'inferlabops', name: 'INFERLAB', target: 8 },
+    { resourceTitle: 'inferCRM', vendorId: 'inferlabops', name: 'INFERCRM', target: 9 },
+  ])
+  const gadget = { ...gadgetStub(async () => 'NOT_USED'), listBindings }
+  await renderConnections(overseer, { gadget, chatId: 3 })
+  await renderConnections(overseer, { gadget, chatId: 4 })
+  await old.resolve([{ resourceTitle: 'Old chat', vendorId: 'storage', name: 'OTHER_FILES', target: 5 }])
+  expect(document.body.textContent).not.toContain('OTHER_FILES')
+  expect([...document.querySelectorAll('code')].map(tag => tag.textContent)).toEqual(['INFERLAB', 'INFERCRM'])
+  expect(document.querySelectorAll('[aria-label="Connected resources"] img')).toHaveLength(2)
+  expect(document.querySelector('[aria-label="Delete connection for inferCRM"]')).not.toBeNull()
+})

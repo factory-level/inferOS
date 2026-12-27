@@ -72,7 +72,7 @@ export const prepareCustomerSession = async (api: RpcStub<PublicApi>, config: Se
   const { url, nonce, attempt } = await api.startGatekeeperLogin('inferlab', { chooseAccount: false, silentOnly: true })
   try {
     sessionStorage.setItem(FLOW_KEY, JSON.stringify({ nonce, returnTo: safePath(path), createdAt: Date.now() }))
-    location.assign(url)
+    location.replace(url)
     return false
   } finally {
     attempt[Symbol.dispose]()

@@ -1,6 +1,7 @@
+import { SetupProgress } from './features/onboarding/SetupProgress'
 import { CustomerAppSwitcher } from './features/navigation/CustomerAppSwitcher'
 import { logRpcFailure } from './rpcErrors'
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useLayoutEffect, type FocusEvent } from 'react'
 import { Switch, useKumoToastManager } from '@cloudflare/kumo'
 import { useAuthenticatedApi } from './AuthContext'
 import {
@@ -64,6 +65,12 @@ interface VendorEntry {
 
 // ─── component ──────────────────────────────────────────────────────────────────
 
+const revealChoice = (event: FocusEvent<HTMLButtonElement>) => {
+  if (event.currentTarget.matches(':focus-visible')) {
+    event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+}
+
 export default function OnboardingWizard({
   onComplete,
 }: {
@@ -77,7 +84,6 @@ export default function OnboardingWizard({
 
   // Wizard state
   const [step, setStep] = useState(0) // 0 = avatar, 1 = model, 2 = connections
-  const [mounted, setMounted] = useState(false)
   const [finishing, setFinishing] = useState(false)
 
   // Profile state
@@ -107,11 +113,6 @@ export default function OnboardingWizard({
   const [ambientVendors, setAmbientVendors] = useState<GatekeeperVendorInfo[]>([])
   const [ambientLoading, setAmbientLoading] = useState(true)
   const [switchedOffAmbientIds, setSwitchedOffAmbientIds] = useState<ReadonlySet<string>>(new Set())
-
-  // Entrance animation
-  useEffect(() => {
-    requestAnimationFrame(() => setMounted(true))
-  }, [])
 
   // Revoke avatar blob URL on unmount to prevent memory leak
   useEffect(() => {
@@ -311,6 +312,33 @@ export default function OnboardingWizard({
     : TOTAL_STEPS_WITH_CONNECTIONS - 1
   const showcaseStep = totalSteps - 1
 
+  // Keep offscreen steps mounted for the slide animation without letting their
+  // content push the current step's controls down or take keyboard focus.
+  const scroller = useRef<HTMLDivElement>(null)
+  const activePanel = useRef<HTMLDivElement>(null)
+  const priorStep = useRef(step)
+  useLayoutEffect(() => {
+    if (step === priorStep.current) return
+    priorStep.current = step
+    const heading = activePanel.current?.querySelector('h2')
+    const viewport = scroller.current
+    if (!heading || !viewport) return
+    heading.focus({ preventScroll: true })
+    const bounds = heading.getBoundingClientRect()
+    const visible = viewport.getBoundingClientRect()
+    if (bounds.top < visible.top || bounds.bottom > visible.bottom) {
+      viewport.scrollTop += bounds.top - visible.top - 32
+    }
+  }, [step])
+
+  const panelProps = (index: number) => ({
+    ref: step === index ? activePanel : undefined,
+    inert: step !== index ? true : undefined,
+    className: step === index
+      ? 'w-full flex-shrink-0 p-[min(1.25rem,5vw)] sm:p-[min(2rem,5vw)] lg:py-10'
+      : 'h-0 w-full flex-shrink-0 overflow-hidden',
+  })
+
   useEffect(() => {
     setStep((currentStep) => Math.min(currentStep, showcaseStep))
   }, [showcaseStep])
@@ -375,27 +403,9 @@ export default function OnboardingWizard({
   return (
     <>
     {/* visual-viewport-fixed already insets by the safe areas, so plain padding suffices. */}
-    <div className="visual-viewport-fixed dotted-bg flex items-start justify-center overflow-y-auto bg-kumo-base p-4 sm:py-8">
-      {/* Soft radial glow at the top for depth */}
-      <div
-        className="absolute inset-x-0 top-0 h-[50vh] pointer-events-none"
-        style={{
-          background:
-            'radial-gradient(ellipse 60% 60% at 50% 0%, color-mix(in srgb, var(--color-kumo-brand) 8%, transparent) 0%, transparent 70%)',
-        }}
-      />
-
-      <div
-        className={`relative my-auto w-full max-w-lg transition-all duration-500 ease-out ${
-          mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
-        }`}
-      >
-        {/* Gadgets brand */}
-        <div
-          className={`mb-6 flex items-center justify-center gap-2 transition-all duration-500 sm:mb-10 ${
-            mounted ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-1'
-          }`}
-        >
+    <div ref={scroller} className="visual-viewport-fixed flex items-start justify-center overflow-y-auto bg-kumo-tint p-[min(1rem,5vw)] sm:py-8">
+      <div className="relative my-auto w-full max-w-lg wrap-anywhere lg:max-w-5xl">
+        <div className="mb-4 flex items-center justify-center gap-2 sm:mb-6">
           <CustomerAppSwitcher fallback={<>
           <SiteLogo size={22}>
             <Hexagon size={22} className="text-kumo-brand" weight="bold" />
@@ -406,66 +416,34 @@ export default function OnboardingWizard({
           </>} />
         </div>
 
-        {/* Header */}
-        <div className="mb-6 text-center sm:mb-8">
-          <h1
-            className={`text-3xl font-semibold text-kumo-default tracking-tight transition-all duration-500 delay-100 ${
-              mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
-            }`}
-          >
-            Let&apos;s set you up
-          </h1>
-          <p
-            className={`mt-2 text-sm text-kumo-subtle transition-all duration-500 delay-200 ${
-              mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
-            }`}
-          >
-            Just a few things before you start building
-          </p>
-        </div>
-
-        {/* Step indicator */}
-        <div className="mb-6 flex items-center justify-center gap-2 sm:mb-8">
-          {Array.from({ length: totalSteps }).map((_, i) => (
-            <div
-              key={i}
-              className={`h-1.5 rounded-full transition-all duration-400 ${
-                i === step
-                  ? 'w-8 bg-kumo-brand'
-                  : i < step
-                    ? 'w-4 bg-kumo-brand/40'
-                    : 'w-4 bg-kumo-line'
-              }`}
-            />
-          ))}
-        </div>
-
-        {/* Step content — sliding panel */}
-        <div className="overflow-hidden rounded-2xl border border-kumo-line bg-kumo-elevated shadow-xl shadow-black/[0.04]">
+        <div className="grid min-w-0 gap-4 sm:gap-5 lg:grid-cols-[minmax(0,4fr)_minmax(0,5fr)] lg:gap-0 lg:overflow-hidden lg:rounded-2xl lg:border lg:border-kumo-line lg:bg-kumo-elevated lg:shadow-sm">
+          <SetupProgress step={step} connections={showConnectionsStep} />
+          <div className="@container flex min-w-0 flex-col justify-between overflow-clip rounded-2xl border border-kumo-line bg-kumo-base shadow-sm lg:rounded-none lg:border-0 lg:border-l lg:shadow-none">
           <div
-            className="flex transition-transform duration-400 ease-[cubic-bezier(0.25,0.1,0.25,1)]"
+            className="flex motion-safe:transition-transform motion-safe:duration-300 ease-out"
             style={{ transform: `translateX(-${step * 100}%)` }}
           >
             {/* ── Step 0: Profile ───────────────────────────────────────────── */}
-            <div className="min-h-[320px] w-full flex-shrink-0 p-5 sm:min-h-[420px] sm:p-8">
-              <h2 className="text-lg font-medium text-kumo-default mb-1">
+            <div {...panelProps(0)}>
+              <h2 tabIndex={-1} className="text-xl font-semibold tracking-tight text-kumo-default mb-1.5 lg:text-2xl">
                 Create your profile
               </h2>
-              <p className="text-sm text-kumo-subtle mb-12">
-                This is how you&apos;ll appear in conversations
+              <p className="text-sm text-kumo-subtle mb-4 sm:mb-6">
+                Your team sees this name and photo in conversations.
               </p>
 
               {/* Avatar + Display name side by side */}
-              <div className="flex flex-col items-start gap-5 min-[380px]:flex-row">
+              <div className="flex flex-col items-start gap-3 @min-[17rem]:flex-row sm:gap-5">
                 {/* Avatar */}
                 <div className="flex flex-col items-center flex-shrink-0">
                   <button
                     type="button"
+                    aria-label={avatarPreview ? 'Change photo' : 'Add photo'}
                     onClick={() => fileInputRef.current?.click()}
                     onDrop={handleDrop}
                     onDragOver={(e) => e.preventDefault()}
                     className={`
-                      relative w-20 h-20 rounded-full border-2 border-dashed
+                      relative size-14 sm:size-20 rounded-full border-2 border-dashed
                       transition-all duration-200 group cursor-pointer
                       ${avatarPreview
                         ? 'border-kumo-brand/50 hover:border-kumo-brand'
@@ -487,7 +465,7 @@ export default function OnboardingWizard({
                       </>
                     ) : (
                       <div className="flex flex-col items-center justify-center h-full">
-                        <Camera size={22} className="text-kumo-inactive group-hover:text-kumo-subtle transition-colors" />
+                        <Camera size={22} className="text-kumo-subtle group-hover:text-kumo-default transition-colors" />
                       </div>
                     )}
                     {avatarProcessing && (
@@ -509,13 +487,13 @@ export default function OnboardingWizard({
                       e.target.value = ''
                     }}
                   />
-                  <p className="text-xs text-kumo-inactive mt-1.5">
+                  <p className="text-xs text-kumo-subtle mt-1.5">
                     {avatarPreview ? 'Change' : 'Add photo'}
                   </p>
                 </div>
 
                 {/* Name + camera shortcut */}
-                <div className="flex-1 min-w-0 pt-1">
+                <div className="w-full flex-1 min-w-0 pt-1">
                   <label
                     htmlFor="onboarding-display-name"
                     className="block text-xs font-medium text-kumo-subtle mb-1.5"
@@ -527,7 +505,7 @@ export default function OnboardingWizard({
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="How should we call you?"
+                    placeholder="Name your team will see"
                     className="w-full rounded-lg border border-kumo-line bg-kumo-base px-3 py-2.5 text-[16px] text-kumo-default transition-colors placeholder:text-kumo-inactive focus:border-kumo-brand focus:outline-none sm:text-sm"
                   />
                 </div>
@@ -535,13 +513,13 @@ export default function OnboardingWizard({
             </div>
 
             {/* ── Step 1: Model selection ───────────────────────────────────── */}
-            <div className="min-h-[320px] w-full flex-shrink-0 p-5 sm:min-h-[420px] sm:p-8">
+            <div {...panelProps(1)}>
               <div>
-                <h2 className="text-lg font-medium text-kumo-default mb-1">
+                <h2 tabIndex={-1} className="text-xl font-semibold tracking-tight text-kumo-default mb-1.5 lg:text-2xl">
                   Choose your model
                 </h2>
-                <p className="text-sm text-kumo-subtle mb-6">
-                  Pick the AI model you&apos;d like to use by default
+                <p className="text-sm text-kumo-subtle mb-4 sm:mb-6">
+                  Choose a default for new conversations.
                 </p>
 
                 {modelsLoading ? (
@@ -554,9 +532,12 @@ export default function OnboardingWizard({
                       {models.map((model) => (
                         <button
                           key={model.id}
+                          aria-pressed={selectedModelId === model.id}
+                          onFocus={revealChoice}
                           onClick={() => setSelectedModelId(model.id)}
                           className={`
-                            w-full flex items-center gap-3 px-4 py-3 rounded-xl border text-left
+                            w-full flex items-center gap-3 px-[min(1rem,4vw)] py-3 rounded-xl border text-left
+                            focus-visible:-outline-offset-3 @max-[16rem]:flex-col-reverse @max-[16rem]:items-start
                             transition-all duration-150
                             ${selectedModelId === model.id
                               ? 'border-kumo-brand bg-kumo-brand/5 ring-1 ring-kumo-brand/20'
@@ -565,22 +546,23 @@ export default function OnboardingWizard({
                           `}
                         >
                           <div
+                            aria-hidden="true"
                             className={`
-                              w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold
+                              w-8 h-8 shrink-0 rounded-lg flex items-center justify-center text-xs font-bold @max-[16rem]:hidden
                               transition-colors duration-150
                               ${selectedModelId === model.id
-                                ? 'bg-kumo-brand text-kumo-inverse'
+                                ? 'bg-kumo-contrast text-kumo-inverse'
                                 : 'bg-kumo-tint text-kumo-subtle'
                               }
                             `}
                           >
                             {model.name[0]?.toUpperCase()}
                           </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-medium text-kumo-default truncate">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium text-kumo-default">
                               {model.name}
                             </p>
-                            <p className="text-xs text-kumo-subtle truncate">
+                            <p className="text-xs text-kumo-subtle">
                               {model.description ?? model.id}
                             </p>
                           </div>
@@ -599,7 +581,7 @@ export default function OnboardingWizard({
                           <p className="text-sm text-kumo-subtle mb-1">
                             {canAddModels ? 'No models configured yet' : 'No models available yet'}
                           </p>
-                          <p className="text-xs text-kumo-inactive">
+                          <p className="text-xs text-kumo-subtle">
                             {canAddModels
                               ? 'Add a model to get started'
                               : 'Your deployment’s administrator provides the models'}
@@ -623,13 +605,13 @@ export default function OnboardingWizard({
             </div>
 
             {/* ── Step 2: Connections ───────────────────────────────────────── */}
-            <div className={`min-h-[320px] w-full flex-shrink-0 p-5 sm:min-h-[420px] sm:p-8 ${showConnectionsStep ? '' : 'hidden'}`}>
+            <div {...(showConnectionsStep ? panelProps(CONNECTIONS_STEP) : { hidden: true })}>
               <div>
-                <h2 className="text-lg font-medium text-kumo-default mb-1">
+                <h2 tabIndex={-1} className="text-xl font-semibold tracking-tight text-kumo-default mb-1.5 lg:text-2xl">
                   Connect your services
                 </h2>
-                <p className="text-sm text-kumo-subtle mb-6">
-                  Link your accounts so your gadgets can access them. You can always add more later.
+                <p className="text-sm text-kumo-subtle mb-4 sm:mb-6">
+                  Connect only the accounts you need. You can add more later.
                 </p>
 
                 {connectionsLoading ? (
@@ -637,7 +619,7 @@ export default function OnboardingWizard({
                     <div className="w-6 h-6 border-2 border-kumo-brand border-t-transparent rounded-full animate-spin" />
                   </div>
                 ) : vendors.length > 0 && (
-                  <div className="grid max-h-64 grid-cols-1 gap-2 overflow-y-auto pr-1 min-[360px]:grid-cols-2">
+                  <div className="grid max-h-64 grid-cols-[repeat(auto-fit,minmax(min(100%,12.5rem),1fr))] gap-2 overflow-y-auto pr-1">
                     {sortedVendors.map((vendor) => {
                       const Logo = logoComponents[vendor.logoKey]
                       const isConnected = connectedVendorIds.has(vendor.id)
@@ -645,10 +627,11 @@ export default function OnboardingWizard({
                       return (
                         <button
                           key={vendor.id}
+                          onFocus={revealChoice}
                           onClick={() => !isConnected && !isConnecting && handleConnect(vendor.id)}
                           disabled={isConnected || isConnecting}
                           className={`
-                            flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left
+                            flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left focus-visible:-outline-offset-3
                             transition-all duration-150
                             ${isConnected
                               ? 'border-kumo-brand/40 bg-kumo-brand/5 cursor-default'
@@ -659,7 +642,8 @@ export default function OnboardingWizard({
                           `}
                         >
                           <div
-                            className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0"
+                            aria-hidden="true"
+                            className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 @max-[16rem]:hidden"
                             style={{ backgroundColor: getVendorIconBackground(vendor.id, resolvedThemeMode) }}
                           >
                             {Logo ? (
@@ -670,11 +654,11 @@ export default function OnboardingWizard({
                               </span>
                             )}
                           </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-medium text-kumo-default truncate">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium text-kumo-default">
                               {vendor.description.displayName}
                             </p>
-                            <p className="text-xs text-kumo-subtle truncate">
+                            <p className="text-xs text-kumo-subtle">
                               {isConnected ? 'Connected' : isConnecting ? 'Connecting...' : 'Not connected'}
                             </p>
                           </div>
@@ -702,25 +686,25 @@ export default function OnboardingWizard({
                   />
                 )}
 
-                <p className="text-xs text-kumo-inactive mt-4 text-center">
+                <p className="text-xs text-kumo-subtle mt-4 text-center">
                   Optional &middot; you can manage connections any time
                 </p>
               </div>
             </div>
 
             {/* ── Final step: What you can do ────────────────────────────────── */}
-            <div className="min-h-[320px] w-full flex-shrink-0 p-5 sm:min-h-[420px] sm:p-8">
+            <div {...panelProps(showcaseStep)}>
               <ShowcaseStep active={step === showcaseStep} siteName={siteName} canAddModels={canAddModels} />
             </div>
           </div>
 
           {/* Fixed footer — stays put across all steps */}
-          <div className="flex items-center justify-between gap-3 border-t border-kumo-line bg-kumo-elevated px-5 py-4 sm:px-8 sm:py-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-line bg-kumo-elevated px-[min(1.25rem,5vw)] py-4 sm:px-[min(2rem,5vw)] sm:py-5">
             {/* Back button (hidden on first step) */}
             {step > 0 ? (
               <button
                 onClick={goBack}
-                className="text-sm text-kumo-subtle hover:text-kumo-default transition-colors"
+                className="min-h-11 rounded-lg px-2 text-sm font-medium text-kumo-default hover:bg-kumo-tint transition-colors"
               >
                 Back
               </button>
@@ -728,17 +712,17 @@ export default function OnboardingWizard({
               <span />
             )}
 
-            <div className="flex items-center gap-3">
+            <div className="ml-auto flex min-w-0 max-w-full items-center gap-3">
               {/* Primary action */}
               {step < totalSteps - 1 ? (
                 <button
                   onClick={goNext}
                   disabled={!canGoNext}
                   className={`
-                    flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-lg
+                    flex min-h-11 min-w-0 justify-center items-center gap-2 px-[min(1.25rem,5vw)] py-2.5 text-sm font-medium rounded-lg
                     transition-all duration-150
                     ${canGoNext
-                      ? 'text-kumo-inverse bg-kumo-brand hover:bg-kumo-brand-hover'
+                      ? 'text-kumo-inverse bg-kumo-contrast enabled:hover:bg-kumo-strong'
                       : 'text-kumo-inactive bg-kumo-tint cursor-not-allowed'
                     }
                   `}
@@ -751,10 +735,10 @@ export default function OnboardingWizard({
                   onClick={handleFinish}
                   disabled={finishing}
                   className={`
-                    flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-lg
+                    flex min-h-11 min-w-0 justify-center items-center gap-2 px-[min(1.25rem,5vw)] py-2.5 text-sm font-medium rounded-lg
                     transition-all duration-150
                     ${!finishing
-                      ? 'text-kumo-inverse bg-kumo-brand hover:bg-kumo-brand-hover'
+                      ? 'text-kumo-inverse bg-kumo-contrast enabled:hover:bg-kumo-strong'
                       : 'text-kumo-inactive bg-kumo-tint cursor-not-allowed'
                     }
                   `}
@@ -776,7 +760,7 @@ export default function OnboardingWizard({
           </div>
         </div>
       </div>
-
+      </div>
     </div>
 
     {/* Add Model Modal — outside the wizard's inner content so it's not
@@ -810,26 +794,27 @@ const AmbientToolList = ({
   <div className="mt-6">
     <h3 className="text-sm font-medium text-kumo-default">Built-in tools</h3>
     <p className="mb-3 mt-0.5 text-xs text-kumo-subtle">
-      These turn on in every workspace when you finish. You can turn them off on the Gatekeepers page.
+      Selected tools turn on in every workspace when you finish. You can change this in Gatekeepers.
     </p>
     <ul className="divide-y divide-kumo-line rounded-xl border border-kumo-line">
       {vendors.map(({ id, description }) => (
-        <li key={id} className="flex items-center gap-2.5 px-3 py-2.5">
+        <li key={id} className="flex items-center gap-2.5 px-3 py-2.5 @max-[16rem]:flex-wrap">
           <GatekeeperIcon
             vendorId={id}
             fallbackText={description.displayName}
             logoUrl={description.logo?.url}
             color={description.color}
           />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium text-kumo-default">
+          <div className="min-w-0 flex-1 @max-[16rem]:order-last @max-[16rem]:basis-full">
+            <p className="text-sm font-medium text-kumo-default">
               {description.displayName}
             </p>
             {description.tagline && (
-              <p className="truncate text-xs text-kumo-subtle">{description.tagline}</p>
+              <p className="text-xs text-kumo-subtle">{description.tagline}</p>
             )}
           </div>
           <Switch
+            className="shrink-0 @max-[16rem]:ml-auto"
             aria-label={description.displayName}
             checked={!switchedOffIds.has(id)}
             onCheckedChange={(on) => onToggle(id, on)}
@@ -907,7 +892,7 @@ function ShowcaseStep({ active, siteName, canAddModels }: {
   return (
     <div>
       <div className="text-center mb-6">
-        <h2 className="text-lg font-medium text-kumo-default mb-1">
+        <h2 tabIndex={-1} className="text-xl font-semibold tracking-tight text-kumo-default mb-1.5 lg:text-2xl">
           You&apos;re all set
         </h2>
         <p className="text-sm text-kumo-subtle">
@@ -922,7 +907,7 @@ function ShowcaseStep({ active, siteName, canAddModels }: {
             <div
               key={feature.title}
               className={`
-                flex items-start gap-3 p-3.5 rounded-xl border border-kumo-line bg-kumo-base
+                flex items-start gap-3 p-[min(0.875rem,4vw)] rounded-xl border border-kumo-line bg-kumo-base
                 transition-all ease-out
                 ${revealed
                   ? 'opacity-100 translate-x-0'
@@ -935,7 +920,7 @@ function ShowcaseStep({ active, siteName, canAddModels }: {
               }}
             >
               <div
-                className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${feature.iconBg}`}
+                className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 @max-[16rem]:hidden ${feature.iconBg}`}
               >
                 <Icon size={18} className={feature.iconColor} weight="fill" />
               </div>

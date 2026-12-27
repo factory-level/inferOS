@@ -461,8 +461,8 @@ export default function GadgetEditor() {
   const { authenticatedApi, currentUser, isCurrentUserConfirmed } = useAuthenticatedApi()
   const publicApi = useRpcStub()
 
-  const { chat: chatParam, w: workpieceParam, showChat: showChatParam } =
-    useSearch({ strict: false }) as { chat?: number; w?: number; showChat?: true }
+  const { chat: chatParam, w: workpieceParam, showChat: showChatParam, showConnections } =
+    useSearch({ strict: false }) as { chat?: number; w?: number; showChat?: true; showConnections?: true }
   const urlChatId = chatParam !== undefined ? chatParam : null
   const urlWorkpieceId = workpieceParam !== undefined ? workpieceParam : null
 
@@ -1185,6 +1185,21 @@ export default function GadgetEditor() {
     setGadgetToDelete(null)
   }, [id])
 
+  useEffect(() => {
+    if (!showConnections || !layoutModeReady || !id || metadata?.id !== id || isUseOnly ||
+        urlWorkpieceId === null || selectedGadgetId !== urlWorkpieceId) return
+    exitGadgetFullscreen()
+    handleTabSelect('connections')
+    setWorkspaceVisibility('open', selectedGadgetId)
+    navigate({
+      to: '/workspace/$id',
+      params: { id },
+      search: (prev: Record<string, unknown>) => ({ ...prev, showConnections: undefined }),
+      replace: true,
+    })
+  }, [showConnections, layoutModeReady, id, metadata?.id, isUseOnly, urlWorkpieceId, selectedGadgetId,
+    exitGadgetFullscreen, handleTabSelect, setWorkspaceVisibility, navigate])
+
   // ?showChat (a notification's "Open task") asks to see the chat, not merely select it: full-screen
   // preview covers it, and on a phone so does the pane. Declared after the reset above, so arriving
   // from another workspace beats its stored view; dropped once honoured, so the next request for
@@ -1671,7 +1686,7 @@ export default function GadgetEditor() {
       <GadgetEditorBar>
         <TopBarNotice />
         {/* Left: logo / title */}
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
           <CustomerAppSwitcher collapsed fallback={<Link
             to="/"
             aria-label="Home"
@@ -1682,7 +1697,7 @@ export default function GadgetEditor() {
             </SiteLogo>
           </Link>} />
 
-          <span className="text-kumo-inactive flex-shrink-0">/</span>
+          <span aria-hidden="true" className="hidden text-kumo-inactive flex-shrink-0 sm:inline">/</span>
 
           {isEditingTitle ? (
             <div className="flex min-w-0 items-center gap-1">
@@ -2283,7 +2298,7 @@ export default function GadgetEditor() {
             <div className={activeTab === 'connections' ? 'h-full overflow-auto' : 'hidden'}>
               {overseer && selectedGadgetStub ? (
                 <Connections
-                  key={selectedGadgetId}
+                  key={`${id}:${selectedGadgetId}`}
                   overseer={overseer.stub}
                   gadget={selectedGadgetStub}
                   chatId={effectiveSelectedChatId ?? undefined}

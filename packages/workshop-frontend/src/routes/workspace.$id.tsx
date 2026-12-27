@@ -9,6 +9,7 @@ type GadgetSearch = {
   // Show the chat even where the workspace pane hides it (a notification's "Open task" asks for
   // this). The editor drops it once honoured.
   showChat?: true
+  showConnections?: true
 }
 
 function parseIntParam(value: unknown): number | undefined {
@@ -28,5 +29,7 @@ export const Route = createFileRoute('/workspace/$id')({
       : undefined,
     w: parseIntParam(search.w),
     showChat: search.showChat === true || undefined,
+    showConnections: search.showChat !== true && search.showConnections === true
+      && parseIntParam(search.w) !== undefined ? true : undefined,
   }),
 })

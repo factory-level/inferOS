@@ -344,22 +344,24 @@ export const ChatComposer = ({
     return () => cancelAnimationFrame(frame);
   }, [autoFocus, draftPresentationRequest, minRows, newChat]);
 
-  // Seed the composer from an external suggestion (Home task cards). Re-runs whenever the nonce
-  // changes so picking the same suggestion twice still works. Focus + move the cursor to the end.
+  const appliedSeed = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (seedNonce === undefined) return;
+    if (seedNonce === undefined || !seedText || appliedSeed.current === seedNonce) return;
+    appliedSeed.current = seedNonce;
+    const draft = getDocumentSnapshot().document;
+    const text = draft.text.length === 0
+      ? seedText
+      : draft.text + (draft.text.endsWith("\n") ? "" : "\n\n") + seedText;
     recordDraftEdit();
-    const text = seedText ?? "";
-    replaceComposerDocument({ text, capsules: [], formats: [], command: null });
+    replaceComposerDocument({ ...draft, text });
     requestAnimationFrame(() => {
       const ta = composerTextareaRef.current;
-      if (!ta) return;
+      if (!ta || ta.value !== text) return;
       ta.focus();
       ta.setSelectionRange(text.length, text.length);
       resizeTextarea(ta);
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seedNonce]);
+  }, [seedNonce, seedText, getDocumentSnapshot, recordDraftEdit, replaceComposerDocument, resizeTextarea]);
   const capsulesRef = useRef(capsules);
   capsulesRef.current = capsules;
   // Reset overlay selection when the overlay appears or changes URL, preferring a connected account
@@ -711,7 +713,7 @@ export const ChatComposer = ({
     // captured-log floating chip with z-10, the textarea/mirror with z-[1])
     // so they can't paint on top of body-level portaled popovers like the
     // model picker dropdown opening above the composer.
-    <div className="relative isolate px-2 py-2 sm:px-4 sm:py-4">
+    <div className={newChat ? "relative isolate" : "relative isolate px-2 py-2 sm:px-4 sm:py-4"}>
       <input
         ref={attachmentInputRef}
         type="file"
@@ -799,9 +801,9 @@ export const ChatComposer = ({
             />
             <textarea
               value={inputValue}
-              role="combobox"
+              aria-label="Message"
               aria-autocomplete="list"
-              aria-expanded={slashCommandPicker.open}
+              aria-haspopup="listbox"
               aria-controls={slashCommandPicker.open ? slashCommandPicker.listboxId : undefined}
               aria-activedescendant={slashCommandPicker.activeDescendant}
               onChange={(e) => {
@@ -947,14 +949,14 @@ export const ChatComposer = ({
                   syncMirrorScroll(el);
                 }
               }}
-              className={`relative z-[1] w-full resize-none border-none bg-transparent p-0 text-[16px] leading-[22px] outline-none placeholder:text-kumo-inactive disabled:cursor-not-allowed sm:text-[14px] ${composerTextareaClass}`}
+              className={`relative z-[1] w-full resize-none border-none bg-transparent p-0 text-[16px] leading-[22px] outline-none placeholder:text-kumo-subtle disabled:cursor-not-allowed sm:text-[14px] ${composerTextareaClass}`}
             />
           </div>
         </div>
 
         {/* Footer row: connection/options left, model + send right */}
         <div className="flex items-center justify-between gap-1.5 px-3 pb-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          <div className="flex shrink-0 items-center gap-1.5">
             <ComposerAddMenu
               anchorRef={promptCardRef}
               catalogVersion={catalogVersion}

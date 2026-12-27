@@ -80,6 +80,46 @@ async function openConnectionsStep() {
   await click(/^Next$/)
 }
 
+describe('OnboardingWizard profile', () => {
+  it('names the photo picker and removes it from keyboard navigation on later steps', async () => {
+    fakeApi()
+    await view.render(<OnboardingWizard onComplete={() => {}} />)
+    const photo = document.querySelector('button[aria-label="Add photo"]')
+    expect(photo).toBeTruthy()
+    expect(photo?.closest('[inert]')).toBeNull()
+    await click(/^Next$/)
+    expect(photo?.closest('[inert]')).toBeTruthy()
+    await click(/^Back$/)
+    expect(photo?.closest('[inert]')).toBeNull()
+  })
+})
+
+const focusedHeading = () => document.activeElement?.matches('h2')
+  ? document.activeElement.textContent?.trim()
+  : undefined
+
+describe('OnboardingWizard navigation', () => {
+  it('moves focus to each new heading and back to the previous step', async () => {
+    const api = fakeApi()
+    await view.render(<OnboardingWizard onComplete={() => {}} />)
+    await click(/^Next$/)
+    expect(focusedHeading()).toBe('Choose your model')
+    await click(/^Next$/)
+    await api.discovery.resolve(tools)
+    expect(focusedHeading()).toBe('Connect your services')
+    await flipSwitch('Web Search')
+    await click(/^Next$/)
+    expect(focusedHeading()).toBe("You're all set")
+    await click(/^Back$/)
+    expect(focusedHeading()).toBe('Connect your services')
+    expect(document.querySelector('[aria-label="Web Search"]')?.getAttribute('aria-checked')).toBe('false')
+    await click(/^Back$/)
+    await click(/^Back$/)
+    expect(focusedHeading()).toBe('Create your profile')
+    expect(api.completeOnboarding).not.toHaveBeenCalled()
+  })
+})
+
 describe('OnboardingWizard built-in tools', () => {
   it('keeps the user on Connections until the tools load, then turns on only those left on',
       async () => {
