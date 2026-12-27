@@ -1917,6 +1917,34 @@ describe("business events (FAC-408)", () => {
       grantRevoked.add("owner");
       expect(await attention("open", ownerS, issue)).toBeNull();
     });
+
+    // InferOS ships before InferOps serves v2 (inferops#3244): the issue can't open yet, and every
+    // version 1 record still does.
+    it("an InferOps without the v2 resolver refuses the issue and still opens version 1 records", async () => {
+      const owner = await connect("owner");
+      const ownerS = (await hooks().subjectOf(owner.label))!;
+      const realFetch = globalThis.fetch;
+      const asked: string[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
+        const { pathname } = new URL(typeof input === "string" ? input : (input as Request).url);
+        if (pathname.startsWith("/resources/")) asked.push(pathname);
+        return pathname === "/resources/resolve/v2"
+          ? Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 })
+          : realFetch(input, init);
+      });
+      expect(await attention("open", ownerS, { tenantId: COMPANY, kind: "project/location", id: LOC }))
+        .toEqual({ url: `https://work.example.test/r/project/location/${LOC}` });
+      expect(await attention("open", ownerS, { tenantId: COMPANY, kind: "project/project", id: PROJECT }))
+        .toEqual({ url: `https://work.example.test/r/project/project/${PROJECT}` });
+      expect(asked).toEqual(["/resources/resolve", "/resources/resolve"]);
+      expect(await attention("open", ownerS, issue)).toBeNull();
+      // Never retried on version 1, which would answer for a kind it doesn't know.
+      expect(new Set(asked.slice(2))).toEqual(new Set(["/resources/resolve/v2"]));
+      // Still theirs, so the reminder stays and opens once InferOps serves v2.
+      expect(await attention("visible", ownerS, [issue])).toEqual([true]);
+      vi.stubGlobal("fetch", realFetch);
+      expect(await attention("open", ownerS, issue)).toMatchObject({ url: expect.stringContaining("/r?ref=") });
+    });
     const intent = (sourceEventId: string, reason = "work_item_changed", target: Record<string, unknown> = issue) => ({
       v: 2, sourceEventId, reason, target,
       audience: { kind: "permission-holders", workspaceId: WS, permission: "issue:read" },
