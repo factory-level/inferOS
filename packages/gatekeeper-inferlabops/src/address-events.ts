@@ -332,7 +332,8 @@ export class AddressEvents {
     if (!sequence(limit) || limit < 1 || limit > 100) throw new AddressEventError("schema");
     let processed = 0;
     const routes = [...this.#routes.values()];
-    for (const r of routes) this.#store.heartbeat(r);
+    // One commit for all routes. On a host's SQLite file each commit waits for the disk and blocks the process.
+    this.#store.atomic(() => { for (const r of routes) this.#store.heartbeat(r); });
     while (processed < limit) {
       let progress = false;
       for (const r of routes) {

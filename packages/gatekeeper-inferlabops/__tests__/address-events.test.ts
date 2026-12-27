@@ -507,3 +507,106 @@ describe("durable delivery fences", () => {
       expect(checks).toEqual([false, true, false, true]);
     }));
 });
+
+/** The real store. It counts transactions, notes which one saved each worker time, and can fail one of those saves. */
+function watched(db: AddressEventDb) {
+  const seen = { open: 0, commits: 0, saves: [] as { id: unknown; commit: number }[], failing: "" };
+  const store: AddressEventDb = {
+    exec: sql => db.exec(sql),
+    prepare: sql => {
+      const statement = db.prepare(sql);
+      return { ...statement, run: (...args) => {
+        if (sql.includes("SET worker_at=?")) {
+          if (args[1] === seen.failing) throw new Error("database or disk is full");
+          seen.saves.push({ id: args[1], commit: seen.open ? seen.commits : 0 });
+        }
+        return statement.run(...args);
+      } };
+    },
+    transactionSync: write => db.transactionSync!(() => {
+      if (seen.open++ === 0) seen.commits++;
+      try { return write(); } finally { seen.open--; }
+    }),
+  };
+  return { seen, store };
+}
+
+describe("worker time", () => {
+  const policy = { ...road, id: "policy", type: "knowledge.published" as const, secret: undefined };
+  const paused = { ...road, id: "paused", type: "knowledge.withdrawn" as const, secret: undefined, enabled: false };
+
+  it("saves every route together, then checks authority, delivers and runs handlers outside any transaction", () =>
+    inStore(async db => {
+      const { seen, store } = watched(db);
+      const outside: Record<string, number[]> = { authorize: [], current: [], deliver: [], handler: [] };
+      const broker: ReturnType<typeof createAddressEvents> = createAddressEvents({
+        ...config(store, [road, policy, paused]),
+        authorize: () => { outside.authorize!.push(seen.open); return true; },
+        current: () => { outside.current!.push(seen.open); return true; },
+        deliver: (r, request) => { outside.deliver!.push(seen.open); return broker.receive(r.id, request); },
+      });
+      broker.subscribe(road.id, "view", () => { outside.handler!.push(seen.open); throw new Error("handler failed"); });
+      broker.subscribe(policy.id, "rule", event => { outside.handler!.push(seen.open); return apply(event); });
+      [road, policy, paused].forEach((r, i) => broker.enqueue(r.id, ref(i + 1)));
+      const before = seen.commits;
+      await broker.drain();
+      const together = [road, policy, paused].map(r => ({ id: r.id, commit: before + 1 }));
+      expect(seen.saves).toEqual(together);
+      const { routes, deliveries } = await broker.inspect(admin);
+      const at = new Date(time).toISOString();
+      expect(routes.map(r => [r.workerAt, r.outstanding, r.paused])).toEqual([[at, 1, false], [at, 0, false], [at, 1, true]]);
+      expect(deliveries.filter(d => d.subscriber).map(d => d.status)).toEqual(["matched", "matched", "retrying", "applied"]);
+      for (const calls of Object.values(outside)) {
+        expect(calls.length).toBeGreaterThan(0);
+        expect(calls.every(open => open === 0)).toBe(true);
+      }
+      // With nothing due, a tick is that one commit and an empty look at each active route.
+      seen.saves = [];
+      const idle = seen.commits;
+      expect(await broker.drain()).toBe(0);
+      expect(seen.saves.map(save => save.commit)).toEqual([idle + 1, idle + 1, idle + 1]);
+      expect(seen.commits).toBe(idle + 3);
+    }));
+
+  it("keeps no new time and claims no work when a save is interrupted, then recovers on the next tick", () =>
+    inStore(async db => {
+      let clock = time;
+      const { seen, store } = watched(db);
+      const broker = createAddressEvents({ ...config(store, [road, policy, paused]), now: () => clock });
+      let effects = 0;
+      broker.subscribe(road.id, "view", event => { effects++; return apply(event); });
+      await broker.drain();
+      broker.enqueue(road.id, ref(1));
+      clock += 1000;
+      const times = async () => (await broker.inspect(admin)).routes.map(r => Date.parse(r.workerAt!) - time);
+      for (seen.failing of [road.id, policy.id, paused.id]) {
+        await expect(broker.drain()).rejects.toThrow("database or disk is full");
+        expect(await times()).toEqual([0, 0, 0]);
+      }
+      expect((await broker.inspect(admin)).deliveries.map(d => d.status)).toEqual(["queued"]);
+      expect(effects).toBe(0);
+      seen.failing = "";
+      expect(await broker.drain()).toBe(2);
+      expect(await times()).toEqual([1000, 1000, 1000]);
+      expect(effects).toBe(1);
+    }));
+
+  it("marks only this worker's own routes, on their current connection", () =>
+    inStore(async db => {
+      let clock = time;
+      const other = { ...policy, id: "other-space", spaceId: "field" };
+      const options = { ...config(db, [road, policy]), now: () => clock };
+      const retired = createAddressEvents(options);
+      const neighbour = createAddressEvents({ ...options, routes: [other] });
+      const worker = createAddressEvents(options);
+      await worker.rebind(admin, road.id, { ...road, generation: road.generation + 1 });
+      const times = async (broker: typeof worker, ctx = admin) =>
+        (await broker.inspect(ctx)).routes.map(r => r.workerAt && Date.parse(r.workerAt) - time);
+      await retired.drain();
+      expect(await times(worker)).toEqual([null, 0]);
+      clock += 1000;
+      await worker.drain();
+      expect(await times(worker)).toEqual([1000, 1000]);
+      expect(await times(neighbour, { ...admin, spaceId: "field" })).toEqual([null]);
+    }));
+});
