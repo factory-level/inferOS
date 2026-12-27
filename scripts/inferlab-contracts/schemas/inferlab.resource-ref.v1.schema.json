@@ -22,7 +22,8 @@
         "knowledge/page",
         "crm/customer",
         "inferos/gadget",
-        "inferos/blueprint"
+        "inferos/blueprint",
+        "inferwork/target"
       ]
     },
     "id": {

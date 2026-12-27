@@ -1,7 +1,7 @@
 {
   "inferops": {
     "repository": "factory-level/inferops",
-    "revision": "66911a46cd2705563b88fc8613229291db1b4134",
+    "revision": "297983f03573e9c7cc3960dfb7abbcd2d80d02f9",
     "path": "lib/ts/contracts"
   },
   "files": {
@@ -36,14 +36,14 @@
     "fixtures/inferlab.workspace-grant.v1.json": "25cce8f7af5f0934520b14ce873aaa796bb93567a8d7ebac314e04c436a32765",
     "schemas/inferlab.application-entry.v1.schema.json": "006ee7ebe601ecd1c2c00137a520e039cefe91f461130d5e350d0abebaf7dc9a",
     "schemas/inferlab.application-origins.v1.schema.json": "89f9863b8c5f52a3fd45187ed2903ef8fab7547d5122c711ecfa555823960ae5",
-    "schemas/inferlab.attention-intent.v1.schema.json": "1013e44048fc94b58b4f469b4f66f1b3ada9650c35f5292277f47bbb18016030",
+    "schemas/inferlab.attention-intent.v1.schema.json": "2dba8fe74e852c4986828aee71a01854a95cdebcaa129ff12dbc4e7f6c05d6c0",
     "schemas/inferlab.attention-intent.v2.schema.json": "c5a7267136ecc7da78d319a4c7551f1fe59217c1161d42fc527992e719aeb8e0",
     "schemas/inferlab.attention-intent.v3.schema.json": "b09cf7badbd88168bac70d04133d848bcd7433ab78991bf3c207bad6276474c4",
-    "schemas/inferlab.attention-item.v1.schema.json": "1bbd4fea15429ebc1ba2f00f03b757b8322000ae8429315f4bdc66b2c5bbe412",
+    "schemas/inferlab.attention-item.v1.schema.json": "d57148501fd83cca8ca841710e961c32704a2831ebd74e188d351e6e37a5c534",
     "schemas/inferlab.attention-item.v2.schema.json": "6b20f15090206c5dca3d3beb71a6ad6c23cd7a773fceafd44626fbef62044d01",
     "schemas/inferlab.attention-item.v3.schema.json": "6d36e8222234451d584080be0fc60b30499428286e2f919711f60ab4ab335d65",
     "schemas/inferlab.callback-destination.v1.schema.json": "57464789ca1c24702ecba00189e20c91f2198e460605651fd802f1ecf02d0b91",
-    "schemas/inferlab.committed-event.v1.schema.json": "12ff19ba25fa61de530eafe1d7a3a8ae702ee8fab3f9165ce9e0baa8fbca85ec",
+    "schemas/inferlab.committed-event.v1.schema.json": "cff86f9871eb88ef4a384824676b7e9d0e235ee8337c472c86d89adacfb50ab8",
     "schemas/inferlab.committed-event.v2.schema.json": "d16bd9dd1e79cc1b4ebfb57ad80fee79189a1f4866ff379c5bc5e44c5f41f9b7",
     "schemas/inferlab.committed-event.v3.schema.json": "80e0505c7bcabd18de9ad63b142cb6c7bcfa32c87d0aa1b95866e6dec60a1798",
     "schemas/inferlab.contract-error.v1.schema.json": "71ac253d9d028cfcbe224df4c2b0485b8f937ca065896e727088b9136ced9fea",
@@ -53,14 +53,14 @@
     "schemas/inferlab.list-locations-input.v1.schema.json": "6be03dc934a7bbaf43e87f1f4618d57b8236cd0101a414a499d33c640f968c3c",
     "schemas/inferlab.location-page.v1.schema.json": "5ac7b92ced56609db70900466109552c9bb7ca19225f34d7e9a685091636b50e",
     "schemas/inferlab.location-view.v1.schema.json": "096f3e9af334fd897c2fedb7c0d6895515419faae0060ffbc753a453aab9458f",
-    "schemas/inferlab.operation-receipt.v1.schema.json": "550f88a0f06d4fefbc54b86cee5cc251c5a4604d3fdac4df148eaf1526629eef",
+    "schemas/inferlab.operation-receipt.v1.schema.json": "e75753d9fc843f9ef420c8c0787f230de10e844aed5d89b0ccac68518a076fd8",
     "schemas/inferlab.project-view.v1.schema.json": "ed1584fa1dd2fe77c4a5c633b36e418b16aa800d01063ddc270a9d36204b62fc",
     "schemas/inferlab.provider-workspace.v1.schema.json": "b167b788897cb84efe5953b3f5d144d3ecff60dda11daf4c968e0887a908f19a",
     "schemas/inferlab.request-review-input.v1.schema.json": "15677b46092d6cec1b06f92980c16b1752e5c7616c3ecf778dfd85160e527c5a",
     "schemas/inferlab.resolve-resource-input.v1.schema.json": "8127ebed77adb68412c94865158380452d342528a6435cb591ac2157e903d32a",
-    "schemas/inferlab.resource-descriptor.v1.schema.json": "e622dcc9af3abbcfa9f1b8f0252aac9526d0ff2d2ba3916f8a101861f5472585",
-    "schemas/inferlab.resource-ref.v1.schema.json": "5adbc6df5ad6d40f5d218a7c8498cb78bbefc7f267bcbe5366e687225840a399",
-    "schemas/inferlab.resource-resolution.v1.schema.json": "b0b52553c9ded1b2f16e911d62ca885d8108b4ece9166f3056b3455b001d0dbe",
+    "schemas/inferlab.resource-descriptor.v1.schema.json": "bfd1e6e479638fe42efca3c0b01c6d6e28f003697deb339142169ef604ee1651",
+    "schemas/inferlab.resource-ref.v1.schema.json": "1479874061b00514131bd022517a64350c63b1b6d0575f0e93cf4e89900517d0",
+    "schemas/inferlab.resource-resolution.v1.schema.json": "17d152c0214bec881fd6275509f14715148de49b6bc5d834814d442ef34fc626",
     "schemas/inferlab.stable-subject.v1.schema.json": "549d03cc181248f092cfa3fa383502847371c22aa70ebc81421899b1fbcac0b9",
     "schemas/inferlab.workspace-grant.v1.schema.json": "8f4e1757f9b45ad3ab8c87c2f2ac0a2b5b113e3912d22c193972a5ab017c1fab"
   }
