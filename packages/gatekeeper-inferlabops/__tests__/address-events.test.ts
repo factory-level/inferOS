@@ -734,6 +734,33 @@ describe("paused local event bindings", () => {
       expect((await worker.inspect(admin)).routes[0]).toMatchObject({ generation: 7, canRebind: false });
     }));
 
+  it("leaves the route paused if consent expires while enable is awaiting its caller", () =>
+    inStore(async db => {
+      const { options } = setup(db);
+      let clock = time;
+      const worker = createAddressEvents({ ...options, now: () => clock });
+      await worker.pause(admin, local.id);
+      const history = (await worker.inspect(admin)).deliveries.length;
+      await expect(worker.enable(admin, local.id, async () => {
+        clock = Date.parse(local.expiresAt);
+      })).rejects.toThrow("permission");
+      const after = await worker.inspect(admin);
+      expect(after.routes[0]).toMatchObject({ generation: 7, enabled: false, active: false });
+      expect(after.deliveries).toHaveLength(history);
+    }));
+
+  it("cannot enable a replacement made while the source was rechecking the previous binding", () =>
+    inStore(async db => {
+      const { broker, stored, replace, consume } = setup(db);
+      broker.subscribe(local.id, "work", consume);
+      await broker.pause(admin, local.id);
+      await expect(broker.enable(admin, local.id, async () => {
+        await replace();
+      })).rejects.toThrow("stale");
+      expect(stored().generation).toBe(8);
+      expect((await broker.inspect(admin)).routes[0]).toMatchObject({ generation: 8, enabled: false });
+    }));
+
   it("rechecks the queue after the final permission check and refuses to orphan an unmatched head", () =>
     inStore(async db => {
       const { broker, state, stored, replace, consume } = setup(db);

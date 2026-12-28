@@ -12,6 +12,9 @@ import {
   type AddressEventDb, AddressEventStore, type AddressJob, type History, MAX_ATTEMPTS, LEASE_MS,
 } from "./address-event-store";
 
+/** Recheck the initiating adapter's own rights at the last asynchronous boundary.
+ * Native callers without an adapter still use the route's management policy. */
+type AssertCurrent = () => Promise<void>;
 type Management = "events.manage" | "events.view" | "events.replay";
 export type AddressEventsOptions = {
   db: AddressEventDb;
@@ -248,10 +251,14 @@ export class AddressEvents {
     }
   }
 
-  async #send(r: AddressEventRoute, ref: AddressEventRef, probe: boolean) {
+  async #send(r: AddressEventRoute, ref: AddressEventRef, probe: boolean, assertCurrent?: AssertCurrent) {
     const request = await signedRequest(r, ref, this.#now(), probe,
       ADDRESS_EVENTS[r.type].source === "InferOps" ? this.#options.signOps : undefined);
     await this.#consent(r);
+    if (assertCurrent) {
+      await assertCurrent();
+      this.#active(r);
+    }
     const response = this.#options.deliver ? await this.#options.deliver(bindingOf(r, true), request)
       : await this.receive(r.id, request);
     if (response.status === 409) throw new AddressEventError("conflict");
@@ -351,19 +358,22 @@ export class AddressEvents {
     return processed;
   }
 
-  async pause(ctx: AddressContext, id: string) {
+  async pause(ctx: AddressContext, id: string, assertCurrent?: AssertCurrent) {
     const r = this.#route(id);
     await this.#require(ctx, "events.manage", r);
+    if (assertCurrent) await assertCurrent();
     this.#store.enabled(r, false);
   }
 
-  async enable(ctx: AddressContext, id: string) {
+  async enable(ctx: AddressContext, id: string, assertCurrent?: AssertCurrent) {
     const r = this.#route(id);
     await this.#require(ctx, "events.manage", r);
     if (Date.parse(r.expiresAt) <= this.#now() || await this.#options.current(bindingOf(r, true)) !== true) {
       throw new AddressEventError("permission");
     }
     await this.#require(ctx, "events.manage", r);
+    if (assertCurrent) await assertCurrent();
+    if (Date.parse(r.expiresAt) <= this.#now()) throw new AddressEventError("permission");
     this.#store.enabled(r, true);
   }
 
@@ -420,18 +430,19 @@ export class AddressEvents {
   }
 
   /** Target only this committed id. An unmatched receipt is re-evaluated against current hooks. */
-  async repair(ctx: AddressContext, id: string, eventId: string, subscriber?: string) {
+  async repair(ctx: AddressContext, id: string, eventId: string, subscriber?: string, assertCurrent?: AssertCurrent) {
     const r = this.#route(id);
     await this.#require(ctx, "events.replay", r);
     await this.#consent(r);
     await this.#require(ctx, "events.replay", r);
+    if (assertCurrent) await assertCurrent();
     this.#active(r);
     return this.#store.repair(r, eventId, resourceId =>
       this.#matching(r, resourceId).filter(name => subscriber === undefined || name === subscriber));
   }
 
   /** A harmless signed loop through the receiver. Does not create a business event or invoke a subscriber. */
-  async probe(ctx: AddressContext, id: string) {
+  async probe(ctx: AddressContext, id: string, assertCurrent?: AssertCurrent) {
     const r = this.#route(id);
     await this.#require(ctx, "events.manage", r);
     await this.#consent(r);
@@ -440,7 +451,7 @@ export class AddressEvents {
     await this.#send(r, {
       eventId, resourceId: "probe", revision: 1, sequence: 1, occurredAt: new Date(this.#now()).toISOString(),
       actorId: ctx.principalId, correlationId: eventId, causationId: eventId,
-    }, true);
+    }, true, assertCurrent);
     return { accepted: true, consumers: this.#matching(r).length };
   }
 
