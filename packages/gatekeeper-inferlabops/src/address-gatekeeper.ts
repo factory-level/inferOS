@@ -173,6 +173,23 @@ export class AddressGatekeeper {
     return !!spec && !!(await this.#access(Object.freeze({ ...ctx }), name, spec)).auth;
   }
 
+  /**
+   * An explicit list or search request can be refused before the host knows
+   * which resources it needs. Record that refusal on the actual request. A
+   * clear preflight grants nothing. The host must still invoke each source.
+   * Keep permits() and can() quiet for capability probes and filtering.
+   */
+  async preflightRead(context: AddressContext, name: AddressOperation) {
+    const spec = this.#specs.get(name);
+    if (spec?.transport !== "api" || (spec.effect !== "read" && spec.effect !== "discover")) {
+      throw new TypeError("Expected a registered API read or discovery operation.");
+    }
+    const ctx = trustedCall(context);
+    if (!this.#route(name)) return this.#deny(ctx, name, "api", "unregistered");
+    const access = await this.#access(ctx, name, spec);
+    if (!access.auth) return this.#deny(ctx, name, "api", access.reason, "not-reached", access.grantGeneration);
+  }
+
   /** Filter before ranking. Always make a new call through invoke() for the selected operation. */
   async can(ctx: AddressContext, name: string, input: unknown): Promise<boolean> {
     const route = this.#route(name);
@@ -194,7 +211,7 @@ export class AddressGatekeeper {
     ctx: AddressContext, name: string, wire: Wire, reason: AddressReason,
     source: AddressReceipt["source"] = "not-reached", grantGeneration?: number,
     disposition: Disposition = "before-dispatch",
-  ): Promise<AddressResult<never>> {
+  ): Promise<Extract<AddressResult<never>, { ok: false }>> {
     const receipt = receiptFor(ctx, name, this.#specs.get(name), wire, reason, source, this.#now(),
       grantGeneration ?? ctx.grantGeneration);
     const error = ["authority_error", "source_error", "invalid_result", "cancelled"].includes(reason);

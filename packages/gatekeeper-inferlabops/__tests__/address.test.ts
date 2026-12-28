@@ -45,6 +45,65 @@ function fixture() {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("address capabilities", () => {
+  it("records a refused list request once, without turning capability checks into decisions", async () => {
+    const viewer = authority(human);
+    const events: AddressHandlerEvent[] = [], decisions: AddressReceipt[] = [];
+    const gate = createAddressGatekeeper({
+      now: () => now,
+      resolve: () => viewer,
+      record: receipt => { decisions.push(receipt); },
+      observeHandler: event => { events.push(event); },
+    });
+    const authorize = vi.fn(() => true);
+    const execute = vi.fn(() => ({ value: [], revision: "1" }));
+    for (const operation of ["knowledge.read", "knowledge.search"] as const) {
+      gate.register(operation, { authorize, execute });
+      viewer.grants = operations.filter(name => name !== operation);
+      expect(await gate.permits(human, operation)).toBe(false);
+      expect(await gate.can(human, operation, {})).toBe(false);
+      expect(decisions).toHaveLength(0);
+      expect(events).toHaveLength(0);
+      const blocked = await gate.preflightRead(human, operation);
+      expect(blocked).toMatchObject({ ok: false, error: false });
+      expect(decisions).toEqual([expect.objectContaining({
+        operation, transport: "api", decision: "deny", source: "not-reached", reason: "principal_grant",
+        actor: "human", principalId: human.principalId, turnId: human.turnId, grantGeneration: 2,
+      })]);
+      expect(decisions[0].callId).toBeTruthy();
+      expect(events).toMatchObject([{ stage: "terminal", disposition: "before-dispatch", outcome: "denied",
+        operation, decisionId: decisions[0].decisionId, callId: decisions[0].callId }]);
+      viewer.grants = operations;
+      expect(await gate.preflightRead(human, operation)).toBeUndefined();
+      expect(decisions).toHaveLength(1);
+      expect(events).toHaveLength(1);
+      expect(execute).not.toHaveBeenCalled();
+      expect(authorize).not.toHaveBeenCalled();
+      // Passing a preflight cannot be reused as permission for a later read.
+      viewer.grants = [];
+      await gate.invoke(human, operation, {});
+      expect(decisions[1]).toMatchObject({ operation, decision: "deny", source: "not-reached" });
+      expect(decisions[1].callId).not.toBe(decisions[0].callId);
+      expect(execute).not.toHaveBeenCalled();
+      decisions.length = events.length = 0;
+    }
+  });
+
+  it("keeps a failed authority lookup distinct from a denied grant", async () => {
+    const decisions: AddressReceipt[] = [];
+    const gate = createAddressGatekeeper({
+      now: () => now, resolve: () => { throw new Error("private cause"); },
+      record: receipt => { decisions.push(receipt); },
+    });
+    gate.register("knowledge.read", { authorize: () => true, execute: () => ({ value: [], revision: "1" }) });
+    expect(await gate.preflightRead(human, "knowledge.read")).toMatchObject({
+      ok: false, error: true, receipt: { reason: "authority_error", source: "not-reached" },
+    });
+    expect(JSON.stringify(decisions)).not.toContain("private cause");
+    await expect(gate.preflightRead(human, "crm.company.read")).rejects.toThrow(TypeError);
+    await expect(gate.preflightRead(human, "knowledge.publish")).rejects.toThrow(TypeError);
+    expect(decisions).toHaveLength(1);
+  });
+
   it("observes actual API and MCP handler entry, refusal and a late revocation without input or results", async () => {
     const user = authority(human), delegated = authority(agent);
     const events: AddressHandlerEvent[] = [], decisions: AddressReceipt[] = [];
