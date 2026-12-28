@@ -1,4 +1,4 @@
-import { AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminVia, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, isAmbientGatekeeperMode, isBannerColor, isHexColor } from '@gadgets/workshop-shared/api';
+import { AdminApi, AdminAuditPage, AdminAuditQuery, AdminAuditStats, AdminAuditStatsQuery, AdminFormat, AdminFormatPatch, AdminModel, AdminResourceVendor, AdminSettingChange, AdminSettingMethod, AdminSettingsView, AdminUnlistedGatekeeper, AdminVia, AiModelConfig, AiModelProvider, AmbientGatekeeperMode, BannerColor, BlueprintPublicInfo, DeploymentUpdateStatus, GatewayModel, GatewayModelLevelTest, GatewayModelMode, GatewayModelSettings, GatewayModelTest, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_ANNOUNCEMENT_LENGTH, MAX_INSTANCE_INSTRUCTIONS_LENGTH, MAX_SITE_NAME_LENGTH, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, ReasoningLevel, SUGGESTED_MODELS, isAmbientGatekeeperMode, isBannerColor, isHexColor } from '@gadgets/workshop-shared/api';
 import { GatekeeperVendor } from '@gadgets/workshop-shared/gatekeeper';
 import { DurableObject } from 'cloudflare:workers';
 import { RpcTarget } from 'capnweb';
@@ -564,7 +564,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
       accentColor: config.accentColor,
       restrictedWebFetchHosts: config.restrictedWebFetchHosts,
       restrictedWebFetchApprovals: config.restrictedWebFetchApprovals,
-      resourceVendors: await this.#listResourceConfig(config, adminUserId),
+      ...await this.#listResourceConfig(config, adminUserId),
       formats: await this.#listFormatConfig(config),
       gatewayModels: this.#listGatewayModels(config),
       adminAuditRetentionDays: {
@@ -1173,11 +1173,13 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
   // Admin view of every bound gatekeeper's resource types, annotated with their enabled state.
   // Unlike the user-facing listGatekeeperVendors, this does NOT hide disabled resources (so admins
   // can re-enable them). `adminUserId` is forwarded to getSupportedResources() so RBAC-gated
-  // gatekeepers still surface for an admin who has access to them.
-  async #listResourceConfig(config: AdminConfig, adminUserId: string): Promise<AdminResourceVendor[]> {
+  // gatekeepers still surface for an admin who has access to them. A gatekeeper with nothing to
+  // configure, or that fails, is reported as unlisted instead.
+  async #listResourceConfig(config: AdminConfig, adminUserId: string)
+      : Promise<Pick<AdminSettingsView, "resourceVendors" | "unlistedGatekeepers">> {
     let disabledGatekeeperSet = new Set(config.disabledGatekeepers);
 
-    let promises: Promise<AdminResourceVendor | null>[] = [];
+    let promises: Promise<AdminResourceVendor | AdminUnlistedGatekeeper>[] = [];
     for (let [id, vendor] of this.vendors) {
       promises.push((async () => {
         try {
@@ -1198,7 +1200,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
           }
           if (supportedResources.length === 0) {
             // Nothing to toggle for this gatekeeper.
-            return null;
+            return { vendorId: id, disabled: disabledGatekeeperSet.has(id), reason: "no-resources" };
           }
           let disabled = new Set(config.disabledResources[id] ?? []);
           return {
@@ -1219,15 +1221,21 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
           logger.warn("failed to read resource config for gatekeeper", {
             event: "gatekeeper.resource.config.read.failed", gatekeeperId: id, error: err,
           });
-          return null;
+          // Its kind, and so which of the two settings applies to it, is unknown.
+          let disabled = disabledGatekeeperSet.has(id) ||
+              ambientGatekeeperMode(config, id) === "disabled";
+          return { vendorId: id, disabled, reason: "unavailable" };
         }
       })());
     }
 
-    let vendors = (await Promise.all(promises)).filter((v): v is AdminResourceVendor => v !== null);
+    let bound = await Promise.all(promises);
+    let resourceVendors = bound.filter((v): v is AdminResourceVendor => !("reason" in v));
     // Show auto-provisioned ("ambient") gatekeepers first; preserve the existing order otherwise.
-    vendors.sort((a, b) => Number(b.autoProvisions) - Number(a.autoProvisions));
-    return vendors;
+    resourceVendors.sort((a, b) => Number(b.autoProvisions) - Number(a.autoProvisions));
+    let unlistedGatekeepers =
+        bound.filter((v): v is AdminUnlistedGatekeeper => "reason" in v);
+    return { resourceVendors, unlistedGatekeepers };
   }
 }
 
