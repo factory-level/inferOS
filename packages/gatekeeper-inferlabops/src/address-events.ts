@@ -20,6 +20,8 @@ export type AddressEventsOptions = {
   authorize(ctx: AddressContext, operation: Management): MaybePromise<boolean>;
   /** Check the actual connection and current consent again on receipt, delivery and repair. */
   current(route: AddressEventBinding): MaybePromise<boolean>;
+  /** Store local route consent and its audit record in the same database transaction. */
+  persistLocalBinding?(previous: AddressEventBinding, next: AddressEventBinding, ctx: AddressContext): true;
   now?: () => number;
   /** Ops signs with its platform dispatch library. The default is the matching OS implementation. */
   signOps?: AddressSigner;
@@ -365,6 +367,44 @@ export class AddressEvents {
     this.#store.enabled(r, true);
   }
 
+  #local(r: AddressEventRoute) {
+    return ADDRESS_EVENTS[r.type].mode === "local" && r.enabled && r.secret === undefined && r.instanceId === undefined
+      && Date.parse(r.expiresAt) > this.#now() && this.#options.persistLocalBinding !== undefined;
+  }
+
+  /** Replace only a suspended local connection. Do not extend its consent or change the endpoint.
+   * The trusted host supplies the full subscriber set and a final authorization check. */
+  async rebindLocal(ctx: AddressContext, id: string,
+    expected: Pick<AddressEventBinding, "connectionId" | "generation">,
+    consumers: Readonly<Record<string, AddressSubscriber>>, assertCurrent: () => Promise<void>) {
+    const r = this.#route(id);
+    const persist = this.#options.persistLocalBinding;
+    const registered = Object.entries(consumers);
+    const connection = expected.connectionId;
+    const generation = expected.generation;
+    await this.#require(ctx, "events.manage", r);
+    if (!persist || !this.#local(r)) throw new AddressEventError("permission");
+    if (connection !== r.connectionId || generation !== r.generation) throw new AddressEventError("stale");
+    if (await this.#options.current(bindingOf(r, true)) !== true) throw new AddressEventError("permission");
+    const next = Object.freeze({ ...r, connectionId: crypto.randomUUID(), generation: r.generation + 1 });
+    validateRoute(next);
+    await this.#require(ctx, "events.manage", r);
+    await assertCurrent();
+    if (this.#routes.get(id) !== r) throw new AddressEventError("stale");
+    const names = this.#matching(r);
+    if (!names.length || names.length !== registered.length) throw new AddressEventError("subscriber");
+    const hooks = new Map<string, Subscription>();
+    for (const [name, run] of registered) {
+      if (!names.includes(name) || typeof run !== "function") throw new AddressEventError("subscriber");
+      hooks.set(name, { binding: bindingId(next), run });
+    }
+    this.#store.replacePaused(r, next, names, () => persist(r, next, ctx));
+    // No await between the durable commit and installing the replacement. An old
+    // unsubscribe function can touch only the old map.
+    this.#hooks.set(id, hooks);
+    this.#routes.set(id, next);
+  }
+
   async rebind(ctx: AddressContext, id: string, replacement: AddressEventRoute) {
     const r = this.#route(id);
     const next = Object.freeze({ ...replacement });
@@ -422,6 +462,7 @@ export class AddressEvents {
       const last = this.#store.latest(r, "applied");
       routes.push({
         ...bindingOf(r), ...ADDRESS_EVENTS[r.type], enabled: !!row.enabled, active, consumers,
+        canRebind: this.#local(r) && !row.enabled && this.#store.settledPause(r, consumers),
         paused: !row.enabled, workerAt: at(row.worker_at), checkedAt: at(row.checked_at),
         lastReceipt: at(this.#store.latest(r, "received")?.at),
         lastEffect: at(last?.at), appliedRevision: last?.revision ?? null, outstanding: pending.outstanding,

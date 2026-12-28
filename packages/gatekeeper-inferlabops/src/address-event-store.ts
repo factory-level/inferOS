@@ -173,6 +173,30 @@ export class AddressEventStore {
       AND json_extract(ref, '$.sequence')>? LIMIT 1`, stream, bindingId(r), observed);
   }
 
+  /** A pause stops delivery, but producers can still enqueue. Check the complete source
+   * streams, including a received head for which there was never a matching subscriber. */
+  settledPause(r: AddressEventRoute, subscribers: readonly string[]) {
+    if (!subscribers.length || this.route(r)?.enabled !== 0 || this.pending(r).outstanding) return false;
+    const binding = bindingId(r);
+    if (this.#get("SELECT 1 FROM address_inbox WHERE binding=? AND received_at IS NULL LIMIT 1", binding)) return false;
+    return subscribers.every(name => !this.#get(`SELECT 1 FROM address_inbox n
+      JOIN address_heads h ON h.stream=n.stream AND h.notice=n.notice
+      WHERE n.binding=? AND NOT EXISTS (SELECT 1 FROM address_deliveries d
+        WHERE d.notice=n.notice AND d.subscriber=? AND d.status='applied') LIMIT 1`, binding, name));
+  }
+
+  /** The host's durable consent, pause, new binding and audit must survive as one unit. */
+  replacePaused(r: AddressEventRoute, next: AddressEventRoute, subscribers: readonly string[], persist: () => true) {
+    this.atomic(() => {
+      if (!this.route(r) || Date.parse(r.expiresAt) <= this.#now()) throw new AddressEventError("stale");
+      if (!this.settledPause(r, subscribers)) throw new AddressEventError("busy");
+      this.#write(`UPDATE address_routes SET binding=?,checked_at=NULL,worker_at=NULL
+        WHERE id=? AND binding=? AND enabled=0`, bindingId(next), r.id, bindingId(r));
+      if (this.route(next)?.enabled !== 0 || persist() !== true) throw new AddressEventError("stale");
+      this.log(next, "rebound");
+    });
+  }
+
   enabled(r: AddressEventRoute, enabled: boolean) {
     this.atomic(() => {
       if (!this.route(r)) throw new AddressEventError("stale");
@@ -205,7 +229,15 @@ export class AddressEventStore {
     this.#write("INSERT OR IGNORE INTO address_inbox (notice,binding,stream,ref,created_at) VALUES (?,?,?,?,?)",
       notice, binding, stream, raw, this.#now());
     const row = this.#get<Notice>("SELECT * FROM address_inbox WHERE notice=?", notice);
-    if (!row || row.binding !== binding || row.ref !== raw) throw new AddressEventError("conflict");
+    if (!row || row.ref !== raw) throw new AddressEventError("conflict");
+    if (row.binding !== binding) {
+      // A delayed local outbox retry can name an already received event from before
+      // a rebind. It earns no new delivery. Callback and paired identities stay exact.
+      if (row.received_at === null || ADDRESS_EVENTS[r.type].mode !== "local") throw new AddressEventError("conflict");
+      const [, , , , , connectionId, generation] = JSON.parse(row.binding);
+      if (!Number.isSafeInteger(generation) || generation < 0 || generation >= r.generation ||
+          bindingId({ ...r, connectionId, generation }) !== row.binding) throw new AddressEventError("conflict");
+    }
     return row;
   }
 
