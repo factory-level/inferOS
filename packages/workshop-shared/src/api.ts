@@ -1614,6 +1614,20 @@ export type AdminResourceVendor = {
   | { autoProvisions: true; ambientMode: AmbientGatekeeperMode }
 );
 
+/** A bound gatekeeper that AdminSettingsView.resourceVendors leaves out, and why. */
+export type AdminUnlistedGatekeeper = {
+  vendorId: string;
+  /** Whether an admin has disabled it (see AdminApi.setGatekeeperMode). */
+  disabled: boolean;
+  /**
+   * - 'no-resources': it answered, and has no resource types to show this admin. It may still serve
+   *   another purpose, such as sign-in.
+   * - 'unavailable': it could not be queried, so what kind of gatekeeper it is and what it offers
+   *   are unknown.
+   */
+  reason: 'no-resources' | 'unavailable';
+};
+
 /**
  * A third-party service: its vendor id, display metadata, and resource types with connection and
  * creation flags (empty for an auto-provisioning gatekeeper like the Context Library). Returned by both
@@ -1735,8 +1749,16 @@ export type AdminSettingsView = {
    * allow, in a workspace that has observed restricted data.
    */
   restrictedWebFetchApprovals: boolean;
-  /** Every bound gatekeeper and its resource types, with enabled state (not hidden when disabled). */
+  /**
+   * The bound gatekeepers an admin can configure, with their resource types and enabled state (not
+   * hidden when disabled).
+   */
   resourceVendors: AdminResourceVendor[];
+  /**
+   * The bound gatekeepers `resourceVendors` leaves out. Every gatekeeper bound to the deployment is
+   * in exactly one of the two lists, so their lengths add up to how many are bound.
+   */
+  unlistedGatekeepers: AdminUnlistedGatekeeper[];
   /** The blueprints promoted as standard output formats, in menu order (including disabled ones). */
   formats: AdminFormat[];
   /** The models the deployment provides through AI Gateway. Absent outside AI Gateway mode. */
