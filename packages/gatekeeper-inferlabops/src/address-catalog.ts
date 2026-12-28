@@ -101,6 +101,7 @@ export const ADDRESS_OPERATIONS = Object.freeze({
   "model.embed": api("Inference", "read", readers),
   "map.tile": api("InferWork", "read", personal),
   "answer.read": api("InferWork", "read"),
+  "personal.consent": api("InferAgent", "manage"),
   "personal.prepare": api("InferAgent", "execute"),
   "agent.investigate": api("InferAgent", "execute"),
   "catalog.search": api("InferWork", "discover", readers),

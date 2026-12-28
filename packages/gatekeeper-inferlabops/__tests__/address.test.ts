@@ -233,7 +233,7 @@ describe("address capabilities", () => {
     const { gate, delegated } = fixture();
     const execute = vi.fn(() => ({ value: true, revision: 1 }));
     const adapter = { authorize: () => true, execute };
-    for (const op of ["knowledge.review", "knowledge.publish", "access.manage", "visit.reschedule",
+    for (const op of ["knowledge.review", "knowledge.publish", "access.manage", "personal.consent", "visit.reschedule",
       "roads.edit", "workshop.publish"] as const) {
       gate.register(op, adapter);
       expect(await gate.invoke(agent, op, {})).toMatchObject({ ok: false, receipt: { reason: "read_only" } });
@@ -396,6 +396,8 @@ describe("live registration and final checks", () => {
       expect((await gate.invoke(agent, operation, {})).ok).toBe(false);
     }
     expect(execute).toHaveBeenCalledTimes(2);
+    expect((await gate.invoke(human, "personal.consent", {})).ok).toBe(true);
+    expect((await gate.invoke({ ...human, taskId: "task-1" }, "personal.consent", {})).ok).toBe(false);
     expect((await gate.invoke(human, "crm.primary.edit", {})).ok).toBe(true);
     expect((await gate.invoke(human, "events.receive", {})).ok).toBe(false);
   });
