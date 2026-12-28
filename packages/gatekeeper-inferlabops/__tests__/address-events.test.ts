@@ -610,3 +610,151 @@ describe("worker time", () => {
       expect(await times(neighbour, { ...admin, spaceId: "field" })).toEqual([null]);
     }));
 });
+
+describe("paused local event bindings", () => {
+  const local: AddressEventRoute = {
+    ...scope, id: "site", type: "location.changed", generation: 7, connectionId: "original", enabled: true,
+    expiresAt: road.expiresAt, resourceId: "network",
+  };
+  const expected = { connectionId: local.connectionId, generation: local.generation };
+  const refAt = (n: number) => ({ ...ref(n), revision: String(n + 20) });
+
+  function setup(db: AddressEventDb) {
+    db.exec("CREATE TABLE local_consent (body TEXT NOT NULL)");
+    db.prepare("INSERT INTO local_consent VALUES(?)").run(JSON.stringify(local));
+    const stored = () => JSON.parse((db.prepare("SELECT * FROM local_consent").get() as { body: string }).body) as AddressEventRoute;
+    const state = { authorized: true, current: true, persist: true, writes: 0, read: 0 };
+    const consume = (event: AddressEventRef) => { state.read++; return apply(event); };
+    const options: AddressEventsOptions = {
+      ...config(db, [local, road]),
+      authorize: (who, op) => who.principalId === admin.principalId && (op === "events.view" || state.authorized),
+      current: r => state.current && r.generation === stored().generation && r.connectionId === stored().connectionId,
+      persistLocalBinding(previous, next) {
+        expect(previous.connectionId).toBe(stored().connectionId);
+        db.prepare("UPDATE local_consent SET body=?").run(JSON.stringify(next));
+        if (!state.persist) throw new Error("Synthetic rollback");
+        state.writes++;
+        return true;
+      },
+    };
+    const broker = createAddressEvents(options);
+    const replace = (who = admin, check = async () => {}) =>
+      broker.rebindLocal(who, local.id, expected, { work: consume }, check);
+    return { broker, options, state, stored, replace, consume };
+  }
+
+  it("renews a drained local binding in place, keeping its expiry, effects and pause across restart", () =>
+    inStore(async db => {
+      const { broker, options, state, stored, replace, consume } = setup(db);
+      const detachOld = broker.subscribe(local.id, "work", consume);
+      broker.enqueue(local.id, refAt(1));
+      await broker.drain();
+      expect(state.read).toBe(1);
+      expect((await broker.inspect(admin)).routes[0]?.canRebind).toBe(false);
+      await broker.pause(admin, local.id);
+      expect((await broker.inspect(admin)).routes[0]?.canRebind).toBe(true);
+      await replace();
+      detachOld();
+      expect(stored()).toMatchObject({ ...local, generation: 8, connectionId: expect.any(String) });
+      expect(stored().connectionId).not.toBe(local.connectionId);
+      expect((await broker.inspect(admin)).routes[0]).toMatchObject({
+        active: false, enabled: false, generation: 8, consumers: ["work"], lastEffect: null, lastReceipt: null,
+      });
+      await expect(replace()).rejects.toThrow("stale");
+      expect(state.writes).toBe(1);
+      const restarted = createAddressEvents({ ...options, routes: [stored()] });
+      restarted.subscribe(local.id, "work", consume);
+      expect((await restarted.inspect(admin)).routes[0]?.enabled).toBe(false);
+      expect(restarted.invalidated(admin, local.id, "network", "20")).toBe(true);
+      expect(restarted.enqueue(local.id, refAt(1))).toMatchObject({ queued: false });
+      expect(() => restarted.enqueue(local.id, { ...refAt(1), revision: "99" })).toThrow("conflict");
+      await restarted.enable(admin, local.id);
+      restarted.enqueue(local.id, refAt(2));
+      await restarted.drain();
+      expect(state.read).toBe(2);
+      const history = (await restarted.inspect(admin)).deliveries;
+      expect(history.filter(row => row.status === "applied").map(row => row.generation)).toEqual([7, 8]);
+      expect(history.filter(row => row.status === "rebound")).toHaveLength(1);
+    }));
+
+  it("rejects a stale or external route, lost access, missing consumers and a failed durable write", () =>
+    inStore(async db => {
+      const { broker, state, stored, replace, consume } = setup(db);
+      await expect(replace()).rejects.toThrow();
+      await broker.pause(admin, local.id);
+      await expect(replace()).rejects.toThrow();
+      broker.subscribe(local.id, "work", consume);
+      await expect(replace({ ...admin, spaceId: "other" })).rejects.toThrow("permission");
+      await expect(replace({ ...admin, actor: "agent" })).rejects.toThrow("permission");
+      await expect(replace({ ...admin, principalId: "viewer" })).rejects.toThrow("permission");
+      await expect(broker.rebindLocal(admin, road.id, expected, { work: consume }, async () => {})).rejects.toThrow();
+      await expect(broker.rebindLocal(admin, local.id, expected, { other: consume }, async () => {})).rejects.toThrow();
+      state.current = false;
+      await expect(replace()).rejects.toThrow("permission");
+      state.current = true;
+      await expect(replace(admin, async () => { throw new Error("access changed"); })).rejects.toThrow("access changed");
+      state.persist = false;
+      await expect(replace()).rejects.toThrow("Synthetic rollback");
+      expect(stored()).toEqual(local);
+      expect((await broker.inspect(admin)).routes[0]).toMatchObject({ generation: 7, consumers: ["work"], enabled: false });
+      expect(state.writes).toBe(0);
+      state.persist = true;
+      await replace();
+      await broker.enable(admin, local.id);
+      broker.enqueue(local.id, refAt(1));
+      await broker.drain();
+      expect(state.read).toBe(1);
+    }));
+
+  it("allows one of two concurrent replacements and leaves the new subscribers paused", () =>
+    inStore(async db => {
+      const { broker, state, stored, replace, consume } = setup(db);
+      broker.subscribe(local.id, "work", consume);
+      await broker.pause(admin, local.id);
+      const outcomes = await Promise.allSettled([replace(), replace()]);
+      expect(outcomes.filter(row => row.status === "fulfilled")).toHaveLength(1);
+      expect(state.writes).toBe(1);
+      expect(stored().generation).toBe(8);
+      const status = await broker.inspect(admin);
+      expect(status.routes[0]).toMatchObject({ enabled: false, generation: 8, consumers: ["work"] });
+      expect(status.deliveries.filter(row => row.status === "rebound")).toHaveLength(1);
+    }));
+
+  it("does not renew expired consent, even when it expires during the permission check", () =>
+    inStore(async db => {
+      const { options, stored, consume } = setup(db);
+      let clock = time;
+      const worker = createAddressEvents({ ...options, now: () => clock });
+      worker.subscribe(local.id, "work", consume);
+      await worker.pause(admin, local.id);
+      await expect(worker.rebindLocal(admin, local.id, expected, { work: consume }, async () => {
+        clock = Date.parse(local.expiresAt);
+      })).rejects.toThrow("stale");
+      expect(stored()).toEqual(local);
+      expect((await worker.inspect(admin)).routes[0]).toMatchObject({ generation: 7, canRebind: false });
+    }));
+
+  it("rechecks the queue after the final permission check and refuses to orphan an unmatched head", () =>
+    inStore(async db => {
+      const { broker, state, stored, replace, consume } = setup(db);
+      const off = broker.subscribe(local.id, "work", consume);
+      await broker.pause(admin, local.id);
+      await expect(replace(admin, async () => { broker.enqueue(local.id, refAt(1)); })).rejects.toThrow("busy");
+      off();
+      await broker.enable(admin, local.id);
+      await broker.drain();
+      broker.subscribe(local.id, "work", consume);
+      await broker.pause(admin, local.id);
+      expect((await broker.inspect(admin)).routes[0]).toMatchObject({ outstanding: 0, canRebind: false });
+      await expect(replace()).rejects.toThrow("busy");
+      expect(stored()).toEqual(local);
+      expect(state.writes).toBe(0);
+      await broker.enable(admin, local.id);
+      await broker.repair(admin, local.id, refAt(1).eventId, "work");
+      await broker.drain();
+      expect(state.read).toBe(1);
+      await broker.pause(admin, local.id);
+      await replace();
+      expect(stored().generation).toBe(8);
+    }));
+});
