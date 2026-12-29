@@ -310,7 +310,7 @@ it('hides only the stale preview until an applied change and keeps the same save
   await userEvent.tab()
   expect(byId('route-pending').query()).toBeNull()
   expect(api.calls.filter(call => call.action === 'preview').map(call => call.input))
-    .toEqual(Array(2).fill({savedPin: {id: 'pier', revision: '17', point: route.point}, departure: '12:00'}))
+    .toEqual(Array.from({length: 2}, () => ({savedPin: {id: 'pier', revision: '17', point: route.point}, departure: '12:00'})))
   expect(api.calls.filter(call => call.action === 'author')).toHaveLength(1)
   expect(api.calls.some(call => call.action === 'publish')).toBe(false)
 })
@@ -388,7 +388,7 @@ it('keeps a failed background check hidden until a matching change brings a fres
   expect(new Set(keys).size).toBe(3)
   await expect.element(byId('publish')).toBeEnabled()
   expect(api.calls.filter(call => call.action === 'preview').map(call => call.input)).toEqual(
-    Array(2).fill({savedPin: {id: 'pier', revision: '17', point: route.point}, departure: '12:00'})
+    Array.from({length: 2}, () => ({savedPin: {id: 'pier', revision: '17', point: route.point}, departure: '12:00'}))
   )
   expect(api.calls.filter(call => call.action === 'author')).toHaveLength(1)
   expect(api.calls.some(call => call.action === 'publish')).toBe(false)

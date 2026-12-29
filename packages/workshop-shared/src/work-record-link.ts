@@ -9,7 +9,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const slug = (label: string) => label.length <= 63 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(label);
 
 function workRecord(address: string) {
-  const match = /^inferops:\/\/([^.\/]+)\.([^.\/]+)\/(project\/issue|contact\/contact)\/([^/]+)$/.exec(address);
+  const match = /^inferops:\/\/([^./]+)\.([^./]+)\/(project\/issue|contact\/contact)\/([^/]+)$/.exec(address);
   if (!match || match[0] !== address || !slug(match[1]!) || !slug(match[2]!) || !uuid.test(match[4]!)) return null;
   return { kind: match[3], id: match[4] };
 }
