@@ -1,0 +1,63 @@
+{
+  "valid": [
+    {
+      "name": "issue",
+      "value": {
+        "v": 2,
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "kind": "project/issue",
+        "id": "00000000-0000-4000-8000-000000000032"
+      }
+    },
+    {
+      "name": "contact",
+      "value": {
+        "v": 2,
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "kind": "contact/contact",
+        "id": "00000000-0000-4000-8000-000000000044"
+      }
+    },
+    {
+      "name": "existing v2 project",
+      "value": {
+        "v": 2,
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "kind": "project/project",
+        "id": "00000000-0000-4000-8000-000000000035"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "v1 issue",
+      "why": "A v2 reader requires a v2 reference.",
+      "value": {
+        "v": 1,
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "kind": "project/issue",
+        "id": "00000000-0000-4000-8000-000000000032"
+      }
+    },
+    {
+      "name": "unknown kind",
+      "why": "The kind is outside the closed registry.",
+      "value": {
+        "v": 2,
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "kind": "contact/lead",
+        "id": "00000000-0000-4000-8000-000000000044"
+      }
+    },
+    {
+      "name": "not an id",
+      "why": "An id cannot contain a path.",
+      "value": {
+        "v": 2,
+        "tenantId": "00000000-0000-4000-8000-000000000001",
+        "kind": "contact/contact",
+        "id": "a/b"
+      }
+    }
+  ]
+}

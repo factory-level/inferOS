@@ -12,6 +12,9 @@ import {
   type AddressEventDb, AddressEventStore, type AddressJob, type History, MAX_ATTEMPTS, LEASE_MS,
 } from "./address-event-store";
 
+/** Recheck the initiating adapter's own rights at the last asynchronous boundary.
+ * Native callers without an adapter still use the route's management policy. */
+type AssertCurrent = () => Promise<void>;
 type Management = "events.manage" | "events.view" | "events.replay";
 export type AddressEventsOptions = {
   db: AddressEventDb;
@@ -20,6 +23,8 @@ export type AddressEventsOptions = {
   authorize(ctx: AddressContext, operation: Management): MaybePromise<boolean>;
   /** Check the actual connection and current consent again on receipt, delivery and repair. */
   current(route: AddressEventBinding): MaybePromise<boolean>;
+  /** Store local route consent and its audit record in the same database transaction. */
+  persistLocalBinding?(previous: AddressEventBinding, next: AddressEventBinding, ctx: AddressContext): true;
   now?: () => number;
   /** Ops signs with its platform dispatch library. The default is the matching OS implementation. */
   signOps?: AddressSigner;
@@ -246,10 +251,14 @@ export class AddressEvents {
     }
   }
 
-  async #send(r: AddressEventRoute, ref: AddressEventRef, probe: boolean) {
+  async #send(r: AddressEventRoute, ref: AddressEventRef, probe: boolean, assertCurrent?: AssertCurrent) {
     const request = await signedRequest(r, ref, this.#now(), probe,
       ADDRESS_EVENTS[r.type].source === "InferOps" ? this.#options.signOps : undefined);
     await this.#consent(r);
+    if (assertCurrent) {
+      await assertCurrent();
+      this.#active(r);
+    }
     const response = this.#options.deliver ? await this.#options.deliver(bindingOf(r, true), request)
       : await this.receive(r.id, request);
     if (response.status === 409) throw new AddressEventError("conflict");
@@ -332,7 +341,8 @@ export class AddressEvents {
     if (!sequence(limit) || limit < 1 || limit > 100) throw new AddressEventError("schema");
     let processed = 0;
     const routes = [...this.#routes.values()];
-    for (const r of routes) this.#store.heartbeat(r);
+    // One commit for all routes. On a host's SQLite file each commit waits for the disk and blocks the process.
+    this.#store.atomic(() => { for (const r of routes) this.#store.heartbeat(r); });
     while (processed < limit) {
       let progress = false;
       for (const r of routes) {
@@ -348,20 +358,61 @@ export class AddressEvents {
     return processed;
   }
 
-  async pause(ctx: AddressContext, id: string) {
+  async pause(ctx: AddressContext, id: string, assertCurrent?: AssertCurrent) {
     const r = this.#route(id);
     await this.#require(ctx, "events.manage", r);
+    if (assertCurrent) await assertCurrent();
     this.#store.enabled(r, false);
   }
 
-  async enable(ctx: AddressContext, id: string) {
+  async enable(ctx: AddressContext, id: string, assertCurrent?: AssertCurrent) {
     const r = this.#route(id);
     await this.#require(ctx, "events.manage", r);
     if (Date.parse(r.expiresAt) <= this.#now() || await this.#options.current(bindingOf(r, true)) !== true) {
       throw new AddressEventError("permission");
     }
     await this.#require(ctx, "events.manage", r);
+    if (assertCurrent) await assertCurrent();
+    if (Date.parse(r.expiresAt) <= this.#now()) throw new AddressEventError("permission");
     this.#store.enabled(r, true);
+  }
+
+  #local(r: AddressEventRoute) {
+    return ADDRESS_EVENTS[r.type].mode === "local" && r.enabled && r.secret === undefined && r.instanceId === undefined
+      && Date.parse(r.expiresAt) > this.#now() && this.#options.persistLocalBinding !== undefined;
+  }
+
+  /** Replace only a suspended local connection. Do not extend its consent or change the endpoint.
+   * The trusted host supplies the full subscriber set and a final authorization check. */
+  async rebindLocal(ctx: AddressContext, id: string,
+    expected: Pick<AddressEventBinding, "connectionId" | "generation">,
+    consumers: Readonly<Record<string, AddressSubscriber>>, assertCurrent: () => Promise<void>) {
+    const r = this.#route(id);
+    const persist = this.#options.persistLocalBinding;
+    const registered = Object.entries(consumers);
+    const connection = expected.connectionId;
+    const generation = expected.generation;
+    await this.#require(ctx, "events.manage", r);
+    if (!persist || !this.#local(r)) throw new AddressEventError("permission");
+    if (connection !== r.connectionId || generation !== r.generation) throw new AddressEventError("stale");
+    if (await this.#options.current(bindingOf(r, true)) !== true) throw new AddressEventError("permission");
+    const next = Object.freeze({ ...r, connectionId: crypto.randomUUID(), generation: r.generation + 1 });
+    validateRoute(next);
+    await this.#require(ctx, "events.manage", r);
+    await assertCurrent();
+    if (this.#routes.get(id) !== r) throw new AddressEventError("stale");
+    const names = this.#matching(r);
+    if (!names.length || names.length !== registered.length) throw new AddressEventError("subscriber");
+    const hooks = new Map<string, Subscription>();
+    for (const [name, run] of registered) {
+      if (!names.includes(name) || typeof run !== "function") throw new AddressEventError("subscriber");
+      hooks.set(name, { binding: bindingId(next), run });
+    }
+    this.#store.replacePaused(r, next, names, () => persist(r, next, ctx));
+    // No await between the durable commit and installing the replacement. An old
+    // unsubscribe function can touch only the old map.
+    this.#hooks.set(id, hooks);
+    this.#routes.set(id, next);
   }
 
   async rebind(ctx: AddressContext, id: string, replacement: AddressEventRoute) {
@@ -379,18 +430,19 @@ export class AddressEvents {
   }
 
   /** Target only this committed id. An unmatched receipt is re-evaluated against current hooks. */
-  async repair(ctx: AddressContext, id: string, eventId: string, subscriber?: string) {
+  async repair(ctx: AddressContext, id: string, eventId: string, subscriber?: string, assertCurrent?: AssertCurrent) {
     const r = this.#route(id);
     await this.#require(ctx, "events.replay", r);
     await this.#consent(r);
     await this.#require(ctx, "events.replay", r);
+    if (assertCurrent) await assertCurrent();
     this.#active(r);
     return this.#store.repair(r, eventId, resourceId =>
       this.#matching(r, resourceId).filter(name => subscriber === undefined || name === subscriber));
   }
 
   /** A harmless signed loop through the receiver. Does not create a business event or invoke a subscriber. */
-  async probe(ctx: AddressContext, id: string) {
+  async probe(ctx: AddressContext, id: string, assertCurrent?: AssertCurrent) {
     const r = this.#route(id);
     await this.#require(ctx, "events.manage", r);
     await this.#consent(r);
@@ -399,7 +451,7 @@ export class AddressEvents {
     await this.#send(r, {
       eventId, resourceId: "probe", revision: 1, sequence: 1, occurredAt: new Date(this.#now()).toISOString(),
       actorId: ctx.principalId, correlationId: eventId, causationId: eventId,
-    }, true);
+    }, true, assertCurrent);
     return { accepted: true, consumers: this.#matching(r).length };
   }
 
@@ -421,6 +473,7 @@ export class AddressEvents {
       const last = this.#store.latest(r, "applied");
       routes.push({
         ...bindingOf(r), ...ADDRESS_EVENTS[r.type], enabled: !!row.enabled, active, consumers,
+        canRebind: this.#local(r) && !row.enabled && this.#store.settledPause(r, consumers),
         paused: !row.enabled, workerAt: at(row.worker_at), checkedAt: at(row.checked_at),
         lastReceipt: at(this.#store.latest(r, "received")?.at),
         lastEffect: at(last?.at), appliedRevision: last?.revision ?? null, outstanding: pending.outstanding,

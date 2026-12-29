@@ -314,6 +314,19 @@ function answer(method: string, path: string, query: URLSearchParams, who: Who |
       ? Response.json({ ...location(LOC2, PROJECT), name: "Field depot" })
       : Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
   }
+  if (path === "/resources/resolve/v2" && method === "GET") {
+    const address = query.get("address") ?? "";
+    resolveCalls.push({ who, address });
+    if (!allowed || resolveRefused || address !== `inferops://acme.operations/project/issue/${ISSUE}` || query.get("destination") !== "page")
+      return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
+    return Response.json({
+      v: 2, destination: "page", href: `https://work.example.test/r?${new URLSearchParams({ ref: address })}`,
+      descriptor: {
+        v: 2, ref: { v: 2, tenantId: COMPANY, kind: "project/issue", id: ISSUE },
+        label: "Wire the panel", revision: "8", destinations: ["page"],
+      },
+    });
+  }
   if (path === "/resources/resolve" && method === "GET") {
     resolveCalls.push({ who, address: query.get("address") ?? "" });
     if (resolveRefused) return Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 });
@@ -1891,6 +1904,47 @@ describe("business events (FAC-408)", () => {
 
   describe("the attention authority on business targets", () => {
     const issue = { tenantId: COMPANY, kind: "project/issue", id: ISSUE };
+    it("opens an issue under the recipient's connection and stops when the grant disappears", async () => {
+      const owner = await connect("owner");
+      const ownerS = (await hooks().subjectOf(owner.label))!;
+      const address = `inferops://acme.operations/project/issue/${ISSUE}`;
+      expect(await attention("open", ownerS, issue)).toEqual({
+        url: `https://work.example.test/r?${new URLSearchParams({ ref: address })}`,
+      });
+      expect(resolveCalls).toEqual([{ who: "owner", address }]);
+      expect(await attention("open", ownerS, { ...issue, tenantId: OTHER_COMPANY })).toBeNull();
+      expect(await attention("open", ownerS, { ...issue, id: INVOICE })).toBeNull();
+      grantRevoked.add("owner");
+      expect(await attention("open", ownerS, issue)).toBeNull();
+    });
+
+    // InferOS ships before InferOps serves v2 (inferops#3244): the issue can't open yet, and every
+    // version 1 record still does.
+    it("an InferOps without the v2 resolver refuses the issue and still opens version 1 records", async () => {
+      const owner = await connect("owner");
+      const ownerS = (await hooks().subjectOf(owner.label))!;
+      const realFetch = globalThis.fetch;
+      const asked: string[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo, init?: RequestInit) => {
+        const { pathname } = new URL(typeof input === "string" ? input : (input as Request).url);
+        if (pathname.startsWith("/resources/")) asked.push(pathname);
+        return pathname === "/resources/resolve/v2"
+          ? Response.json({ error: { code: "NOT_FOUND" } }, { status: 404 })
+          : realFetch(input, init);
+      });
+      expect(await attention("open", ownerS, { tenantId: COMPANY, kind: "project/location", id: LOC }))
+        .toEqual({ url: `https://work.example.test/r/project/location/${LOC}` });
+      expect(await attention("open", ownerS, { tenantId: COMPANY, kind: "project/project", id: PROJECT }))
+        .toEqual({ url: `https://work.example.test/r/project/project/${PROJECT}` });
+      expect(asked).toEqual(["/resources/resolve", "/resources/resolve"]);
+      expect(await attention("open", ownerS, issue)).toBeNull();
+      // Never retried on version 1, which would answer for a kind it doesn't know.
+      expect(new Set(asked.slice(2))).toEqual(new Set(["/resources/resolve/v2"]));
+      // Still theirs, so the reminder stays and opens once InferOps serves v2.
+      expect(await attention("visible", ownerS, [issue])).toEqual([true]);
+      vi.stubGlobal("fetch", realFetch);
+      expect(await attention("open", ownerS, issue)).toMatchObject({ url: expect.stringContaining("/r?ref=") });
+    });
     const intent = (sourceEventId: string, reason = "work_item_changed", target: Record<string, unknown> = issue) => ({
       v: 2, sourceEventId, reason, target,
       audience: { kind: "permission-holders", workspaceId: WS, permission: "issue:read" },

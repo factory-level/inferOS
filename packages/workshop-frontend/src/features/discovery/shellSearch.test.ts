@@ -367,3 +367,75 @@ describe('chat discovery results', () => {
     expect(fake.calls[0].init.signal?.aborted).toBe(true)
   })
 })
+
+describe('v2 issue and contact pages', () => {
+  for (const kind of ['project/issue', 'contact/contact']) {
+    const address = `inferops://acme.electrical/${kind}/${ENTRY}`
+    const start = () => Response.json({ kind: 'address', address, destination: 'page', revision: 2 })
+    const link = (origin = WORK) => `${origin}/r?${new URLSearchParams({ ref: address })}`
+    const ref = { v: 2, tenantId: '00000000-0000-4000-8000-000000000012', kind, id: ENTRY }
+    const descriptor = { v: 2, ref, destinations: ['page'], label: 'Test' }
+    const result = { v: 2, descriptor, destination: 'page', href: link() }
+    const server = (response: () => Response) => owner({
+      '/knowledge/discovery-open': start,
+      '/resources/resolve/v2': response,
+    })
+    const open = (value: unknown) => {
+      const fake = server(() => Response.json(value))
+      return createShellSearch({ ...options(fake.fetcher), workOrigin: WORK }).open(target)
+    }
+    it(`asks for the exact ${kind} again on every open, with the reader's own Space`, async () => {
+      let status = 200
+      const fake = server(() => status === 200 ? Response.json(result) : new Response(null, { status }))
+      const search = createShellSearch({ ...options(fake.fetcher), workOrigin: WORK })
+      expect(await search.open(target)).toEqual({ kind: 'external', href: link() })
+      for (status of [403, 404]) expect(await search.open(target)).toEqual({ kind: 'gone' })
+      const calls = fake.calls.filter(c => c.url.pathname === '/resources/resolve/v2')
+      expect(calls).toHaveLength(3)
+      for (const c of calls) {
+        expect(c.url.searchParams.get('address')).toBe(address)
+        expect(c.url.searchParams.get('destination')).toBe('page')
+        expect(c.init.credentials).toBe('include')
+        expect(new Headers(c.init.headers).get('x-space-id')).toBe(SPACE)
+      }
+    })
+    it(`rejects a mismatched ${kind} page, version, record or route`, async () => {
+      for (const over of [
+        { v: 1 }, { v: 3 }, { descriptor: { ...descriptor, v: 1 } },
+        { descriptor: { ...descriptor, ref: { ...ref, v: 1 } } },
+        { descriptor: { ...descriptor, ref: { ...ref, id: SPACE } } },
+        { descriptor: { ...descriptor, ref: { ...ref, kind: 'project/project' } } },
+        { descriptor: { ...descriptor, destinations: [] } }, { destination: 'embed' },
+        { href: link() + '&extra=yes' }, { href: link() + '#fragment' }, { href: link().replace('/r?', '/embed?') },
+        { href: link().replace('acme.', 'elsewhere.') }, { href: link().replace('//', '//name@') },
+      ]) expect(await open({ ...result, ...over })).toEqual({ kind: 'error' })
+      for (const origin of [INFERLAB, HERE, 'https://other.example.test'])
+        expect(await open({ ...result, href: link(origin) })).toEqual({ kind: 'denied' })
+      const fake = server(() => Response.json(result))
+      expect(await createShellSearch(options(fake.fetcher)).open(target)).toEqual({ kind: 'denied' })
+      expect(fake.calls).toHaveLength(1)
+    })
+    // InferOS ships before InferOps serves v2 (inferops#3244): refused, and never asked of version 1.
+    it(`an InferOps without the v2 resolver can't open ${kind}`, async () => {
+      const fake = server(() => Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }))
+      expect(await createShellSearch({ ...options(fake.fetcher), workOrigin: WORK }).open(target)).toEqual({ kind: 'gone' })
+      expect(fake.calls.map(c => c.url.pathname)).toEqual(['/knowledge/discovery-open', '/resources/resolve/v2'])
+    })
+  }
+  it('every older kind stays on the version 1 resolver', async () => {
+    for (const [kind, destination] of [
+      ['project/project', 'page'], ['project/location', 'page'], ['crm/customer', 'page'],
+      ['knowledge/page', 'page'], ['inferwork/target', 'page'],
+      ['inferos/gadget', 'gadget'], ['inferos/blueprint', 'blueprint'],
+    ]) {
+      const address = `inferops://acme.electrical/${kind}/${ENTRY}`
+      const href = `${WORK}/r?${new URLSearchParams({ ref: address })}`
+      const fake = owner({
+        '/knowledge/discovery-open': () => Response.json({ kind: 'address', address, destination, revision: 2 }),
+        '/resources/resolve': () => Response.json({ v: 1, descriptor: {}, destination, href }),
+      })
+      expect(await createShellSearch({ ...options(fake.fetcher), workOrigin: WORK }).open(target)).toEqual({ kind: 'external', href })
+      expect(fake.calls.map(c => c.url.pathname)).toEqual(['/knowledge/discovery-open', '/resources/resolve'])
+    }
+  })
+})

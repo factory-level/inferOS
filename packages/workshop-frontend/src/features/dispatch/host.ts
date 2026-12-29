@@ -49,7 +49,7 @@ const messages: Record<string, string> = {
 }
 
 export class WorkshopFailure extends Error {
-  constructor(readonly code: string) {
+  constructor(readonly code: string, readonly status?: number) {
     super(messages[code] ?? 'Workshop could not complete that request. Check the source and try again.')
   }
 }
@@ -60,18 +60,21 @@ export const describeFailure = (error: unknown) => error instanceof WorkshopFail
 
 /** All requests use the host's current signed session. Never replay a model turn or a mutation. */
 export const workshop = async <C extends WorkshopCommand>(
-  command: C, signal?: AbortSignal,
+  command: C, signal?: AbortSignal, watch?: { channel: string; key: string },
 ): Promise<ResponseFor<C['action']>> => {
   const response = await fetch('/api/workshop', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-    signal, headers: {'content-type': 'application/json'}, body: JSON.stringify(command),
+    signal, headers: {
+      'content-type': 'application/json',
+      ...(watch && { 'x-workshop-preview': watch.channel + '.' + watch.key }),
+    }, body: JSON.stringify(command),
   })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
     const code = body?.code ?? body?.error?.code
     throw new WorkshopFailure(typeof code === 'string' && Object.hasOwn(messages, code)
       ? code : response.status === 403 || response.status === 401 ? 'FORBIDDEN'
-        : response.status === 409 ? 'CONFLICT' : 'UNAVAILABLE')
+        : response.status === 409 ? 'CONFLICT' : 'UNAVAILABLE', response.status)
   }
   return response.json()
 }

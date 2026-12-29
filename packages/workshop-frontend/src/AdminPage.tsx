@@ -10,6 +10,7 @@ import { cacheBustSiteLogoUrl, prepareSiteLogo } from './siteLogoUtils'
 import SiteLogo from './components/SiteLogo'
 import { useDocumentTitle } from './useDocumentTitle'
 import AdminFormatsPanel from './components/format/AdminFormatsPanel'
+import { AdminGatekeeperSummary } from './AdminGatekeeperSummary'
 import { AdminModelsPanel } from './features/ai-models/AdminModelsPanel'
 import { AdminUpdatesPanel } from './features/deployment-updates/AdminUpdatesPanel'
 import { AdminAuditPanel } from './features/admin-audit/AdminAuditPanel'
@@ -96,6 +97,7 @@ export default function AdminPage() {
 
   // Gatekeeper resource config, and the set of resource keys ("vendorId\u0000urlPattern") busy toggling.
   const [resourceVendors, setResourceVendors] = useState<AdminResourceVendor[]>([])
+  const [unlistedGatekeepers, setUnlistedGatekeepers] = useState<AdminSettingsView['unlistedGatekeepers']>()
   const [resourceBusy, setResourceBusy] = useState<Set<string>>(new Set())
 
   // The update status of a deployment the deploy flow installed, null for any other deployment.
@@ -145,6 +147,7 @@ export default function AdminPage() {
     setSiteNameDraft(view.siteName)
     setSiteLogoUrl(view.siteLogo?.url ?? null)
     setResourceVendors(view.resourceVendors)
+    setUnlistedGatekeepers(view.unlistedGatekeepers)
     setSavedInstructions(view.instanceInstructions)
     setInstructionsDraft(view.instanceInstructions)
     setRestrictedWebFetchHosts(view.restrictedWebFetchHosts)
@@ -221,6 +224,7 @@ export default function AdminPage() {
     if (!admin) return
     const view = await admin.api.getSettings()
     setResourceVendors(view.resourceVendors)
+    setUnlistedGatekeepers(view.unlistedGatekeepers)
   }
 
   const handleResourceToggle = async (vendorId: string, urlPattern: string, enabled: boolean) => {
@@ -963,11 +967,10 @@ export default function AdminPage() {
             holds.
           </p>
 
-          {resourceVendors.length === 0 && (
-            <p className="text-sm text-kumo-subtle">
-              No configurable gatekeepers are installed on this deployment.
-            </p>
-          )}
+          <AdminGatekeeperSummary
+            configurable={resourceVendors.length}
+            unlisted={unlistedGatekeepers}
+          />
 
           <div className="space-y-6">
             {resourceVendors.map((vendor) => {

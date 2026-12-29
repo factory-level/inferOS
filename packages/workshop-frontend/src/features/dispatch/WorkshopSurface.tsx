@@ -6,17 +6,26 @@ import styles from './workshop.css?inline'
 // this surface and leave the injected Work map under its own renderer's styles.
 const scoped = `@scope (.workshop-dispatch) to (.wr-map) { ${styles.replace(/:root|:host\b/g, ':scope')} }`
 type Notice = { source: 'roads' | 'visit' | 'release' | 'location'; resourceId?: string }
-const Feed = createContext<EventSource | null>(null)
+type PreviewStatus = 'preview-pending' | 'preview-current'
+type Channel = { events: EventSource; id: string }
+const Feed = createContext<Channel | null>(null)
 
-export const useWorkshopChanges = (refresh: (event: Notice) => void) => {
-  const stream = useContext(Feed)
+export const useWorkshopChanges = (refresh: (event: Notice) => void, onCheck?: (key: string, status: PreviewStatus) => void) => {
+  const channel = useContext(Feed)
+  const stream = channel?.events
+  const onPreviewCheck = useEffectEvent((key: string, status: PreviewStatus) => onCheck?.(key, status))
   const onCurrentChange = useEffectEvent(refresh)
   useEffect(() => {
     if (!stream) return
     const onChange = (message: MessageEvent<string>) => {
       let data: unknown
       try { data = JSON.parse(message.data) } catch { return }
-      if (!data || typeof data !== 'object' || !('source' in data) || ('type' in data && data.type === 'revoke')) return
+      if (!data || typeof data !== 'object') return
+      if ('type' in data && (data.type === 'preview-pending' || data.type === 'preview-current')) {
+        if ('key' in data && typeof data.key === 'string') onPreviewCheck(data.key, data.type)
+        return
+      }
+      if (!('source' in data) || ('type' in data && data.type === 'revoke')) return
       const source = data.source
       if (source !== 'roads' && source !== 'visit' && source !== 'release' && source !== 'location') return
       const resourceId = 'resourceId' in data && typeof data.resourceId === 'string' ? data.resourceId : undefined
@@ -29,15 +38,17 @@ export const useWorkshopChanges = (refresh: (event: Notice) => void) => {
       stream.removeEventListener('change', onChange)
     }
   }, [stream])
+  return channel?.id
 }
 
 /** Losing the live authority channel unmounts the private conversation and all current reads. */
 export const WorkshopSurface = ({ children }: { children: ReactNode }) => {
   const [attempt, setAttempt] = useState(0)
   const [access, setAccess] = useState(0)
-  const [connection, setConnection] = useState<EventSource | 'connecting' | 'offline' | 'revoked'>('connecting')
+  const [connection, setConnection] = useState<Channel | 'connecting' | 'offline' | 'revoked'>('connecting')
   useEffect(() => {
-    const events = new EventSource('/api/workshop/events')
+    const id = crypto.randomUUID()
+    const events = new EventSource('/api/workshop/events?watch=' + id)
     let active = true
     const stop = (status: 'offline' | 'revoked') => {
       if (!active) return
@@ -45,7 +56,7 @@ export const WorkshopSurface = ({ children }: { children: ReactNode }) => {
       events.close()
       setConnection(status)
     }
-    events.addEventListener('open', () => { if (active) setConnection(events) })
+    events.addEventListener('open', () => { if (active) setConnection({ events, id }) })
     events.addEventListener('error', () => stop('offline'))
     events.addEventListener('revoke', () => stop('revoked'))
     const checkAccess = (event: MessageEvent<string>) => {

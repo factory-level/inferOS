@@ -32,8 +32,10 @@ const blank: WorkshopState = {
 }
 const streams = new Set<TestFeed>()
 class TestFeed extends EventTarget {
-  constructor() {
+  readonly watch: string | null
+  constructor(url: string) {
     super()
+    this.watch = new URL(url, location.href).searchParams.get('watch')
     streams.add(this)
     queueMicrotask(() => {
       if (streams.has(this)) this.dispatchEvent(new Event('open'))
@@ -58,7 +60,7 @@ const renderer: WorkshopHost = {
 }
 
 const show = async (node: React.ReactNode, handle: (body: WorkshopCommand) => unknown, width = 1250,
-  catalog: object[] = []) => {
+  catalog: object[] = [], keys?: string[]) => {
   await page.viewport(width, 800)
   vi.stubGlobal('EventSource', TestFeed)
   const native = globalThis.fetch
@@ -67,7 +69,14 @@ const show = async (node: React.ReactNode, handle: (body: WorkshopCommand) => un
     if (url !== '/api/workshop') return native(url, options)
     expect(options?.credentials).toBe('same-origin')
     expect(options?.cache).toBe('no-store')
-    const result = await handle(JSON.parse(String(options?.body)))
+    const body = JSON.parse(String(options?.body))
+    if (keys && (body.action === 'preview' || body.action === 'run')) {
+      const [watch, key] = (new Headers(options?.headers).get('x-workshop-preview') ?? '').split('.')
+      expect(watch).toBe([...streams][0].watch)
+      expect(key).toBeTruthy()
+      keys.push(key)
+    }
+    const result = await handle(body)
     return result instanceof Response ? result : Response.json(result)
   })
   mount = document.body.appendChild(document.createElement('div'))
@@ -161,6 +170,42 @@ function authorEndpoint() {
   return {handle, calls, advance: () => roadRevision++}
 }
 
+it('holds a selected widget until the app can be discovered, even with a matching catalog entry', async () => {
+  const api = authorEndpoint()
+  const catalog = [
+    {id: ref.appId, kind: 'app', revision: 1, digest: ref.appDigest, generation: 2, status: 'ready'},
+    {id: ref.widgetId, kind: 'widget', revision: 1, digest: ref.digest, generation: 2, status: 'ready'},
+  ]
+  await show(<DispatchEditor {...renderer} />, api.handle, 1250, catalog)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'Create a route widget')
+  await userEvent.keyboard('{Enter}')
+  await userEvent.fill(byId('address'), 'Test road')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('route')).toBeVisible()
+  await click('publish')
+  await expect.element(byId('status-widget')).toHaveTextContent('Private')
+
+  const requests = vi.spyOn(globalThis, 'fetch')
+  try {
+    await click('select-widget')
+    await expect.element(byId('status-widget')).toHaveTextContent('Waiting for app discovery')
+    await expect.element(byId('status-app')).toHaveTextContent('Private')
+    expect(requests.mock.calls.some(([url]) => url === '/api/address/catalog')).toBe(false)
+    await click('select-app')
+    await expect.element(byId('status-app')).toHaveTextContent('Ready')
+    await expect.element(byId('status-widget')).toHaveTextContent('Ready')
+    expect(requests.mock.calls.some(([url]) => url === '/api/address/catalog')).toBe(true)
+    await click('withdraw-app')
+    await userEvent.click(page.getByRole('button', {name: 'Confirm withdrawal'}))
+    await expect.element(byId('status-app')).toHaveTextContent('Withdrawn')
+    await expect.element(byId('status-widget')).toHaveTextContent('App withdrawn')
+  } finally {
+    requests.mockRestore()
+  }
+})
+
 it('uses an independent pin, carries forward its preview, and separates release from each discovery choice', async () => {
   const api = authorEndpoint()
   const catalog = [
@@ -232,6 +277,192 @@ it('uses an independent pin, carries forward its preview, and separates release 
   await expect.element(byId('draft')).not.toBeInTheDocument()
   expect(api.calls.filter(call => call.action === 'preview')).toHaveLength(4)
   expect(document.body.innerText).not.toContain('My first request')
+})
+
+it('hides only the stale preview until an applied change and keeps the same saved pin', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  await show(<DispatchEditor {...renderer} />, api.handle, 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'My delivery route')
+  await userEvent.keyboard('{Enter}')
+  await click('pin')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('route')).toMatchTextContent(/4 minutes early/)
+  await expect.element(byId('publish')).toBeEnabled()
+  expect(keys).toHaveLength(1)
+  send({type: 'preview-pending', key: crypto.randomUUID()})
+  send({type: 'preview-pending', key: keys[0]})
+  await expect.element(byId('route-pending')).toHaveAttribute('role', 'status')
+  expect(byId('route').query()).toBeNull()
+  expect(page.getByTestId('test-map').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+  await expect.element(byId('pin')).toHaveAttribute('aria-pressed', 'true')
+  expect(keys).toHaveLength(1)
+  api.advance()
+  send({type: 'change', source: 'roads'})
+  await expect.element(byId('route')).toHaveAttribute('data-road-revision', '2')
+  await expect.element(byId('publish')).toBeEnabled()
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).not.toBe(keys[0])
+  send({type: 'preview-pending', key: keys[0]})
+  await userEvent.tab()
+  expect(byId('route-pending').query()).toBeNull()
+  expect(api.calls.filter(call => call.action === 'preview').map(call => call.input))
+    .toEqual(Array.from({length: 2}, () => ({savedPin: {id: 'pier', revision: '17', point: route.point}, departure: '12:00'})))
+  expect(api.calls.filter(call => call.action === 'author')).toHaveLength(1)
+  expect(api.calls.some(call => call.action === 'publish')).toBe(false)
+})
+
+it('checks again after a silent stream, even when that stream never closed', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  await show(<DispatchEditor {...renderer} />, api.handle, 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'Private trip')
+  await userEvent.keyboard('{Enter}')
+  await click('pin')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('publish')).toBeEnabled()
+  vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+  try {
+    send({type: 'preview-current', key: keys[0]})
+    vi.advanceTimersByTime(6000)
+    send({type: 'preview-current', key: keys[0]})
+    vi.advanceTimersByTime(7900)
+    send({type: 'preview-current', key: crypto.randomUUID()})
+    expect(byId('route').query()).not.toBeNull()
+    vi.advanceTimersByTime(100)
+  } finally {
+    vi.useRealTimers()
+  }
+  await expect.element(byId('route-pending')).toMatchTextContent(/Live route checks paused/)
+  expect(byId('route').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+  expect(keys).toHaveLength(1)
+  api.advance()
+  send({type: 'preview-current', key: keys[0]})
+  await expect.element(byId('route')).toHaveAttribute('data-road-revision', '2')
+  await expect.element(byId('pin')).toHaveAttribute('aria-pressed', 'true')
+  expect(keys).toHaveLength(2)
+})
+
+it('keeps a failed background check hidden until a matching change brings a fresh read', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  await show(<DispatchEditor {...renderer} />, request => {
+    if (request.action === 'preview' && keys.length === 2)
+      return Response.json({code: 'source_error'}, {status: 503})
+    return api.handle(request)
+  }, 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'Trip time')
+  await userEvent.keyboard('{Enter}')
+  await click('pin')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('publish')).toBeEnabled()
+  vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+  try {
+    send({type: 'preview-current', key: keys[0]})
+    vi.advanceTimersByTime(8000)
+  } finally {
+    vi.useRealTimers()
+  }
+  await expect.element(byId('route-pending')).toBeVisible()
+  send({type: 'preview-current', key: keys[0]})
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not complete/)
+  expect(byId('route').query()).toBeNull()
+  expect(page.getByTestId('test-map').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+  send({type: 'preview-current', key: keys[1]})
+  send({type: 'change', source: 'visit', resourceId: 'someone-else'})
+  await userEvent.tab()
+  expect(keys).toHaveLength(2)
+  api.advance()
+  send({type: 'change', source: 'visit', resourceId: 'visit'})
+  await expect.element(byId('route')).toHaveAttribute('data-road-revision', '2')
+  expect(keys).toHaveLength(3)
+  expect(new Set(keys).size).toBe(3)
+  await expect.element(byId('publish')).toBeEnabled()
+  expect(api.calls.filter(call => call.action === 'preview').map(call => call.input)).toEqual(
+    Array.from({length: 2}, () => ({savedPin: {id: 'pier', revision: '17', point: route.point}, departure: '12:00'}))
+  )
+  expect(api.calls.filter(call => call.action === 'author')).toHaveLength(1)
+  expect(api.calls.some(call => call.action === 'publish')).toBe(false)
+})
+
+it.each([[403, 'FORBIDDEN'], [404, 'NOT_FOUND'], [409, 'CONFLICT'], [503, 'INVALID_ROUTE']] as const)(
+  'never replays a denied or invalidated read after %i',
+  async (status, code) => {
+    const api = authorEndpoint()
+    const keys: string[] = []
+    await show(<DispatchEditor {...renderer} />, request =>
+      request.action === 'preview' && keys.length === 2
+        ? Response.json({code}, {status}) : api.handle(request), 1250, [], keys)
+    await click('create')
+    await userEvent.fill(byId('prompt'), 'Latest trip')
+    await userEvent.keyboard('{Enter}')
+    await click('pin')
+    await userEvent.fill(byId('departure'), '12:00')
+    await click('preview')
+    await expect.element(byId('publish')).toBeEnabled()
+    send({type: 'change', source: 'visit'})
+    await expect.element(page.getByRole('alert')).toBeVisible()
+    send({type: 'change', source: 'roads'})
+    await userEvent.tab()
+    expect(keys).toHaveLength(2)
+    expect(byId('route').query()).toBeNull()
+    await expect.element(byId('publish')).toBeDisabled()
+  }
+)
+
+it('does not retry an unconfirmed address after an unavailable first lookup', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  await show(<DispatchEditor {...renderer} />, request =>
+    request.action === 'preview' ? Response.json({code: 'source_error'}, {status: 503})
+      : api.handle(request), 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'First trip')
+  await userEvent.keyboard('{Enter}')
+  await userEvent.fill(byId('address'), 'A new place')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not complete/)
+  send({type: 'change', source: 'visit'})
+  await userEvent.tab()
+  expect(keys).toHaveLength(1)
+  expect(byId('route').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+})
+
+it('does not repaint a late answer after its own pending notice', async () => {
+  const api = authorEndpoint()
+  const keys: string[] = []
+  let finish!: (route: RoutePreview) => void
+  const pending = new Promise<RoutePreview>(resolve => { finish = resolve })
+  await show(<DispatchEditor {...renderer} />, request =>
+    request.action === 'preview' && keys.length === 1 ? pending : api.handle(request), 1250, [], keys)
+  await click('create')
+  await userEvent.fill(byId('prompt'), 'Trip time')
+  await userEvent.keyboard('{Enter}')
+  await userEvent.fill(byId('address'), 'Test road')
+  await userEvent.fill(byId('departure'), '12:00')
+  await click('preview')
+  await expect.element(byId('preview')).toBeDisabled()
+  send({type: 'preview-pending', key: keys[0]})
+  await expect.element(byId('route-pending')).toBeVisible()
+  finish(route)
+  await userEvent.tab()
+  expect(byId('route').query()).toBeNull()
+  await expect.element(byId('publish')).toBeDisabled()
+  api.advance()
+  await click('preview')
+  await expect.element(byId('route')).toHaveAttribute('data-road-revision', '2')
+  expect(byId('route-pending').query()).toBeNull()
 })
 
 it('clears even a private library listing on an access change before the fresh read completes', async () => {
@@ -345,6 +576,25 @@ it('hides a route during a saved pin refresh and requires selection of the new r
   expect(inputs).toEqual([saved, saved, next].map(({id, point, revision}) => ({
     action: 'run', ref, input: {departure: '12:00', savedPin: {id, point, revision}},
   })))
+})
+
+it('lets a citation host recheck the release before opening a replacement', async () => {
+  const opened: WorkshopCommand[] = []
+  let changes = 0
+  await show(<PublishedApp {...renderer} reference={ref} onReleaseChange={() => { changes++ }} />, request => {
+    if (request.action === 'readPins') return []
+    if (request.action === 'open') {
+      opened.push(request)
+      return {...ref, definition}
+    }
+    throw new Error('Unexpected request')
+  })
+  await expect.element(byId('view')).toHaveAttribute('data-digest', ref.digest)
+  send({source: 'release', resourceId: 'other', type: 'change'})
+  send({source: 'release', resourceId: ref.widgetId, type: 'change'})
+  await expect.element(byId('view')).not.toBeInTheDocument()
+  expect(changes).toBe(1)
+  expect(opened).toEqual([{action: 'open', ref}])
 })
 
 it('checks the exact release and removes a revoked reader’s existing view', async () => {

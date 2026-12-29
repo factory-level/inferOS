@@ -173,6 +173,12 @@ export const RoutePreview = ({definition, source, preview, formatTime, RouteMap}
       </form>
 
       {result.status === 'loading' && <p role="status">Checking the Location, appointment and open roads…</p>}
+      {result.status === 'pending' && (
+        <p role="status" data-testid="workshop-route-pending">
+          {result.reason === 'silent' ? 'Live route checks paused.' : 'The route or appointment changed.'}{' '}
+          Waiting for a verified update. You can check the route again now.
+        </p>
+      )}
       {result.status === 'error' && (
         <p role="alert" className="flex items-center gap-2 rounded-lg bg-kumo-danger-tint p-3 text-sm">
           <WarningCircle aria-hidden size={18} /> {result.message}

@@ -33,6 +33,7 @@ import { observerAccessVerifier } from "@gadgets/gatekeeper-kit/observers";
 import { GLOBAL_SUBRESOURCE_ID, formatSubresourceId, parseSubresourceId } from "@gadgets/gatekeeper-kit/subresource-ids";
 import { createLogger } from "@gadgets/observability/logger";
 import type { DiscoveryEditorAction, DiscoveryEditorReply } from "@gadgets/workshop-shared/discovery-editor";
+import { readWorkRecordLink, WORK_RECORD_RESOLVE_PATH } from "@gadgets/workshop-shared/work-record-link";
 import type {
   AccountDescription, ActionKind, ApprovalQueue, ConnectHandoff, Gatekeeper, GatekeeperConnectCallback,
   GatekeeperConnectOptions, GatekeeperSubject, GatekeeperUser, GatekeeperUserVerifier,
@@ -1671,9 +1672,16 @@ export class InferLabAttentionAuthority extends WorkerEntrypoint<Cloudflare.Env>
         if (typeof projectId !== "string" || !UUID.test(projectId.toLowerCase())) throw new Error("InferOps answered an unreadable record");
         address = `inferops://${company.slug}.${w.slug}/project/project/${projectId.toLowerCase()}`;
       }
+      const issue = target.kind === "project/issue";
+      const resolver = issue ? WORK_RECORD_RESOLVE_PATH : "/resources/resolve";
       const body = await account.readIfVisible(
-        `/resources/resolve?address=${encodeURIComponent(address)}&destination=page`, w.id);
+        `${resolver}?address=${encodeURIComponent(address)}&destination=page`, w.id);
       if (body === null) continue;
+      if (issue) {
+        const link = readWorkRecordLink(body, address, config.tenantId);
+        if (!link) throw new Error("InferOps answered an unreadable resolution");
+        return { url: link.href };
+      }
       const href = (body as { href?: unknown } | null)?.href;
       if (typeof href !== "string" || href === "") throw new Error("InferOps answered an unreadable resolution");
       return { url: href };

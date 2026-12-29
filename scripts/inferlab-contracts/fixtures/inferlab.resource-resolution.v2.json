@@ -1,0 +1,132 @@
+{
+  "valid": [
+    {
+      "name": "issue page",
+      "value": {
+        "v": 2,
+        "descriptor": {
+          "v": 2,
+          "ref": {
+            "v": 2,
+            "tenantId": "00000000-0000-4000-8000-000000000001",
+            "kind": "project/issue",
+            "id": "00000000-0000-4000-8000-000000000032"
+          },
+          "label": "Check the pump",
+          "destinations": ["page"]
+        },
+        "destination": "page",
+        "href": "https://work.inferlab.io/r?ref=inferops%3A%2F%2Facme.operations%2Fproject%2Fissue%2F00000000-0000-4000-8000-000000000032"
+      }
+    },
+    {
+      "name": "contact page with a return to an existing kind",
+      "value": {
+        "v": 2,
+        "descriptor": {
+          "v": 2,
+          "ref": {
+            "v": 2,
+            "tenantId": "00000000-0000-4000-8000-000000000001",
+            "kind": "contact/contact",
+            "id": "00000000-0000-4000-8000-000000000044"
+          },
+          "label": "Shift coordinator",
+          "destinations": ["page"]
+        },
+        "destination": "page",
+        "href": "https://work.inferlab.io/r?ref=inferops%3A%2F%2Facme.operations%2Fcontact%2Fcontact%2F00000000-0000-4000-8000-000000000044&from=inferops%3A%2F%2Facme.operations%2Fproject%2Fproject%2F00000000-0000-4000-8000-000000000035",
+        "back": {
+          "descriptor": {
+            "v": 2,
+            "ref": {
+              "v": 2,
+              "tenantId": "00000000-0000-4000-8000-000000000001",
+              "kind": "project/project",
+              "id": "00000000-0000-4000-8000-000000000035"
+            },
+            "label": "Reservoir",
+            "destinations": ["page"]
+          },
+          "href": "https://work.inferlab.io/r?ref=inferops%3A%2F%2Facme.operations%2Fproject%2Fproject%2F00000000-0000-4000-8000-000000000035"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "v1 record",
+      "why": "The nested descriptor must be v2.",
+      "value": {
+        "v": 2,
+        "descriptor": {
+          "v": 1,
+          "ref": {
+            "v": 2,
+            "tenantId": "00000000-0000-4000-8000-000000000001",
+            "kind": "project/issue",
+            "id": "00000000-0000-4000-8000-000000000032"
+          },
+          "label": "Check the pump",
+          "destinations": ["page"]
+        },
+        "destination": "page",
+        "href": "https://work.inferlab.io/r?ref=inferops%3A%2F%2Facme.operations%2Fproject%2Fissue%2F00000000-0000-4000-8000-000000000032"
+      }
+    },
+    {
+      "name": "v1 return record",
+      "why": "Return references must use the same major.",
+      "value": {
+        "v": 2,
+        "descriptor": {
+          "v": 2,
+          "ref": {
+            "v": 2,
+            "tenantId": "00000000-0000-4000-8000-000000000001",
+            "kind": "contact/contact",
+            "id": "00000000-0000-4000-8000-000000000044"
+          },
+          "label": "Shift coordinator",
+          "destinations": ["page"]
+        },
+        "destination": "page",
+        "href": "https://work.inferlab.io/r?ref=inferops%3A%2F%2Facme.operations%2Fcontact%2Fcontact%2F00000000-0000-4000-8000-000000000044&from=inferops%3A%2F%2Facme.operations%2Fproject%2Fproject%2F00000000-0000-4000-8000-000000000035",
+        "back": {
+          "descriptor": {
+            "v": 2,
+            "ref": {
+              "v": 1,
+              "tenantId": "00000000-0000-4000-8000-000000000001",
+              "kind": "project/project",
+              "id": "00000000-0000-4000-8000-000000000035"
+            },
+            "label": "Reservoir",
+            "destinations": ["page"]
+          },
+          "href": "https://work.inferlab.io/r?ref=inferops%3A%2F%2Facme.operations%2Fproject%2Fproject%2F00000000-0000-4000-8000-000000000035"
+        }
+      }
+    },
+    {
+      "name": "unknown major",
+      "why": "The outer version must be v2.",
+      "value": {
+        "v": 3,
+        "descriptor": {
+          "v": 2,
+          "ref": {
+            "v": 2,
+            "tenantId": "00000000-0000-4000-8000-000000000001",
+            "kind": "project/issue",
+            "id": "00000000-0000-4000-8000-000000000032"
+          },
+          "label": "Check the pump",
+          "destinations": ["page"]
+        },
+        "destination": "page",
+        "href": "https://work.inferlab.io/r?ref=inferops%3A%2F%2Facme.operations%2Fproject%2Fissue%2F00000000-0000-4000-8000-000000000032"
+      }
+    }
+  ]
+}
